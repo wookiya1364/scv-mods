@@ -13,6 +13,12 @@ import {
   originOf,
   detourWords,
   planJump,
+  stateLine,
+  isHeldStep,
+  isBehindRunning,
+  liveBehind,
+  countLine,
+  HELD_LOOK,
   nowWords,
   paneOrder,
   cardTitle,
@@ -3228,7 +3234,9 @@ export const register: Register = on => {
     const blocks = findBlocks(derived.stages, run, asked, asking, halted)
     const turn = turnStateOf({ isWorking: state.isWorking, hasEnded: state.hasEnded === true, blocks, agents: team.length, background: state.background === true, jobs: board.jobs.length + board.extra })
     // The steps running behind the conversation: such a step stays in progress when the turn ends, and says so.
-    const behind = backgroundSteps(reported, plan.slug)
+    // A step that said so counts as running there only while work the session left behind still runs.
+    const isBehindLive = isBehindRunning({ jobs: board.jobs.length + board.extra, agents: team.length, background: state.background === true })
+    const behind = liveBehind(backgroundSteps(reported, plan.slug), isBehindLive)
     const stages = applyTurn(applyBlocks(derived.stages, blocks), turn, behind)
     const wordOf = (state: StageState, i: number) => (state === 'doing' ? doingWord(behind.includes(i + 1)) : STATE_LABEL[state])
     // What the blocked-work card lists: the question shown as the card of the person's turn is not repeated there.
@@ -3253,6 +3261,9 @@ export const register: Register = on => {
     const waitNow = detourNow && detourNow.side === 'paused' ? detourNow : null
     // The step the box of the plan done first hangs under: the step the waiting plan resumes from.
     const waitUnder = waitNow ? Math.min(waitNow.at, stages.length) : 0
+    // The steps of a plan that waits for another which stand still: the step it resumes from, and every step
+    // marked as in progress for which no work runs behind the conversation.
+    const heldAt = stages.map((stage, i) => isHeldStep({ isWaiting: waitNow !== null, state: stage.state, isResume: waitUnder === i + 1, isBehind: behind.includes(i + 1) }))
     const nowTop = nowCardOf(plan, plans, lanesNow, joinNow, detourNow)
     // Steps worked on at the same time are all 'here'; the one opened by default is the step this session's work
     // goes to (the last it said it started), else the first of them.
@@ -3271,8 +3282,10 @@ export const register: Register = on => {
     const subjectLane = isOther ? lanesNow?.lanes.find(lane => lane.slug === subjectPlan.slug) : undefined
     const focused = subject ? subject.step : null
     const focusedStage = focused === null ? undefined : subjectStages[focused]
+    // The open step stands still with its plan: its card says so, in the colour its node has.
+    const isFocusHeld = !isOther && focused !== null && heldAt[focused] === true
     // The word for a step in progress follows the plan the step belongs to (its own background steps).
-    const subjectBehind = isOther ? backgroundSteps(reported, subjectPlan.slug) : behind
+    const subjectBehind = isOther ? liveBehind(backgroundSteps(reported, subjectPlan.slug), isBehindLive) : behind
     const subjectWord = (state: StageState, i: number) => (state === 'doing' ? doingWord(subjectBehind.includes(i + 1)) : STATE_LABEL[state])
     const pressStep = (pressed: LaneFocus) => () => {
       const next = pressFocus(ownFocus, otherFocus, plan.slug, pressed)
@@ -3530,6 +3543,8 @@ export const register: Register = on => {
     // What is being done now, as a card over the step flow: both jobs with their tags, the redo after a join, or —
     // while one plan waits for another — the two plans and the step the work returns to. A name or a place a
     // press can go to is a button. The plan done first has no words of its own here: the pane's line stands.
+    // A button beside a tag or a label sits in a holder that shrinks to the room left, so a long name ends in an
+    // ellipsis inside the card instead of running past its edge.
     const nowTopEl = nowTop ? (
       <Box key="now-card" flexDirection="column" borderStyle="round" borderColor="#30363d" paddingX={1} marginBottom={1}>
         <Box flexDirection="row" gap={1}>
@@ -3542,9 +3557,11 @@ export const register: Register = on => {
           <Box flexDirection="row" gap={1} alignItems="center" paddingLeft={10}>
             {tagEl(job.label, job.tone)}
             {job.to ? (
-              <Button key={`now-job-${job.to.plan}`} plain onPress={goPlan(job.to)}>
-                {job.title}
-              </Button>
+              <Box flexShrink={1} minWidth={0}>
+                <Button key={`now-job-${job.to.plan}`} plain onPress={goPlan(job.to)}>
+                  {job.title}
+                </Button>
+              </Box>
             ) : (
               <Text>{job.title}</Text>
             )}
@@ -3555,9 +3572,11 @@ export const register: Register = on => {
             <Text dimColor>돌아갈 곳</Text>
           </Box>
           {nowTop.backTo ? (
-            <Button key="now-back" plain onPress={goPlan(nowTop.backTo)}>
-              {nowTop.back}
-            </Button>
+            <Box flexShrink={1} minWidth={0}>
+              <Button key="now-back" plain onPress={goPlan(nowTop.backTo)}>
+                {nowTop.back}
+              </Button>
+            </Box>
           ) : (
             <Text dimColor={nowTop.back === '없음'}>{nowTop.back}</Text>
           )}
@@ -3577,11 +3596,13 @@ export const register: Register = on => {
       .map(({ stage, i }) => {
         const isSplitHere = lanesNow !== null && lanesNow.under === i + 1 && stage.state === 'doing'
         const isRecheck = joinNow !== null && joinNow.under === i + 1 && isRedoOpen(joinNow) && stage.state === 'done'
-        // The step a waiting plan resumes from stands still: drawn as a step that waits, whatever its last mark.
+        // A step of a waiting plan that stands still is drawn so, whatever its last mark: the step the plan
+        // resumes from, and a step in progress for which nothing runs.
         const isWaitHere = waitUnder === i + 1 && stage.state !== 'done'
-        const shown: StageState = isRecheck ? 'doing' : isWaitHere ? 'waiting' : stage.state
+        const isHeld = heldAt[i] === true
+        const shown: StageState = isRecheck ? 'doing' : isHeld ? HELD_LOOK : stage.state
 
-        return { stage, i, isSplitHere, isRecheck, isWaitHere, shown }
+        return { stage, i, isSplitHere, isRecheck, isWaitHere, isHeld, shown }
       })
     // The flow's line outside the step pictures. railFill: the piece that takes whatever height is left (a row
     // taller than its picture, what hangs under a step), in the colour of the line that leaves that step.
@@ -3652,19 +3673,19 @@ export const register: Register = on => {
             <Box flexDirection="column">
               {lanesNow && lanesEl && lanesNow.under === 0 ? hangRow(lanesEl, null) : null}
               {joinNow && joinEl && joinNow.under === 0 ? hangRow(joinEl, null) : null}
-              {flowRows.flatMap(({ stage, i, isSplitHere, isRecheck, isWaitHere, shown }, at) => {
+              {flowRows.flatMap(({ stage, i, isSplitHere, isRecheck, isWaitHere, isHeld, shown }, at) => {
                 // The line runs from each node to the next without a break: a step's picture draws the piece from
                 // the step before and the piece below its node, and under the picture the line takes whatever
                 // height the row has left. The title's line is level with the node.
                 const after = flowRows[at + 1] ? shown : null
-                const picture = stepPictureOf(isMotionOn, isMoving, shown, flowRows[at + 1]?.stage.state ?? null, justDone === i + 1, flowRows[at - 1]?.shown ?? null)
+                const picture = stepPictureOf(isMotionOn, isMoving && !isHeld, shown, flowRows[at + 1]?.stage.state ?? null, justDone === i + 1, flowRows[at - 1]?.shown ?? null)
                 const row = (
                   <Box flexDirection="row" gap={1} backgroundColor={!isOther && i === focused ? '#1f242c' : undefined}>
                     {Svg ? (
                       <Box flexDirection="column" alignItems="center" flexShrink={0}>
                         <Svg
                           source={picture.source}
-                          alt={`${i + 1}단계 ${wordOf(shown, i)}`}
+                          alt={`${i + 1}단계 ${isHeld ? '멈춤' : wordOf(shown, i)}`}
                           width={picture.width}
                           height={44}
                           {...(picture.isInteractive ? { isInteractive: true } : {})}
@@ -3683,11 +3704,11 @@ export const register: Register = on => {
                           ? '두 일이 동시에 도는 중'
                           : isRecheck
                             ? '다시 확인 중'
-                            : isWaitHere && waitSay
-                              ? waitSay.paused
-                              : isHere(stage.state)
-                                ? `${wordOf(stage.state, i)}  ◀ 지금 여기`
-                                : wordOf(stage.state, i)}
+                            : isHeld && waitSay
+                              ? isWaitHere
+                                ? waitSay.paused
+                                : waitSay.held
+                              : stateLine(wordOf(stage.state, i), isHere(stage.state), waitNow !== null)}
                       </Text>
                     </Box>
                   </Box>
@@ -3703,16 +3724,16 @@ export const register: Register = on => {
             </Box>
             {returnEl}
             {isNowFirst ? null : nowEl}
-            <Text dimColor>{`완료 ${count.done} · 진행 ${count.doing} · 막힘 ${count.blocked} · 대기 ${count.waiting} — 단계를 누르면 자세히`}</Text>
+            <Text dimColor>{countLine(stages, heldAt)}</Text>
             {focusedStage && focused !== null ? (
-              <Box key="step-detail" flexDirection="column" borderStyle="round" borderColor={STATE_COLOR[focusedStage.state]} paddingX={1} marginTop={1}>
+              <Box key="step-detail" flexDirection="column" borderStyle="round" borderColor={STATE_COLOR[isFocusHeld ? HELD_LOOK : focusedStage.state]} paddingX={1} marginTop={1}>
                 {subjectLane ? (
                   <Box flexDirection="row" gap={1} alignItems="center">
                     {tagEl(subjectLane.label, subjectLane.tone)}
                     <Text>{subjectPlan.title}</Text>
                   </Box>
                 ) : null}
-                <Text bold color={STATE_COLOR[focusedStage.state]}>{`${focused + 1}. ${focusedStage.name} — ${subjectWord(focusedStage.state, focused)}`}</Text>
+                <Text bold color={STATE_COLOR[isFocusHeld ? HELD_LOOK : focusedStage.state]}>{`${focused + 1}. ${focusedStage.name} — ${isFocusHeld ? '멈춘 단계' : subjectWord(focusedStage.state, focused)}`}</Text>
                 <Text bold>하는 일</Text>
                 {builds.length > 0 ? (
                   buildsPart(builds)
@@ -3801,7 +3822,7 @@ export const register: Register = on => {
         ) : null}
         {card(
           <>
-            <Text bold>{headline(stages, blocks, eta, formatDuration)}</Text>
+            <Text bold>{headline(stages, blocks, eta, formatDuration, heldAt)}</Text>
             <Box flexDirection="row" justifyContent="space-between" alignItems="center">
               <Text color={action.command ? STATE_COLOR.doing : '#8b949e'}>{`다음: ${action.text}`}</Text>
               {action.command ? (
@@ -3869,7 +3890,7 @@ export const register: Register = on => {
                       : '쉬는 중'}
               </Text>
             </Box>
-            <Text>{current ? `단계: ${current.name}` : '진행 중인 단계 없음'}</Text>
+            <Text>{current && heldAt[here] !== true ? `단계: ${current.name}` : '진행 중인 단계 없음'}</Text>
             {state.tool ? (
               <Text dimColor>
                 {`${state.tool.name}${state.tool.target ? `: ${state.tool.target}` : ''} · ${formatDuration(at - state.tool.startedAt)}`}

@@ -30,7 +30,7 @@ The project is the nearest folder at or above the session's folder that holds `s
 
 - a one-line summary: where the work stands, anything stuck, time left (an estimate, marked as one)
 - the next thing to do, with a button that puts its command in the prompt box
-- the step flow as connected nodes: done, doing, doing in the background, blocked, waiting
+- the step flow as connected nodes: done, doing, doing in the background, blocked, waiting, on hold
 - motion that carries one meaning each: the step in progress pulses, a light runs to the next step when one finishes, and nothing moves while it is your turn (a button turns motion off)
 - two jobs running at once: under the step they were split at, two columns (branch · original) with each job's steps; after the join, what changed and what to redo
 - one plan set aside for another: under the step that waits, the plan done first with its steps; on that plan, where it came from and where the work returns — each a button that shows the other plan
