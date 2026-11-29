@@ -1078,16 +1078,53 @@ export const detourOf = (plans: readonly Plan[], slug: string, stagesOf: (plan: 
 
 // What the pane says about a pause. paused: under the step that waits. left: when and why the work left that step.
 // back: where the work returns, said from the plan that waits. origin: where the plan done first came from (its
-// tag stands before it). ret: where the work returns, said from the plan done first.
-export type DetourWords = { paused: string; left: string; back: string; origin: string; ret: string }
+// tag stands before it). ret: where the work returns, said from the plan done first. In both, and in the card's
+// way back, the step number stands before the plan's name: a long name is cut at its end, the number is not.
+// held: what any other step of that plan says while it stands still.
+export type DetourWords = { paused: string; held: string; left: string; back: string; origin: string; ret: string }
 
 export const detourWords = (detour: Detour): DetourWords => ({
   paused: '멈춤 — 먼저 하는 계획이 끝나면 여기서 재개',
+  held: '멈춤 — 먼저 하는 계획이 끝나면 이어서 함',
   left: `${['나감', detour.day].filter(Boolean).join(' ')}${detour.why ? ` · ${detour.why}` : ''}`,
   back: `끝나면 ${detour.at}단계로 돌아옴`,
-  origin: `${detour.paused.title} · ${detour.at}단계에서 멈추고 나옴${detour.day ? ` ${detour.day}` : ''}`,
-  ret: `끝나면 ${detour.paused.title} ${detour.at}단계로 돌아감`,
+  origin: `${detour.at}단계에서 멈추고 나옴${detour.day ? ` ${detour.day}` : ''} · ${detour.paused.title}`,
+  ret: `끝나면 ${detour.at}단계로 돌아감 · ${detour.paused.title}`,
 })
+
+// What stands under a step's name: the word of its state, and the mark of where the work is only on a step the
+// work is at. A plan that waits for another has no such step: the work is in the plan done first.
+export const stateLine = (word: string, isAt: boolean, isWaiting: boolean): string => (isAt && !isWaiting ? `${word}  ◀ 지금 여기` : word)
+
+// Whether work the session left behind the conversation still runs: a job it has not heard the end of, an agent,
+// or something a turn started that will wake the session by itself.
+export const isBehindRunning = (input: { jobs: number; agents: number; background: boolean }): boolean => input.jobs > 0 || input.agents > 0 || input.background
+
+// The steps really running behind the conversation: a step that said it runs there counts only while such work
+// still runs. Once it has ended the step reads as any step in progress: the work of the turn while one runs, the
+// person's turn once the turn has ended — until it is reported done.
+export const liveBehind = (behind: readonly number[], isRunning: boolean): number[] => (isRunning ? [...behind] : [])
+
+// Whether a step of a plan stands still because the plan waits for another. The step the plan resumes from does,
+// whatever its mark, unless it is done. So does a step marked as in progress for which nothing runs: while another
+// plan is done first, only work behind the conversation can go on (isBehind: the step really runs there — see
+// liveBehind). Done, waiting and blocked steps keep their own state.
+export const isHeldStep = (input: { isWaiting: boolean; state: StageState; isResume: boolean; isBehind: boolean }): boolean =>
+  input.isWaiting && ((input.isResume && input.state !== 'done') || ((input.state === 'doing' || input.state === 'yourTurn') && !input.isBehind))
+
+// How a step that stands still is drawn: the purple node of the person's turn, never moving — the work waits for
+// something outside the step, and nothing in it runs.
+export const HELD_LOOK: StageState = 'yourTurn'
+
+// The line under the flow that counts the steps. held[i]: step i + 1 stands still — such steps are counted apart,
+// and the line names them only in a plan that has one.
+export const countLine = (stages: readonly Stage[], held: readonly boolean[]): string => {
+  const count = countStages(stages.filter((_, i) => held[i] !== true))
+  const still = stages.filter((_, i) => held[i] === true).length
+  const middle = still > 0 ? ` · 멈춤 ${still}` : ''
+
+  return `완료 ${count.done} · 진행 ${count.doing}${middle} · 막힘 ${count.blocked} · 대기 ${count.waiting} — 단계를 누르면 자세히`
+}
 
 // Where a press takes the pane: a plan, and the step of it to open (0 = its first step; null: the step it is at).
 export type JumpTarget = { plan: string; step: number | null }
@@ -1162,7 +1199,7 @@ export const nowCardOf = (plan: Plan, plans: readonly Plan[], lanes: Lanes | nul
   if (join?.redo && isRedoOpen(join)) return { now: join.redo.name, jobs: [], back }
   if (!detour) return null
   const backTo: JumpTarget = { plan: detour.paused.slug, step: detour.at - 1 }
-  if (detour.side === 'first') return { now: '', jobs: [], back: `${detour.paused.title} · ${detour.at}단계`, backTo }
+  if (detour.side === 'first') return { now: '', jobs: [], back: `${detour.at}단계 · ${detour.paused.title}`, backTo }
 
   return {
     now: '다른 계획을 먼저 하는 중',
@@ -1786,12 +1823,15 @@ export const activeSteps = (stages: readonly Stage[]): { state: (typeof ACTIVE_S
   ACTIVE_STATES.map(state => ({ state, steps: stages.flatMap((stage, i) => (stage.state === state ? [i + 1] : [])) })).filter(group => group.steps.length > 0)
 
 // The one line at the top: where the work stands, whether anything is stuck, and the time left.
-export const headline = (stages: readonly Stage[], blocks: readonly Block[], eta: ReturnType<typeof estimateEta>, format: (ms: number) => string) => {
-  const active = activeSteps(stages)
+// held[i]: step i + 1 stands still because its plan waits for another — said as on hold, not as active.
+export const headline = (stages: readonly Stage[], blocks: readonly Block[], eta: ReturnType<typeof estimateEta>, format: (ms: number) => string, held: readonly boolean[] = []) => {
+  const active = activeSteps(stages.map((stage, i) => (held[i] === true ? { ...stage, state: 'waiting' as const } : stage)))
+  const still = stages.flatMap((_, i) => (held[i] === true ? [i + 1] : []))
   const done = stages.filter(stage => stage.state === 'done').length
+  const parts = [...active.map(group => `${stepRanges(group.steps)}단계 ${ACTIVE_WORD[group.state]}`), ...(still.length > 0 ? [`${stepRanges(still)}단계 멈춤`] : [])]
   const where =
-    active.length > 0
-      ? active.map(group => `${stepRanges(group.steps)}단계 ${ACTIVE_WORD[group.state]}`).join(' · ')
+    parts.length > 0
+      ? parts.join(' · ')
       : stages.length > 0 && done === stages.length
         ? '모든 단계 끝'
         : '시작 전'
