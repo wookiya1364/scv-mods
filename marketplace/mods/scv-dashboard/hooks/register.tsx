@@ -15,7 +15,8 @@ import {
   planJump,
   stateLine,
   isHeldStep,
-  isBehindRunning,
+  behindClaims,
+  behindOwners,
   liveBehind,
   countLine,
   HELD_LOOK,
@@ -3234,9 +3235,14 @@ export const register: Register = on => {
     const blocks = findBlocks(derived.stages, run, asked, asking, halted)
     const turn = turnStateOf({ isWorking: state.isWorking, hasEnded: state.hasEnded === true, blocks, agents: team.length, background: state.background === true, jobs: board.jobs.length + board.extra })
     // The steps running behind the conversation: such a step stays in progress when the turn ends, and says so.
-    // A step that said so counts as running there only while work the session left behind still runs.
-    const isBehindLive = isBehindRunning({ jobs: board.jobs.length + board.extra, agents: team.length, background: state.background === true })
-    const behind = liveBehind(backgroundSteps(reported, plan.slug), isBehindLive)
+    // A step that said so counts as running there only while work that is its own still runs.
+    // Each job still running is given to one such step, of whichever plan: the others do not run there.
+    const owners = behindOwners(
+      behindClaims(reported),
+      board.jobs.map(job => job.startedAt),
+      board.extra + team.length + (state.background === true && board.jobs.length === 0 ? 1 : 0),
+    )
+    const behind = liveBehind(owners, plan.slug)
     const stages = applyTurn(applyBlocks(derived.stages, blocks), turn, behind)
     const wordOf = (state: StageState, i: number) => (state === 'doing' ? doingWord(behind.includes(i + 1)) : STATE_LABEL[state])
     // What the blocked-work card lists: the question shown as the card of the person's turn is not repeated there.
@@ -3285,7 +3291,7 @@ export const register: Register = on => {
     // The open step stands still with its plan: its card says so, in the colour its node has.
     const isFocusHeld = !isOther && focused !== null && heldAt[focused] === true
     // The word for a step in progress follows the plan the step belongs to (its own background steps).
-    const subjectBehind = isOther ? liveBehind(backgroundSteps(reported, subjectPlan.slug), isBehindLive) : behind
+    const subjectBehind = isOther ? liveBehind(owners, subjectPlan.slug) : behind
     const subjectWord = (state: StageState, i: number) => (state === 'doing' ? doingWord(subjectBehind.includes(i + 1)) : STATE_LABEL[state])
     const pressStep = (pressed: LaneFocus) => () => {
       const next = pressFocus(ownFocus, otherFocus, plan.slug, pressed)

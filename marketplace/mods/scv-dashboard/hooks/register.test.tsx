@@ -3180,14 +3180,17 @@ test('step-evidence T21 끝난 단계의 함수 목록은 단계를 눌렀을 �
 
 // A command sent to the background answers like the real one, so the session has a job that still runs: a step
 // that says it runs behind the conversation counts as such only while one does.
-const jobRuns = (on: On) =>
+const jobRuns = (on: On) => {
+  const made = { count: 0 }
   on('tool.call', (_, e, next) => {
     const input = e as unknown as Record<string, unknown>
+    if (e.tool !== 'Bash' || input.run_in_background !== true) return next(e)
+    made.count += 1
+    const id = `bg${made.count}`
 
-    return e.tool === 'Bash' && input.run_in_background === true
-      ? ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bg1' }, text: 'Command running in background with ID: bg1. Output is being written to: /tmp/tasks/bg1.output. You will be notified when it completes.' } as never)
-      : next(e)
+    return { result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: id }, text: `Command running in background with ID: ${id}. Output is being written to: /tmp/tasks/${id}.output. You will be notified when it completes.` } as never
   })
+}
 const startJob = ($: Engine) => $.tool.call({ tool: 'Bash', command: 'npm run train', description: '훈련', run_in_background: true } as never)
 
 test('step-evidence T22 뒤에서 도는 단계는 진행 중(백그라운드) — background 인자 · log · url 어느 것이든, 단계마다 따로', async ($, on) => {
@@ -3195,6 +3198,9 @@ test('step-evidence T22 뒤에서 도는 단계는 진행 중(백그라운드) �
   evidenceFiles(on, { '/work/train.log': { text: 'epoch 1/10\n', mtimeMs: 1_100_000 } })
   jobRuns(on)
   await start($)
+  // one job for each step that will say it runs behind the conversation: a job belongs to one step
+  await startJob($)
+  await startJob($)
   await startJob($)
   const front = await doingWith($, 1)
   const byFlag = await doingWith($, 2, { background: true })
@@ -8088,7 +8094,7 @@ test('lanes T44 (창) 두 칸 안의 단계를 누르면 그 단계의 자세한
 
 
 // ── one plan first (a pause): the plan that waits and the plan done first, drawn as one picture ──
-import { countLine, detourOf, detourWords, isBehindRunning, isHeldStep, liveBehind, originOf, pauseNoteOf, planJump, stateLine } from './model'
+import { BEHIND_WINDOW_MS, behindOwners, countLine, detourOf, detourWords, isHeldStep, liveBehind, originOf, pauseNoteOf, planJump, stateLine } from './model'
 
 const PAUSE_NOTE = '\n## 변경 이력\n\n- **2026-11-28 보류** — 먼저 할 계획: 환불 규칙 정하기\n  - 다시 시작: 3단계부터\n  - 이유: 환불 규칙이 먼저 정해져야 함\n'
 const withNote = (file: { planText: string; testsText: string }, note: string) => ({ ...file, planText: `${file.planText}${note}` })
@@ -8521,14 +8527,10 @@ test('detour T17 멈춘 계획에서도 실제로 배경에서 도는 단계는 
 })
 
 test('detour T18 배경 작업이 끝나면 그 단계는 노란색으로 남지 않는다 — 턴이 끝나 있으면 사용자 차례다', async ($, on) => {
-  // work the session left behind the conversation still runs: a job, an agent, or something that will wake it
-  expect(isBehindRunning({ jobs: 1, agents: 0, background: false })).toBe(true)
-  expect(isBehindRunning({ jobs: 0, agents: 1, background: false })).toBe(true)
-  expect(isBehindRunning({ jobs: 0, agents: 0, background: true })).toBe(true)
-  expect(isBehindRunning({ jobs: 0, agents: 0, background: false })).toBe(false)
-  // a step that said it runs behind the conversation counts as such only while that work runs
-  expect(liveBehind([2, 3], true)).toEqual([2, 3])
-  expect(liveBehind([2, 3], false)).toEqual([])
+  // a step that said it runs behind the conversation counts as such only while work that is its own runs
+  expect(liveBehind([{ plan: 'a', step: 2, at: 100 }], 'a')).toEqual([2])
+  expect(liveBehind([{ plan: 'b', step: 2, at: 100 }], 'a')).toEqual([])
+  expect(liveBehind([], 'a')).toEqual([])
   nowEngine(on)
   on('prompt.submit', (_, e) => ({ text: e.text }))
   await start($)
@@ -8548,4 +8550,54 @@ test('detour T18 배경 작업이 끝나면 그 단계는 노란색으로 남지
   expect(colourOf(after, '사용자 차례  ◀ 지금 여기')).toEqual([PURPLE])
   expect(textsOf(after).filter(one => one.includes('백그라운드'))).toEqual([])
   expect(String(svgs(after, '2단계 사용자 차례')[0]?.props?.source)).toContain(PURPLE)
+})
+
+test('detour T19 도는 배경 일은 단계 하나에만 이어진다 — 그 일이 시작된 때와 가장 가까운 때에 알린 단계', async ($, on) => {
+  const MIN = 60_000
+  const old4 = { plan: 'a', step: 4, at: 10 * MIN }
+  const old5 = { plan: 'a', step: 5, at: 20 * MIN }
+  const new11 = { plan: 'b', step: 11, at: 300 * MIN }
+  // one job, started right after step 11 of the other plan said it runs behind the conversation: that step owns it
+  expect(behindOwners([old4, old5, new11], [300 * MIN + 5_000], 0)).toEqual([new11])
+  // the job may start a little before the step says so
+  expect(behindOwners([old4, old5, new11], [300 * MIN - 20_000], 0)).toEqual([new11])
+  // two jobs, each near its own step; two jobs near one step give that step once
+  expect(behindOwners([old4, old5, new11], [20 * MIN + 1_000, 300 * MIN], 0)).toEqual([old5, new11])
+  expect(behindOwners([old4, new11], [300 * MIN, 301 * MIN], 0)).toEqual([new11])
+  // two steps said so close together and two jobs started beside them: one job each, not both to the nearer step
+  const twin = { plan: 'b', step: 12, at: 300 * MIN + 1_000 }
+  expect(behindOwners([new11, twin], [300 * MIN + 2_000, 300 * MIN + 3_000], 0)).toEqual([new11, twin])
+  expect(behindOwners([new11, twin], [300 * MIN + 2_000], 0)).toEqual([twin])
+  // a job that started far from every step that said so belongs to none of them
+  expect(behindOwners([old4, old5], [300 * MIN], 0)).toEqual([])
+  expect(behindOwners([old4], [10 * MIN + BEHIND_WINDOW_MS], 0)).toEqual([old4])
+  expect(behindOwners([old4], [10 * MIN + BEHIND_WINDOW_MS + 1], 0)).toEqual([])
+  // work with no start time (an agent, a wake-up) goes to the step that said so last
+  expect(behindOwners([old4, old5, new11], [], 1)).toEqual([new11])
+  expect(behindOwners([old4, old5, new11], [20 * MIN], 2)).toEqual([old5, new11])
+  // nothing runs, or no step said it runs there: nobody owns anything
+  expect(behindOwners([old4, new11], [], 0)).toEqual([])
+  expect(behindOwners([], [300 * MIN], 1)).toEqual([])
+})
+
+test('detour T20 다른 계획의 배경 일 때문에 멈춘 계획의 단계가 노란색이 되지 않는다', async ($, on) => {
+  const MIN = 60_000
+  // plan a waits for plan b. Step 2 of a said long ago that it runs behind the conversation; now step 2 of b says
+  // so and a job starts — the job is b's, so a's step stands still
+  const clock = { at: 1_000_000 }
+  engine(on, { a: PAY_PAUSED_BUSY(), b: REFUND_FIRST() }, clock)
+  jobRuns(on)
+  await start($)
+  await drawnText($)
+  await doingWith($, 2, { background: true })
+  clock.at += 60 * MIN
+  await $.tool.call({ tool: STEP_TOOL, plan: 'b', step: 2, state: 'doing', background: true } as never)
+  await startJob($)
+  await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'a' } as never)
+  const waiting = await drawnNodes($)
+  expect(colourOf(waiting, '멈춤 — 먼저 하는 계획이 끝나면 이어서 함')).toEqual([PURPLE])
+  expect(textsOf(waiting).filter(one => one.includes('백그라운드'))).toEqual([])
+  expect(textsOf(waiting)).toContain('완료 1 · 진행 0 · 멈춤 2 · 막힘 0 · 대기 1 — 단계를 누르면 자세히')
+  await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'b' } as never)
+  expect(textsOf(await drawnNodes($)).filter(one => one.includes('지금 여기'))).toEqual(['진행 중(백그라운드)  ◀ 지금 여기'])
 })
