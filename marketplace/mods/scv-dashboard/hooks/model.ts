@@ -1096,14 +1096,46 @@ export const detourWords = (detour: Detour): DetourWords => ({
 // work is at. A plan that waits for another has no such step: the work is in the plan done first.
 export const stateLine = (word: string, isAt: boolean, isWaiting: boolean): string => (isAt && !isWaiting ? `${word}  ◀ 지금 여기` : word)
 
-// Whether work the session left behind the conversation still runs: a job it has not heard the end of, an agent,
-// or something a turn started that will wake the session by itself.
-export const isBehindRunning = (input: { jobs: number; agents: number; background: boolean }): boolean => input.jobs > 0 || input.agents > 0 || input.background
+// A step that said it runs behind the conversation, and when it said so.
+export type BehindStep = { plan: string; step: number; at: number }
 
-// The steps really running behind the conversation: a step that said it runs there counts only while such work
-// still runs. Once it has ended the step reads as any step in progress: the work of the turn while one runs, the
+// How far a job's start may lie from the moment a step said it runs behind the conversation for the job to be
+// that step's: ten minutes either way.
+export const BEHIND_WINDOW_MS = 10 * 60_000
+
+// The steps, of any plan, whose newest signal says they run behind the conversation.
+export const behindClaims = (signals: readonly StepSignal[]): BehindStep[] => signals.filter(isBackgroundSignal).map(signal => ({ plan: signal.plan, step: signal.step, at: signal.at }))
+
+// Which steps own the work still running behind the conversation. A job belongs to one step: of the steps that
+// said they run there within the window of the job's start, the nearest one no earlier job has taken (the later
+// one on a tie) — so two jobs started beside two such steps are one each; when every such step is taken the job
+// shares the nearest, and with none inside the window it belongs to no step. Work with no start time (an agent, a
+// wake-up the session set, a job past the eight that are remembered) belongs to the step that said so last.
+// starts: when each running job began. untimed: how many pieces of such work have no start time. Each owner is
+// named once, in the order the steps said so.
+export const behindOwners = (claims: readonly BehindStep[], starts: readonly number[], untimed: number): BehindStep[] => {
+  const near = (start: number) =>
+    claims
+      .filter(claim => Math.abs(claim.at - start) <= BEHIND_WINDOW_MS)
+      .sort((a, b) => Math.abs(a.at - start) - Math.abs(b.at - start) || b.at - a.at || claims.indexOf(b) - claims.indexOf(a))
+  const timed = [...starts]
+    .sort((a, b) => a - b)
+    .reduce<BehindStep[]>((owned, start) => {
+      const options = near(start)
+      const owner = options.find(claim => !owned.includes(claim)) ?? options[0]
+
+      return owner && !owned.includes(owner) ? [...owned, owner] : owned
+    }, [])
+  const last = untimed > 0 ? claims.reduce<BehindStep | null>((best, claim) => (best === null || claim.at >= best.at ? claim : best), null) : null
+  const owners = last ? [...timed, last] : timed
+
+  return claims.filter(claim => owners.includes(claim))
+}
+
+// The steps of one plan really running behind the conversation, by number: those that own work still running.
+// Any other step that said it runs there reads as any step in progress: the work of the turn while one runs, the
 // person's turn once the turn has ended — until it is reported done.
-export const liveBehind = (behind: readonly number[], isRunning: boolean): number[] => (isRunning ? [...behind] : [])
+export const liveBehind = (owners: readonly BehindStep[], plan: string): number[] => owners.filter(owner => owner.plan === plan).map(owner => owner.step).sort((a, b) => a - b)
 
 // Whether a step of a plan stands still because the plan waits for another. The step the plan resumes from does,
 // whatever its mark, unless it is done. So does a step marked as in progress for which nothing runs: while another
