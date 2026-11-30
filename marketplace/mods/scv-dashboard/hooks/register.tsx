@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderChildren } from 'claude-code'
 
-import type { ActNote, AgentState, BigProof, CardExtra, DoneEntry, Evidence, Expanded, GearAsks, GearForm, GearRun, GearWait, JobBoard, Live, Mirror, Permit, Plan, PlanFile, Since, Snapshot, StageState, StepFunctions, StepSignal, Stopped, TestRun, UsageLimit, ViewPicks, Viewers, WordsView, WorkEntry, OpenQuestion } from '../types'
+import type { ActNote, AgentState, BigProof, CardExtra, DoneEntry, Evidence, Expanded, GearAsks, GearForm, GearRun, GearRunFile, GearWait, GearsView, JobBoard, Live, Mirror, Permit, Plan, PlanFile, Since, Snapshot, StageState, StepFunctions, StepSignal, Stopped, TestRun, UsageLimit, ViewPicks, Viewers, WordsView, WorkEntry, OpenQuestion } from '../types'
 import type { FileFact, MirrorAct } from './model'
 import { LANG_OPTIONS, cleanLang, langChoice, langFromSettings, langSaveArgv, packFile, packFor, packRequest, parsePack, sayElements, toLang } from './lang'
 import {
@@ -173,6 +173,32 @@ import {
   gearPaste,
   gearResumeArgv,
   isGearName,
+  FLOW_COLOR,
+  MIRROR_ACTS_RUNS,
+  RUN_KEEP_MS,
+  failedOf,
+  flowFrame,
+  flowLineOf,
+  flowLines,
+  flowMoves,
+  flowNowLine,
+  flowStates,
+  freshRuns,
+  gearActsOf,
+  gearDropArgv,
+  gearFlowOf,
+  gearFoldLine,
+  gearRemoveArgv,
+  gearRunOf,
+  gearRunRows,
+  gearSaid,
+  gearUsers,
+  goOnLines,
+  parseRunSteps,
+  removeAsk,
+  stopOfRun,
+  waitNoticeLines,
+  waitRows,
   outwardSteps,
   parseAsk,
   runPlan,
@@ -249,7 +275,7 @@ import {
   wordsRemoveCommand,
   wordsSaid,
 } from './model'
-import type { AskMode, BranchNow, ClearKept, Talk, ConfirmStop, Flight, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
+import type { AskMode, BranchNow, ClearKept, Talk, ConfirmStop, Flight, FlowEnd, FlowScene, GearRunRow, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
 
 const PANE = 'scv-dashboard'
 const TITLE = 'SCV'
@@ -298,6 +324,19 @@ const gearDismissed = atom({ plugin: 'scv-dashboard', key: 'gearDismissed' } as 
 const gearOpen = atom({ plugin: 'scv-dashboard', key: 'gearOpen' } as const, null as string | null)
 const gearsAll = atom({ plugin: 'scv-dashboard', key: 'gearsAll' } as const, false)
 const gearRecent = atom({ plugin: 'scv-dashboard', key: 'gearRecent' } as const, [] as string[])
+// The gear card as the person left it in this session: folded to its title line or not (unfolded at first), and
+// the gear asked about before it is removed. A viewer session keeps its own, and sends nothing for it.
+const NO_GEARS_VIEW: GearsView = { isFolded: false, asking: null, refusal: null }
+const gearsView = atom({ plugin: 'scv-dashboard', key: 'gearsView' } as const, NO_GEARS_VIEW)
+// The beat of a gear's flow while one of its teeth runs: it goes up twice a second while such a row is on screen
+// (and the moving flow is switched on), and stands still otherwise — so a pane with nothing running redraws no more.
+const flowTick = atom({ plugin: 'scv-dashboard', key: 'flowTick' } as const, 0)
+const FLOW_TICK_MS = 500
+const flowTimer = { cancel: null as (() => void) | null }
+// Each gear's `flow:` line as last read, kept while the gear index reads the same (the open gear's is read anew
+// each time), and the sub-commands of the installed SCV's gear script, read once per install folder.
+const flowsKept = { index: null as string | null, cwd: '', flows: {} as Record<string, string> }
+const actsKept = { core: null as string | null, acts: [] as string[] }
 const recentKey = (project: string) => `scv-dashboard:gear-recent:${project}`
 // The gear whose line this session really drew above the prompt box: only then is a sent text given its line
 // (a surface that draws no such band must not have its text changed by a hint nobody saw).
@@ -609,28 +648,155 @@ const projectOf = async ($: Api, cwd: string) => {
 
 // The entry of the pipeline: the session's SCV files, read and never written.
 // With no plan in progress, the plans already archived stand in, newest first.
-const readSources = async ($: Api, cwd: string): Promise<Omit<Snapshot, 'root'>> => {
+const readSources = async ($: Api, cwd: string, at: number): Promise<Omit<Snapshot, 'root'>> => {
   const scv = cwd ? `${cwd}/scv` : 'scv'
   const active = await readPlans($, `${scv}/promote`, false)
   const plans = active.length > 0 ? active : (await readPlans($, `${scv}/archive`, true)).sort((a, b) => b.slug.localeCompare(a.slug))
+  const gearsText = await readText($, `${scv}/gears/INDEX.tsv`)
+  const gearRunFiles = await readGearRuns($, `${scv}/journal/.gear-run`)
 
   return {
     plans,
     cwd,
     catalog: await readCatalog($, `${scv}/core/catalog/pure`),
     settingsText: await readText($, `${scv}/scv_settings.json`),
-    gearsText: await readText($, `${scv}/gears/INDEX.tsv`),
+    gearsText,
     wordsText: await readText($, `${scv}/words/WORDS.tsv`),
-    gearWaits: await countGearWaits($, `${scv}/journal/.gear-run`),
+    // the count alone is what a viewer of a version before the run lines draws
+    gearWaits: waitRows(gearRunRows(gearRunFiles), at).length,
+    gearRunFiles,
+    gearFlows: await readGearFlows($, cwd, gearsText),
   }
 }
 
-// Gear runs stopped before a tooth that reaches outside, waiting for the person's go-ahead (their state folders say so).
-const countGearWaits = async ($: Api, dir: string) => {
-  const runs = (await $.fs.list(dir).catch(() => [])).filter(one => one.kind === 'dir').slice(0, 8)
-  const kinds = await Promise.all(runs.map(one => readText($, `${dir}/${one.name}/kind`)))
+// Every gear run's state folder, as its files read — all of them (a count taken from the first few was wrong
+// when a waiting run came after them). Only a running run's step file is looked at for when it changed.
+const readGearRuns = async ($: Api, dir: string): Promise<GearRunFile[]> => {
+  const runs = (await $.fs.list(dir).catch(() => [])).filter(one => one.kind === 'dir')
 
-  return kinds.filter(kind => (kind ?? '').trim() === 'confirm').length
+  return Promise.all(
+    runs.map(async one => {
+      const fileOf = (file: string) => readText($, `${dir}/${one.name}/${file}`)
+      const [name, steps, at, kind, wait, since] = await Promise.all([fileOf('name'), fileOf('steps'), fileOf('at'), fileOf('kind'), fileOf('wait'), fileOf('since')])
+      const atMs = at !== null && kind === null ? ((await $.fs.stat(`${dir}/${one.name}/at`).catch(() => undefined))?.mtimeMs ?? null) : null
+
+      return { token: one.name, name, steps, at, kind, wait, since, atMs, dirMs: one.mtimeMs }
+    }),
+  )
+}
+
+// Each gear's `flow:` line, from its own file. Read again when the gear index reads differently (or another
+// project is read); in between only the open gear's file is read, so a flow just edited shows when its gear is opened.
+const readGearFlows = async ($: Api, cwd: string, gearsText: string | null, isFresh = false): Promise<Record<string, string>> => {
+  const names = parseGears(gearsText).map(gear => gear.name).filter(isGearName)
+  const flowOf = async (name: string) => flowLineOf(await readText($, `${cwd ? `${cwd}/` : ''}scv/gears/${name}/GEAR.md`))
+  if (isFresh || flowsKept.index !== gearsText || flowsKept.cwd !== cwd) {
+    const flows = await Promise.all(names.map(async name => [name, await flowOf(name)] as const))
+    flowsKept.index = gearsText
+    flowsKept.cwd = cwd
+    flowsKept.flows = Object.fromEntries(flows)
+  } else {
+    const open = await read($, gearOpen)
+    if (open && names.includes(open)) flowsKept.flows = { ...flowsKept.flows, [open]: await flowOf(open) }
+  }
+
+  return flowsKept.flows
+}
+
+// The gear sub-commands the installed SCV has, of those only a newer one has: read from its gear script's own
+// usage lines, once per install folder.
+const readGearActs = async ($: Api, core: string | null | undefined): Promise<string[]> => {
+  if (!core) return []
+  if (actsKept.core !== core) {
+    actsKept.acts = gearActsOf(await readText($, `${core}/scripts/gear.sh`))
+    actsKept.core = core
+  }
+
+  return actsKept.acts
+}
+
+// The run folders alone, read again: after a press that changes them, at a run's end, and on each beat of a
+// moving flow — so the row does not wait for the next full reading of the project.
+const syncRuns = async ($: Api) => {
+  if (await read($, mirror)) return
+  const shot = await read($, snapshot)
+  const at = await $.clock.now()
+  const gearRunFiles = await readGearRuns($, gearStateDir(shot.cwd))
+  if (JSON.stringify(gearRunFiles) === JSON.stringify(shot.gearRunFiles ?? [])) return
+  await update($, snapshot, value => ({ ...value, gearRunFiles, gearWaits: waitRows(gearRunRows(gearRunFiles), at).length }))
+}
+
+// Whether a gear's row has a tooth that runs now: its run in the state folders (one started in the conversation
+// too), a judgment step only while it is new (Claude reads it; an old one stands still).
+const JUDGE_MOVE_MS = 10 * 60_000
+const VIEWER_MOVE_MS = 30_000
+const isRowMoving = (row: GearRunRow | null, at: number) =>
+  row !== null &&
+  (row.kind === 'run' ? row.at !== null && (row.stepAt === null || at - row.stepAt < RUN_KEEP_MS) : row.kind === 'handoff' && row.since !== null && at - row.since < JUDGE_MOVE_MS)
+
+// The runs to draw, from their state folders: the stopped ones past a day left out, and so is the folder of a run
+// this pane held that ended, was stopped or was lost — SCV deletes a run's folder at its end, but a run whose
+// process was cut (the person's 멈춤, a reload) leaves it behind, still saying the step it was at.
+const drawnRuns = (shot: Snapshot, kept: Readonly<Record<string, GearRun>>, isHeldRun: (name: string) => boolean, at: number) => {
+  const cut = new Set(Object.entries(kept).flatMap(([name, run]) => (run.token && (run.isStopped || run.exitCode !== null || !isHeldRun(name)) ? [run.token] : [])))
+
+  return freshRuns(gearRunRows(shot.gearRunFiles), at).filter(row => !(row.kind === 'run' && cut.has(row.token)))
+}
+
+// move: the open gear's row has a tooth that runs — each beat is drawn. watch: the pane holds that gear's run
+// and its folder names no step yet — the folders are read on each beat, and nothing is drawn anew. none: no beat.
+const flowBeatOf = async ($: Api): Promise<'move' | 'watch' | 'none'> => {
+  const name = await read($, gearOpen)
+  if (!name || !(await read($, motion)) || (await read($, gearsView)).isFolded) return 'none'
+  const at = await $.clock.now()
+  // a viewer draws what it was sent: its row moves only while a state came lately
+  const mirrored = await read($, mirror)
+  if (mirrored && at - mirrored.at >= VIEWER_MOVE_MS) return 'none'
+  const liveThere = mirrored ? await read($, hostLive) : []
+  const isHeldRun = (gear: string) => (mirrored ? liveThere.includes(gear) : liveRuns.has(gear))
+  if (isRowMoving(gearRunOf(drawnRuns(await read($, snapshot), await read($, gearRuns), isHeldRun, at), name), at)) return 'move'
+
+  return isHeldRun(name) ? 'watch' : 'none'
+}
+
+// A run the pane holds keeps its own step list and the step it is at, as its state folder last said: SCV deletes
+// the folder at the run's end, and the row of an ended run is drawn from these.
+const noteRunSteps = async ($: Api) => {
+  if (liveRuns.size === 0) return
+  const rows = gearRunRows((await read($, snapshot)).gearRunFiles)
+  for (const [name, liveRun] of liveRuns) {
+    const token = liveRun.dir?.split('/').pop() ?? null
+    const row = token ? rows.find(one => one.token === token) : gearRunOf(rows.filter(one => one.gear === name && !liveRun.before.includes(one.token)), name)
+    if (!row || row.gear !== name) continue
+    const steps = row.steps.map(step => `${step.kind}\t${step.name}`).join('\n')
+    const at = row.kind === 'run' ? row.at : (row.wait ?? row.at)
+    await update($, gearRuns, all => {
+      const run = all[name]
+
+      return run && run.exitCode === null && !run.isStopped && (run.token !== row.token || run.steps !== steps || run.at !== at) ? { ...all, [name]: { ...run, token: row.token, steps, at } } : all
+    })
+  }
+}
+
+// One beat: the run folders are read again and the beat goes up — or, with nothing running on screen, the timer ends.
+const beatFlow = async ($: Api) => {
+  await syncRuns($).catch(() => undefined)
+  await noteRunSteps($).catch(() => undefined)
+  const beat = await flowBeatOf($)
+  if (beat === 'none') {
+    flowTimer.cancel?.()
+    flowTimer.cancel = null
+
+    return
+  }
+  if (beat === 'move') await update($, flowTick, value => (value + 1) % 3600)
+}
+
+// Starts the beat when a row has come to move (looked at with each reading of the project, and at a run's start).
+const syncFlowBeat = async ($: Api) => {
+  if (flowTimer.cancel || (await flowBeatOf($)) === 'none') return
+  const timer = $.clock.every(FLOW_TICK_MS, () => void beatFlow($).catch(() => undefined))
+  flowTimer.cancel = () => timer.cancel()
 }
 
 // Where the SCV plugin is installed, read from Claude's list of installed plugins; null when it is not found.
@@ -775,6 +941,7 @@ const refresh = async ($: Api) => {
     // A session's Remote Control address is written down a little after it starts, so its first ask may carry the
     // local one, which another computer cannot reach. While nothing has come, a newer address asks again.
     if (!mirrored.at && isMirrorAskDue(mirrored, (await ownAddress($)).address)) await askMirror($, mirrored.host)
+    await syncFlowBeat($)
 
     return
   }
@@ -784,8 +951,9 @@ const refresh = async ($: Api) => {
   if (current.cwd && project !== current.cwd) await loadRuns($, project)
   const core = current.core && project === current.cwd ? current.core : await findCore($, project)
   const gen = lightWrite.gen
-  const next = { ...(await readSources($, project)), root, core }
+  const next = { ...(await readSources($, project, at)), root, core, gearActs: await readGearActs($, core) }
   await update($, snapshot, () => next)
+  await syncFlowBeat($)
   await syncLangPack($, next)
   await syncLight($, current, next, gen)
   await update($, now, () => at)
@@ -1319,6 +1487,7 @@ const dropControls = async ($: Api, isOwnAgain: boolean) => {
   await update($, wordsNote, () => null)
   await update($, lightSaid, () => null)
   await update($, wordsView, () => NO_WORDS_VIEW)
+  await update($, gearsView, () => NO_GEARS_VIEW)
   clearWordsTyped()
   typedValues.clear()
   if (!isOwnAgain) return
@@ -1436,6 +1605,13 @@ const doAct = async ($: Api, act: Exclude<MirrorAct, { do: 'fill' }>) => {
       return isListed(act.name) ? answerConfirm($, act.name, act.isYes) : undefined
     case 'gearStop':
       return isListed(act.name) ? stopGear($, act.name) : undefined
+    // a stopped run is named by its token: only one this session's own state folders hold is touched
+    case 'gearGoOn':
+      return goOnRun($, act.token)
+    case 'gearDrop':
+      return gearRunRows(shot.gearRunFiles).some(one => one.token === act.token) ? dropRun($, act.token) : undefined
+    case 'gearRemove':
+      return isListed(act.name) ? removeGear($, act.name, true) : undefined
     case 'branchList':
       return Boolean(await read($, branchPick)) === act.isOpen ? undefined : openBranches($)
     case 'branchPick': {
@@ -1609,6 +1785,7 @@ const readRunFile = async ($: Api, name: string, liveRun: LiveRun) => {
 
 // Each refresh: the runs under way are looked at again — the running step's last line, then the drawn state.
 const flushRuns = async ($: Api) => {
+  await noteRunSteps($).catch(() => undefined)
   for (const [name, liveRun] of liveRuns) {
     if (liveRun.isStopped) continue
     await readRunFile($, name, liveRun).catch(() => undefined)
@@ -1648,11 +1825,16 @@ const runToEnd = async ($: Api, name: string, liveRun: LiveRun, argv: readonly s
   }
 }
 
+// The step list and the step a run was at, as last noted: they stay with the run when it ends.
+const keptSteps = (run: GearRun | undefined) => (run?.token ? { token: run.token, steps: run.steps ?? null, at: run.at ?? null } : {})
+
 // A run's end: its result stays on the gear's card. A long run is announced once; a short one started from the band
 // above the prompt box (the pane may be out of sight) says so in a toast.
 const endRun = async ($: Api, go: GearGo, how: { code: number; tail: string }) => {
   const at = await $.clock.now()
-  await update($, gearRuns, all => ({ ...all, [go.name]: { startedAt: go.startedAt, endedAt: at, tail: tailOf(how.tail), exitCode: how.code, isStopped: false } }))
+  await noteRunSteps($).catch(() => undefined)
+  await update($, gearRuns, all => ({ ...all, [go.name]: { ...keptSteps(all[go.name]), startedAt: go.startedAt, endedAt: at, tail: tailOf(how.tail), exitCode: how.code, isStopped: false } }))
+  await syncRuns($).catch(() => undefined)
   const took = at - go.startedAt
   const gear = parseGears((await read($, snapshot)).gearsText).find(one => one.name === go.name)
   const said = buildAlertText([
@@ -1666,7 +1848,9 @@ const endRun = async ($: Api, go: GearGo, how: { code: number; tail: string }) =
 // A run that stands before a step the person has not said yes to: the card asks, with that step's own lines.
 const waitAt = async ($: Api, go: GearGo, stop: ConfirmStop) => {
   const at = await $.clock.now()
-  await update($, gearRuns, all => ({ ...all, [go.name]: { startedAt: go.startedAt, endedAt: at, tail: '', exitCode: 11, isStopped: false } }))
+  await syncRuns($).catch(() => undefined)
+  await noteRunSteps($).catch(() => undefined)
+  await update($, gearRuns, all => ({ ...all, [go.name]: { ...keptSteps(all[go.name]), startedAt: go.startedAt, endedAt: at, tail: '', exitCode: 11, isStopped: false } }))
   await openForm($, go.name, {
     kind: 'confirm',
     from: go.from,
@@ -1731,6 +1915,7 @@ const beginRun = async ($: Api, go: Omit<GearGo, 'startedAt'> & { startedAt?: nu
     .finally(() => {
       if (liveRuns.get(go.name) === liveRun) liveRuns.delete(go.name)
     })
+  await syncFlowBeat($).catch(() => undefined)
 }
 
 // The person's stop: the card says so at once, and the stream's end takes the child (and what it started) down.
@@ -1818,6 +2003,8 @@ const answerConfirm = async ($: Api, name: string, isYes: boolean) => {
   if (!isYes) {
     const refuse = form.wait ? gearConfirmArgv(shot.core, form.wait.token, form.wait.step, false) : null
     if (refuse) await $.process.run(refuse, { ...(shot.cwd ? { cwd: shot.cwd } : {}), timeoutMs: 15_000 }).catch(() => undefined)
+    // a newer SCV ends the run at a refusal: its folder is gone, and with it the line that says it waits
+    if (refuse) await syncRuns($).catch(() => undefined)
 
     return void (await update($, paneNote, () => (form.wait ? '실행하지 않음 — 밖으로 나가는 단계는 돌지 않았습니다' : '실행하지 않음 — 아무것도 돌지 않았습니다')))
   }
@@ -1825,6 +2012,114 @@ const answerConfirm = async ($: Api, name: string, isYes: boolean) => {
   const asked = await readGearAsk($, shot, name)
   const argv = gearRunArgv(shot.core, name, form.picked, asked?.args ?? [])
   if (argv) await beginRun($, { name, from: form.from, first: { argv, input: form.input }, wait: null, teeth: form.teeth })
+}
+
+// The runs that wait for the person now, read anew from their folders.
+const waitsNow = async ($: Api) => {
+  await syncRuns($).catch(() => undefined)
+  const shot = await read($, snapshot)
+
+  return { shot, waits: waitRows(gearRunRows(shot.gearRunFiles), await $.clock.now()) }
+}
+
+// 이어가기, on a waiting run's line: its gear opens with the question of that step — 실행 or 취소 — for the run as
+// its folder names it (one started in the conversation too). Nothing runs by this press: the step runs only after
+// 실행, through answerConfirm, as for a run this pane stopped itself.
+const goOnRun = async ($: Api, token: string) => {
+  const { shot, waits } = await waitsNow($)
+  const row = waits.find(one => one.token === token)
+  if (!row) return void (await update($, paneNote, () => '이어갈 수 없음 — 이미 끝났거나 버린 실행입니다'))
+  const name = row.gear
+  if (!shot.core || !parseGears(shot.gearsText).some(one => one.name === name)) return void (await update($, paneNote, () => `이어갈 수 없음 — 목록에 없는 기어: ${name}`))
+  await update($, gearsView, one => ({ ...one, isFolded: false, asking: null, refusal: null }))
+  if (liveRuns.has(name)) return void (await update($, gearOpen, () => name))
+  const step = row.wait === null ? undefined : row.steps[row.wait - 1]
+  const script = step?.kind === 'tooth' ? await readText($, `${shot.cwd ? `${shot.cwd}/` : ''}scv/gears/teeth/${step.name}.sh`) : null
+  const stop = stopOfRun(row, shot.gearsText, script)
+  if (!stop) return
+  await openForm($, name, { kind: 'confirm', from: 'card', picked: {}, input: '', lines: goOnLines(stop), teeth: stop.tooth ? [stop.tooth] : [], wait: { token: stop.token, step: stop.step }, startedAt: await $.clock.now() })
+  await update($, paneNote, () => null)
+  await noteGearUse($, name)
+  await update($, gearOpen, () => name)
+}
+
+// 실행 · 취소 on the line of a step a run waits before, for a run whose question is not open under its gear: the
+// same two ways as the question's own buttons. 실행: the go-ahead for that step is written down through SCV's own
+// confirm command and the run goes on from it; 취소: the refusal is written down, and SCV ends the run.
+// The answer is for the step the line named when it was pressed (step): a run that stands somewhere else by now
+// — it went on, it ended — gets no answer, and the card says so.
+const answerWait = async ($: Api, name: string, token: string, step: number, isYes: boolean) => {
+  const { shot, waits } = await waitsNow($)
+  if (!shot.core || liveRuns.has(name)) return
+  const row = waits.find(one => one.token === token && one.gear === name && one.wait === step)
+  if (!row) return void (await update($, paneNote, () => '답하지 않음 — 그 실행은 이미 끝났거나 다른 단계에 서 있습니다'))
+  const wait = { token, step: String(step) }
+  await closeForm($, name)
+  if (isYes) return beginRun($, { name, from: 'card', first: null, wait, teeth: [] })
+  const refuse = gearConfirmArgv(shot.core, wait.token, wait.step, false)
+  if (refuse) await $.process.run(refuse, { ...(shot.cwd ? { cwd: shot.cwd } : {}), timeoutMs: 15_000 }).catch(() => undefined)
+  await syncRuns($).catch(() => undefined)
+  await update($, paneNote, () => '실행하지 않음 — 밖으로 나가는 단계는 돌지 않았습니다')
+}
+
+// 버리기, on a waiting run's line: SCV's own drop command throws the stopped run away — the step it stood before
+// does not run. The question open for that run under its gear goes with it.
+const dropRun = async ($: Api, token: string) => {
+  const shot = await read($, snapshot)
+  const row = gearRunRows(shot.gearRunFiles).find(one => one.token === token)
+  const argv = shot.core && (shot.gearActs ?? []).includes('drop') && row ? gearDropArgv(shot.core, token) : null
+  if (!argv || !row) return
+  const said = gearSaid(await $.process.run(argv, { ...(shot.cwd ? { cwd: shot.cwd } : {}), timeoutMs: 15_000 }).catch(() => undefined), 'GEAR_DROPPED')
+  await syncRuns($).catch(() => undefined)
+  if (said.isDone) {
+    const form = (await read($, gearForms))[row.gear]
+    if (form?.kind === 'confirm' && form.wait?.token === token) await closeForm($, row.gear)
+    await update($, gearRuns, ({ [row.gear]: run, ...rest }) => (run && run.exitCode !== 11 ? { ...rest, [row.gear]: run } : rest))
+  }
+  await update($, paneNote, () => (said.isDone ? `버림 — ${row.gear} 의 멈춘 실행(그 단계는 돌지 않음)` : `버리지 못함 — ${said.text}`))
+}
+
+// 지우기, inside an opened gear: before anything is removed the pane asks once. The flows of the project's gears
+// and its runs are read anew for that question: a gear another gear's flow uses, or one with a run that runs or
+// stands stopped, gets the reason instead and no button to confirm.
+const askRemoveGear = async ($: Api, name: string | null) => {
+  if (name === null) return void (await update($, gearsView, one => ({ ...one, asking: null, refusal: null })))
+  const mirrored = await read($, mirror)
+  if (!mirrored) {
+    const before = await read($, snapshot)
+    const gearFlows = await readGearFlows($, before.cwd, before.gearsText ?? null, true)
+    await update($, snapshot, value => ({ ...value, gearFlows }))
+    await syncRuns($).catch(() => undefined)
+  }
+  const shot = await read($, snapshot)
+  // (a stop past a day is no run any more: SCV sweeps those before it looks)
+  const runs = freshRuns(gearRunRows(shot.gearRunFiles), await $.clock.now()).filter(one => one.gear === name)
+  const asked = removeAsk(name, gearUsers(shot.gearFlows ?? {}, name), runs.map(one => one.token))
+  await update($, gearsView, one => ({ ...one, asking: name, refusal: asked.kind === 'refuse' ? asked.line : null }))
+}
+
+// The removal, confirmed: SCV's own remove command deletes the gear's folder and writes the index again (teeth
+// stay). When SCV refuses, its reason is shown in place of the question. isFromMirror: a viewer confirmed it —
+// the reason then goes on the card's own line, which the viewer is sent.
+const removeGear = async ($: Api, name: string, isFromMirror = false) => {
+  const shot = await read($, snapshot)
+  const argv = shot.core && (shot.gearActs ?? []).includes('remove') && !liveRuns.has(name) ? gearRemoveArgv(shot.core, name) : null
+  if (!argv) return
+  const said = gearSaid(await $.process.run(argv, { ...(shot.cwd ? { cwd: shot.cwd } : {}), timeoutMs: 15_000 }).catch(() => undefined), 'GEAR_REMOVED')
+  if (!said.isDone) {
+    const why = said.text.startsWith('지울 수 없음') ? said.text : `지우지 못함 — ${said.text}`
+    if (isFromMirror) return void (await update($, paneNote, () => why))
+
+    return void (await update($, gearsView, one => ({ ...one, asking: name, refusal: why })))
+  }
+  await update($, gearsView, one => ({ ...one, asking: null, refusal: null }))
+  await update($, gearOpen, value => (value === name ? null : value))
+  await closeForm($, name)
+  await update($, gearRuns, ({ [name]: _gone, ...rest }) => rest)
+  typedValues.delete(name)
+  flowsKept.index = null
+  await refresh($).catch(() => undefined)
+  await update($, paneNote, () => `지움: ${name} — 기어 글을 지움(톱니는 남음)`)
 }
 
 // Hands a gear to the conversation. From the band, what the person typed goes now with the gear's line at its end
@@ -1901,6 +2196,12 @@ export const register: Register = on => {
     await update($, light, () => parseLight(keptLight))
     const lately = await $.store.get(recentKey(project)).catch(() => undefined)
     if (Array.isArray(lately)) await update($, gearRecent, () => lately.filter((one): one is string => typeof one === 'string'))
+    // a session's start reads the gear files anew, and no beat of an earlier session goes on
+    flowTimer.cancel?.()
+    flowTimer.cancel = null
+    flowsKept.index = null
+    flowsKept.flows = {}
+    actsKept.core = null
     await refresh($)
     // A gear index written before core 0.102.0 has no mark on its gear lines ('-'): have SCV write it again, once.
     const first = await read($, snapshot)
@@ -2608,6 +2909,23 @@ export const register: Register = on => {
     const asksKept = await read($, gearAsks)
     const askOf = (name: string) => (asksKept.index === (shot.gearsText ?? null) ? parseAsk(asksKept.byName[name]) : null)
     const paneMessage = await read($, paneNote)
+    // The gear card's own: its fold, the gear asked about before removal, the runs as their state folders say
+    // (the stopped ones past a day left out), and the beat of a row that moves.
+    const gearFold = await read($, gearsView)
+    const flowBeat = await read($, flowTick)
+    const flowMotion = await read($, motion)
+    const runRows = drawnRuns(shot, gearRan, isHeld, at)
+    const waitLines = waitNoticeLines(waitRows(runRows, at), at)
+    // a state from a session that reads no run folder (an older working session's) carries the count alone
+    const waitCount = shot.gearRunFiles ? waitLines.length : (shot.gearWaits ?? 0)
+    const listedGears = parseGears(shot.gearsText)
+    // 이어가기 · 버리기 · 지우기: where the other controls are, for an installed SCV that has the command — and,
+    // mirroring, only when the working session says it takes these presses
+    const canActRuns = hasControls && Boolean(shot.core) && (!mirrored || (await read($, hostActs)) >= MIRROR_ACTS_RUNS)
+    const canDrop = canActRuns && (shot.gearActs ?? []).includes('drop')
+    const canRemove = canActRuns && (shot.gearActs ?? []).includes('remove')
+    const foldLine = gearFoldLine(listedGears.length, waitCount, gearFold.isFolded)
+    const flowRoom = Math.max(20, ((e.props as { bodyColumns?: number } | undefined)?.bodyColumns ?? 60) - 6)
 
     // 대화로 · Claude 에게 시키기: the gear's command into the prompt box — sent, Claude asks for the values the
     // gear needs and runs it.
@@ -2632,6 +2950,125 @@ export const register: Register = on => {
 
     const answerHere = async (name: string, isYes: boolean) => (mirrored ? void (await pressAct('gears', { do: 'gearConfirm', name, isYes })) : answerConfirm($, name, isYes))
     const stopHere = async (name: string) => (mirrored ? void (await pressAct('gears', { do: 'gearStop', name })) : stopGear($, name))
+    // The card's title line: a press folds the card to that line, and unfolds it. Each session folds its own.
+    const toggleGears = () => update($, gearsView, one => ({ ...one, isFolded: !one.isFolded, asking: null, refusal: null }))
+    // A gear's line opened or folded; a question about its removal goes with the fold. A row that moves starts its beat.
+    const openGearLine = async (name: string) => {
+      await update($, gearsView, one => (one.asking ? { ...one, asking: null, refusal: null } : one))
+      await update($, gearOpen, value => (value === name ? null : name))
+      await syncFlowBeat($).catch(() => undefined)
+    }
+    // 이어가기 · 버리기 on a waiting run's line, and the removal of a gear once it was confirmed here.
+    const goOnHere = async (token: string) => (mirrored ? void (await pressAct('gears', { do: 'gearGoOn', token })) : goOnRun($, token))
+    const dropHere = async (token: string) => (mirrored ? void (await pressAct('gears', { do: 'gearDrop', token })) : dropRun($, token))
+    const removeGearHere = async (name: string) => {
+      if (!mirrored) return removeGear($, name)
+      await askRemoveGear($, null)
+      await pressAct('gears', { do: 'gearRemove', name })
+    }
+
+    // An opened gear's flow: its teeth in order with each one's state, the row for this beat, and the line under it.
+    // The steps are the run's own while its folder exists (a run started in the conversation too), then those the
+    // pane kept of its own run, else the gear's flow line. null: the flow cannot be read (nothing is made up).
+    const flowOf = (name: string, run: GearRun | undefined, isHeldRun: boolean) => {
+      const runRow = gearRunOf(runRows, name)
+      const steps = runRow && runRow.steps.length > 0 ? runRow.steps : !runRow && run?.steps ? parseRunSteps(run.steps) : null
+      const teeth = gearFlowOf(shot.gearsText, `flow: ${shot.gearFlows?.[name] ?? ''}`, name, steps)
+      if (teeth.length === 0) return null
+      const failed = run ? failedOf(run.tail) : null
+      const ended: FlowEnd | null = run
+        ? { exitCode: run.exitCode, isStopped: run.isStopped, isLost: run.exitCode === null && !run.isStopped && !isHeldRun, at: run.at ?? null, failedAt: failed?.step ?? null, failedCode: failed?.code ?? null, tookMs: Math.max(0, (run.endedAt ?? at) - run.startedAt) }
+        : null
+      const states = flowStates(teeth, runRow, ended)
+      const isMovingNow = flowMotion && flowMoves(states) && (isHeldRun || isRowMoving(runRow, at))
+      const elapsedMs =
+        runRow?.kind === 'run' ? (runRow.stepAt !== null ? at - runRow.stepAt : run && run.exitCode === null ? at - run.startedAt : null) : runRow?.kind === 'handoff' && runRow.since !== null ? at - runRow.since : null
+
+      return { runRow, scene: flowFrame(states, isMovingNow ? flowBeat : 0), now: flowNowLine(states, { elapsedMs: elapsedMs === null ? null : Math.max(0, elapsedMs), ended: runRow ? null : ended }) }
+    }
+
+    // The row: a cell a tooth — its glyph, name and mark in a frame of its state's colour — and between two cells
+    // the line that joins them, green once the tooth before it is done, with the dot of the tooth that runs. A row
+    // wider than the pane goes on in the next line.
+    const FLOW_LIT = '#3a3426'
+    const flowRow = (name: string, scene: FlowScene) => (
+      <Box flexDirection="column">
+        {flowLines(scene, flowRoom).map((line, at) => (
+          <Box key={`gear-flow-${name}-${at}`} flexDirection="row" alignItems="center">
+            {line.flatMap(({ cell, link }, i) => [
+              <Box key={`gear-tooth-${name}-${at}-${i}`} flexDirection="column" alignItems="center" flexShrink={0} borderStyle="round" borderColor={cell.frame} paddingX={1} {...(cell.isLit ? { backgroundColor: FLOW_LIT } : {})}>
+                <Text color={cell.color}>{cell.glyph}</Text>
+                <Text color={cell.color}>{cell.name}</Text>
+                <Text color={cell.color} dimColor>{cell.mark}</Text>
+              </Box>,
+              ...(link
+                ? [
+                    <Box key={`gear-link-${name}-${at}-${i}`} flexDirection="row" flexShrink={0}>
+                      {link.parts.map((part, j) => (
+                        <Text key={`part-${j}`} color={part.color}>{part.text}</Text>
+                      ))}
+                    </Box>,
+                  ]
+                : []),
+            ])}
+          </Box>
+        ))}
+      </Box>
+    )
+
+    // The line under the row. A run that waits before a step that reaches outside has 실행 · 취소 on that line
+    // when its question is not open under the gear (then the question has them) — in this session only: mirroring,
+    // 이어가기 has the working session open the question.
+    const nowRow = (name: string, view: NonNullable<ReturnType<typeof flowOf>>, form: GearForm | undefined) => {
+      const now = view.now
+      if (!now) return null
+      const wait = view.runRow?.kind === 'confirm' ? view.runRow : null
+      const step = wait?.wait ?? null
+      const hasButtons = now.kind === 'asking' && wait !== null && step !== null && !form && !mirrored && hasControls && Boolean(shot.core) && !isHeld(name)
+
+      return (
+        <Box flexDirection="column">
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+            <Box flexDirection="row" flexShrink={1}>
+              <Text color={now.color}>{now.text}</Text>
+            </Box>
+            <Box flexDirection="row" gap={1}>
+              {hasButtons && wait && step !== null
+                ? [
+                    <Button key={`gear-wait-yes-${name}`} label="실행" variant="primary" onPress={() => void answerWait($, name, wait.token, step, true).catch(() => undefined)} />,
+                    <Button key={`gear-wait-no-${name}`} label="취소" onPress={() => void answerWait($, name, wait.token, step, false).catch(() => undefined)} />,
+                  ]
+                : []}
+            </Box>
+          </Box>
+          {now.note ? [<Text key="gear-now-note" dimColor>{now.note}</Text>] : []}
+        </Box>
+      )
+    }
+
+    // 지우기, asked about: the question with 지우기 · 취소 — or why the gear cannot be removed, with nothing to confirm.
+    const removeBlock = (name: string) => {
+      const asked = removeAsk(name, [], [])
+
+      return gearFold.refusal ? (
+        <Text color="#f85149">{gearFold.refusal}</Text>
+      ) : asked.kind === 'ask' ? (
+        <Box flexDirection="column">
+          <Text color="#f85149">{asked.lines[0] ?? ''}</Text>
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" paddingLeft={2}>
+            <Box flexDirection="row" flexShrink={1}>
+              <Text dimColor>{asked.lines[1] ?? ''}</Text>
+            </Box>
+            <Box flexDirection="row" gap={1}>
+              <Button key="gear-remove-yes" onPress={() => void removeGearHere(name).catch(() => undefined)}>
+                <Text color="#f85149">지우기</Text>
+              </Button>
+              <Button key="gear-remove-no" label="취소" onPress={() => void askRemoveGear($, null)} />
+            </Box>
+          </Box>
+        </Box>
+      ) : null
+    }
 
     // A choice button pressed: the block remembers it. Mirroring, the pick stays here until the block is submitted.
     const pickValue = (name: string, arg: string, value: string) =>
@@ -2925,29 +3362,101 @@ export const register: Register = on => {
 
     // One line per gear — what it does, in plain words — and a press opens that gear alone: its name, the values to
     // set, the words a request for it would use. More than five: the lately-used ones first, the rest on a press.
+    // A project with no gear and no run that waits has the card as it always was: its count and one line.
     const gearsCard = () =>
+      gearView.total === 0 && waitCount === 0
+        ? card(
+            <Box flexDirection="column">
+              <Text bold>{`저장해 둔 일(기어) ${gearView.total}`}</Text>
+              <Text dimColor>이 프로젝트에 기어가 없습니다 — 되풀이하는 일을 기어로 만들어 달라고 하면 여기에 보입니다.</Text>
+              {paneMessage ? <Text dimColor>{paneMessage}</Text> : null}
+              {sentNote('gears')}
+            </Box>,
+          )
+        : gearFold.isFolded
+          ? card(
+              <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+                <Box flexDirection="row" flexShrink={1}>
+                  <Button key="gears-toggle" plain onPress={() => void toggleGears()}>
+                    {foldLine.title}
+                  </Button>
+                  {foldLine.waits ? [<Text key="gears-waits" color="#e3b341">{foldLine.waits}</Text>] : []}
+                </Box>
+                <Button key="gears-fold" label="펼치기" onPress={() => void toggleGears()} />
+              </Box>,
+            )
+          : gearsOpenCard()
+
+    // Unfolded: the title line (a press folds the card), the runs that wait for the person — a line each, with
+    // 이어가기 · 버리기 — then a line per gear.
+    const gearsOpenCard = () =>
       card(
         <Box flexDirection="column">
-          <Text bold>{`저장해 둔 일(기어) ${gearView.total}`}</Text>
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+            <Box flexDirection="row" flexShrink={1}>
+              <Button key="gears-toggle" plain onPress={() => void toggleGears()}>
+                {foldLine.title}
+              </Button>
+            </Box>
+            <Button key="gears-fold" label="접기" onPress={() => void toggleGears()} />
+          </Box>
           {gearView.total === 0 ? (
             <Text dimColor>이 프로젝트에 기어가 없습니다 — 되풀이하는 일을 기어로 만들어 달라고 하면 여기에 보입니다.</Text>
           ) : (
             <Text dimColor>하려는 일을 그냥 말해도 맞는 것을 씁니다</Text>
           )}
-          {(shot.gearWaits ?? 0) > 0 ? <Text color="#e3b341">{`확인 기다림 ${shot.gearWaits} — 밖으로 나가는 단계 앞에서 멈춘 기어 실행이 있습니다`}</Text> : null}
+          {waitCount > 0 ? (
+            <Text color="#e3b341">{shot.gearRunFiles ? `확인 기다림 ${waitCount}` : `확인 기다림 ${waitCount} — 밖으로 나가는 단계 앞에서 멈춘 기어 실행이 있습니다`}</Text>
+          ) : null}
+          {(shot.gearRunFiles ? waitLines : []).map(line => (
+            <Box key={`gear-wait-${line.token}`} flexDirection="row" justifyContent="space-between" alignItems="center" paddingLeft={2}>
+              <Box flexDirection="row" flexShrink={1}>
+                <Text color="#e3b341">{line.text}</Text>
+              </Box>
+              <Box flexDirection="row" gap={1}>
+                {canActRuns && line.step !== null && listedGears.some(gear => gear.name === line.gear)
+                  ? [<Button key={`gear-goon-${line.token}`} label="이어가기" onPress={() => void goOnHere(line.token).catch(() => undefined)} />]
+                  : []}
+                {canDrop ? [<Button key={`gear-drop-${line.token}`} label="버리기" onPress={() => void dropHere(line.token).catch(() => undefined)} />] : []}
+              </Box>
+            </Box>
+          ))}
           {gearList.map(row => {
             const isOpen = openGear === row.name
             const run = gearRan[row.name]
             const form = gearBlocks[row.name]
             const isRunning = isLiveRun(row.name, run, isHeld(row.name))
             const canRun = row.direct === 'run' && !isUnread(row.name)
+            // a run started in the conversation shows on the gear's line too
+            const isRunningSomewhere = isRunning || gearRunOf(runRows, row.name)?.kind === 'run'
+            const view = isOpen ? flowOf(row.name, run, isHeld(row.name)) : null
+            const said = run ? runLines(row.name, run, at, isHeld(row.name)) : []
+            // with the line under the row saying how the run stands, the output lines follow it without their own
+            // head line: what the run gave back — or, failed, the last five lines of its errors. A result kept
+            // from an earlier run is not shown under another run's row.
+            // (SCV's own line that names the failed step is left out: the line under the row says it.)
+            const outLines = !view?.now
+              ? said
+              : view.runRow && run && run.endedAt !== null
+                ? []
+                : view.now.kind === 'failed'
+                  ? said.slice(1).filter(line => !/^GEAR_ERROR: [0-9]+단계 /.test(line)).slice(-5)
+                  : said.slice(1)
+            const isAsked = gearFold.asking === row.name
+            // under the row's own line when there is one (what the run gave back belongs to it), else where they were
+            const outBlock = [
+              ...(view?.now?.kind === 'done' ? [<Text key="gear-gave" dimColor>{outLines.length > 0 ? '돌려준 값:' : '돌려준 값 없음'}</Text>] : []),
+              ...outLines.map((line, i) => (
+                <Text key={`gear-out-${row.name}-${i}`} dimColor>{`│ ${line}`}</Text>
+              )),
+            ]
 
             return (
               <Box key={`gear-${row.name}`} flexDirection="column">
                 <Box flexDirection="row" justifyContent="space-between" alignItems="center">
                   <Box flexDirection="row" flexShrink={1}>
-                    <Button key={`gear-open-${row.name}`} plain onPress={() => void update($, gearOpen, value => (value === row.name ? null : row.name))}>
-                      {`${isOpen ? '▾' : '▸'} ${row.title}${isRunning ? ' · 돌리는 중' : ''}`}
+                    <Button key={`gear-open-${row.name}`} plain onPress={() => void openGearLine(row.name).catch(() => undefined)}>
+                      {`${isOpen ? '▾' : '▸'} ${row.title}${isRunningSomewhere ? ' · 돌리는 중' : ''}`}
                     </Button>
                   </Box>
                   <Box flexDirection="row">
@@ -2967,18 +3476,29 @@ export const register: Register = on => {
                 {isOpen ? (
                   <Box flexDirection="column" paddingLeft={2} marginBottom={1}>
                     {row.does && row.does !== row.title ? [<Text key="does">{row.does}</Text>] : []}
+                    {view ? flowRow(row.name, view.scene) : null}
+                    {view ? nowRow(row.name, view, form) : null}
+                    {view?.now ? outBlock : []}
                     <Text dimColor>{`이름 ${row.name} · 받는 값 → 돌려주는 값: ${row.flow}`}</Text>
                     <Text dimColor>{row.argsLine ? row.argsLine.replace(/^인자 /, '정할 값 ') : '정할 값 없음'}</Text>
-                    {row.words ? [<Text key="words" dimColor>{`이럴 때: ${row.words}`}</Text>] : []}
+                    {canRemove && !isRunning && !form && !(isAsked && !gearFold.refusal) ? (
+                      <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+                        <Box flexDirection="row" flexShrink={1}>{row.words ? [<Text key="words" dimColor>{`이럴 때: ${row.words}`}</Text>] : []}</Box>
+                        <Button key={`gear-remove-${row.name}`} onPress={() => void askRemoveGear($, row.name).catch(() => undefined)}>
+                          <Text color="#f85149">지우기</Text>
+                        </Button>
+                      </Box>
+                    ) : row.words ? (
+                      <Text dimColor>{`이럴 때: ${row.words}`}</Text>
+                    ) : null}
+                    {isAsked && canRemove ? removeBlock(row.name) : null}
                     {row.markLine ? [<Text key="mark" dimColor>{row.markLine}</Text>] : []}
                     {canRun && !mirrored && !isRunning && !form
                       ? [<Button key={`gear-use-${row.name}`} label="Claude 에게 시키기" dimColor onPress={() => void useGear(row.name).catch(() => undefined)} />]
                       : []}
                     {form?.kind === 'values' ? valuesBlock(row.name, form) : null}
                     {form?.kind === 'confirm' ? confirmBlock(row.name, form) : null}
-                    {(run ? runLines(row.name, run, at, isHeld(row.name)) : []).map((line, i) => (
-                      <Text key={`gear-out-${row.name}-${i}`} dimColor>{`│ ${line}`}</Text>
-                    ))}
+                    {view?.now ? [] : outBlock}
                     {isRunning && hasControls ? [<Button key={`gear-stop-${row.name}`} label="멈춤" onPress={() => void stopHere(row.name).catch(() => undefined)} />] : []}
                     {run && !isRunning && run.exitCode !== 11 && !mirrored
                       ? [<Button key={`gear-paste-${row.name}`} label="결과를 대화에 붙이기" onPress={() => void pasteResult($, row.name).catch(() => undefined)} />]

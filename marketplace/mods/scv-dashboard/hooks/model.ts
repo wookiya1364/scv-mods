@@ -12,6 +12,7 @@ import type {
   DoneEntry,
   Evidence,
   EvidenceFile,
+  GearRunFile,
   Job,
   JobBoard,
   Live,
@@ -2085,6 +2086,8 @@ export const MIRROR_MARK = 'SCV-MIRROR'
 // (canType: the viewer's surface draws a field). gearSubmit: the values block's run, with what was picked and typed
 // in the viewer. gearConfirm: the answer before a step that reaches outside. branchList: the branch list open or
 // folded. wordsSave: a dictionary entry (was: the entry being edited, by its key). wordsRemove: one entry gone.
+// gearGoOn: the question of a stopped run opened under its gear (nothing runs by it). gearDrop: a stopped run
+// thrown away, by its token. gearRemove: one gear gone (asked about in the viewer first).
 export type MirrorAct =
   | { do: 'fill'; slug: string }
   | { do: 'askMode'; to: AskMode }
@@ -2094,6 +2097,9 @@ export type MirrorAct =
   | { do: 'gearSubmit'; name: string; values: Record<string, string>; input: string }
   | { do: 'gearConfirm'; name: string; isYes: boolean }
   | { do: 'gearStop'; name: string }
+  | { do: 'gearGoOn'; token: string }
+  | { do: 'gearDrop'; token: string }
+  | { do: 'gearRemove'; name: string }
   | { do: 'branchList'; isOpen: boolean }
   | { do: 'branchPick'; to: string }
   | { do: 'wordsSave'; avoid: string; use: string; forms: string; was: string | null }
@@ -2102,10 +2108,12 @@ export type MirrorAct =
 
 // The acts a working session of this version takes; it says so in its state (`acts`). A viewer shows its controls
 // only for a host that says at least MIRROR_ACTS_MIN (1 would be the fill act alone — a host that takes only that
-// one says nothing), and the language row's only for one that says at least MIRROR_ACTS_LANG.
-export const MIRROR_ACTS = 3
+// one says nothing), the language row's only for one that says at least MIRROR_ACTS_LANG, and those of a stopped
+// run and of a gear's removal (이어가기 · 버리기 · 지우기) only for one that says at least MIRROR_ACTS_RUNS.
+export const MIRROR_ACTS = 4
 export const MIRROR_ACTS_MIN = 2
 export const MIRROR_ACTS_LANG = 3
+export const MIRROR_ACTS_RUNS = 4
 
 export type MirrorMessage =
   | { kind: 'hello'; address: string }
@@ -2178,6 +2186,12 @@ export const parseAct = (json: string): MirrorAct | null => {
       return gear && typeof act.isYes === 'boolean' ? { do: 'gearConfirm', name: gear, isYes: act.isYes } : null
     case 'gearStop':
       return gear ? { do: 'gearStop', name: gear } : null
+    case 'gearGoOn':
+      return typeof act.token === 'string' && RUN_TOKEN.test(act.token) ? { do: 'gearGoOn', token: act.token } : null
+    case 'gearDrop':
+      return typeof act.token === 'string' && RUN_TOKEN.test(act.token) ? { do: 'gearDrop', token: act.token } : null
+    case 'gearRemove':
+      return gear ? { do: 'gearRemove', name: gear } : null
     case 'branchList':
       return typeof act.isOpen === 'boolean' ? { do: 'branchList', isOpen: act.isOpen } : null
     case 'branchPick':
@@ -2220,6 +2234,12 @@ export const actLabel = (act: MirrorAct): string => {
       return `기어 확인 — ${act.name}: ${act.isYes ? '실행' : '취소'}`
     case 'gearStop':
       return `기어 멈춤 — ${act.name}`
+    case 'gearGoOn':
+      return `멈춘 기어 실행 이어가기 — ${act.token}`
+    case 'gearDrop':
+      return `멈춘 기어 실행 버리기 — ${act.token}`
+    case 'gearRemove':
+      return `기어 지우기 — ${act.name}`
     case 'branchList':
       return `브랜치 목록 ${act.isOpen ? '열기' : '접기'}`
     case 'branchPick':
@@ -2905,6 +2925,383 @@ export const gearCatalog = (gears: readonly Gear[], recent: readonly string[], i
 
 // The lately-used list with one more use at its front (no repeats, the ten newest kept).
 export const usedGear = (recent: readonly string[], name: string) => [name, ...recent.filter(one => one !== name)].slice(0, 10)
+
+
+// ── the gear card: stopped runs · a gear's flow as it runs · removal · the fold (after pane 0.10.0) ──────────────
+
+// A run stopped longer ago than this is no longer counted or drawn (SCV itself removes it at its next gear command).
+export const RUN_KEEP_MS = 24 * 60 * 60_000
+
+export type RunStep = { kind: 'tooth' | 'text'; name: string }
+
+// One gear run as its state folder says. kind: confirm — it waits for the person before a step that reaches
+// outside; handoff — it stopped at a judgment step; run — it is running. wait: the step it stopped at. at: the
+// step being run (null: a run of an older SCV, which writes none). since: when it stopped. stepAt: when the step
+// being run began. seenAt: when its folder last changed (what tells an old run that wrote no `since`).
+export type GearRunRow = {
+  token: string
+  gear: string
+  kind: 'confirm' | 'handoff' | 'run'
+  wait: number | null
+  at: number | null
+  steps: RunStep[]
+  since: number | null
+  stepAt: number | null
+  seenAt: number | null
+}
+
+const stepNumber = (text: string | null | undefined) => (RUN_STEP.test((text ?? '').trim()) && Number((text ?? '').trim()) > 0 ? Number((text ?? '').trim()) : null)
+const clockMs = (value: number | null | undefined) => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null)
+
+// A run's steps from its `steps` file: a line each, `tooth<TAB><tooth>` or `text<TAB><gear>` (a judgment step).
+export const parseRunSteps = (text: string | null | undefined): RunStep[] =>
+  (text ?? '').split('\n').flatMap(line => {
+    const [kind, name] = line.replace(/\r$/, '').split('\t')
+
+    return (kind === 'tooth' || kind === 'text') && name && GEAR_NAME.test(name) ? [{ kind, name }] : []
+  })
+
+const gearOfRun = (file: GearRunFile) => (file.name ?? '').split('\n')[0]?.trim() ?? ''
+const isStopKind = (kind: string | null | undefined) => (kind ?? '').trim() === 'confirm' || (kind ?? '').trim() === 'handoff'
+
+// The runs of a project from their state folders as read, in the order of their tokens: every folder, however
+// many. A folder whose name is not a token is no run, nor is one that names something no gear could be called.
+// A folder that names no gear at all is a run only while it says it is stopped (an older SCV wrote no name; an
+// empty folder is nothing): its gear is ''.
+export const gearRunRows = (files: readonly GearRunFile[] | null | undefined): GearRunRow[] =>
+  [...(files ?? [])]
+    .filter(file => RUN_TOKEN.test(file.token) && (GEAR_NAME.test(gearOfRun(file)) || (gearOfRun(file) === '' && isStopKind(file.kind))))
+    .sort((a, b) => a.token.localeCompare(b.token))
+    .map(file => {
+      const kind = (file.kind ?? '').trim()
+      const since = /^[0-9]{1,12}$/.test((file.since ?? '').trim()) ? Number((file.since ?? '').trim()) * 1000 : null
+
+      return {
+        token: file.token,
+        gear: gearOfRun(file),
+        kind: kind === 'confirm' || kind === 'handoff' ? kind : 'run',
+        wait: stepNumber(file.wait),
+        at: stepNumber(file.at),
+        steps: parseRunSteps(file.steps),
+        since: since !== null && since > 0 ? since : null,
+        stepAt: clockMs(file.atMs),
+        seenAt: clockMs(file.dirMs),
+      }
+    })
+
+// Whether a stopped run is past the limit: by when it stopped, or — for one that wrote no such time (an older
+// SCV's) — by when its folder last changed. A run whose time is not known at all is kept.
+const isOldRun = (row: GearRunRow, now: number, limitMs: number) => {
+  const stoppedAt = row.since ?? row.seenAt
+
+  return row.kind !== 'run' && stoppedAt !== null && now - stoppedAt >= limitMs
+}
+
+// The runs still worth drawing: every running one, and the stopped ones younger than the limit.
+export const freshRuns = (rows: readonly GearRunRow[], now: number, limitMs = RUN_KEEP_MS): GearRunRow[] => rows.filter(row => !isOldRun(row, now, limitMs))
+
+// The runs that wait for the person's go-ahead before a step that reaches outside, the ones stopped longer ago
+// than the limit left out — the newest stop first, one with no time last.
+export const waitRows = (rows: readonly GearRunRow[], now: number, limitMs = RUN_KEEP_MS): GearRunRow[] =>
+  freshRuns(rows, now, limitMs)
+    .filter(row => row.kind === 'confirm')
+    .sort((a, b) => (b.since ?? 0) - (a.since ?? 0) || a.token.localeCompare(b.token))
+
+// How long ago, for a stop: minutes under an hour, then hours (and minutes), then days.
+export const stoppedAgo = (ms: number): string => {
+  const minutes = Math.floor(Math.max(0, ms) / 60_000)
+  if (minutes < 1) return '방금'
+
+  return minutes < 60 ? `${minutes}분 전` : agoWords(ms)
+}
+
+export type WaitNotice = { token: string; gear: string; step: number | null; text: string }
+
+// One line per waiting run: which gear, the step it stands before, and how long ago it stopped. What a run's
+// folder does not say is left out (an older SCV's run wrote no time; one older still, no gear name).
+export const waitNoticeLines = (rows: readonly GearRunRow[], now: number): WaitNotice[] =>
+  rows.map(row => ({
+    token: row.token,
+    gear: row.gear,
+    step: row.wait,
+    text: [row.gear || '이름 없는 기어', ...(row.wait === null ? [] : [`${row.wait}단계 앞`]), ...(row.since === null ? [] : [stoppedAgo(now - row.since)])].join(' · '),
+  }))
+
+// The run of a gear to draw, when it has several: the running one, else the one that waits for the person, else
+// the one stopped at a judgment step — the newest of a kind.
+export const gearRunOf = (rows: readonly GearRunRow[], gear: string): GearRunRow | null => {
+  const rank = { run: 0, confirm: 1, handoff: 2 } as const
+  const own = rows.filter(row => row.gear === gear).sort((a, b) => rank[a.kind] - rank[b.kind] || (b.since ?? b.stepAt ?? 0) - (a.since ?? a.stepAt ?? 0))
+
+  return own[0] ?? null
+}
+
+// The command that throws a stopped run away (the step it stood before does not run), and the one that removes a gear.
+export const gearDropArgv = (core: string, token: string) => (RUN_TOKEN.test(token) ? ['bash', `${core}/scripts/gear.sh`, 'drop', token] : null)
+export const gearRemoveArgv = (core: string, name: string) => (GEAR_NAME.test(name) ? ['bash', `${core}/scripts/gear.sh`, 'remove', name] : null)
+
+// The gear sub-commands only a newer SCV has, of those the pane's buttons call: read from the usage lines at the
+// top of the installed gear.sh (`#   gear.sh drop <…>`). An older SCV, or a file that cannot be read, has none.
+export const gearActsOf = (gearScript: string | null | undefined): string[] => {
+  const head = (gearScript ?? '').split('\n').slice(0, 80)
+
+  return ['drop', 'remove'].filter(act => head.some(line => new RegExp(`^#\\s+gear\\.sh ${act}(\\s|$)`).test(line)))
+}
+
+// What SCV said after a drop or a removal: its own line when it did it, else the reason it gave (its error line).
+export const gearSaid = (ran: { exitCode: number | null; stdout: string; stderr: string } | null | undefined, done: string): { isDone: boolean; text: string } => {
+  if (!ran) return { isDone: false, text: '명령을 돌리지 못했습니다' }
+  const isDone = ran.exitCode === 0 && new RegExp(`^${done}: `, 'm').test(ran.stdout)
+  const why = /^GEAR_ERROR: (.+)$/m.exec(ran.stderr)?.[1]?.trim() ?? ''
+
+  return { isDone, text: isDone ? '' : why || (ran.exitCode === 0 ? '이 SCV 는 이 명령을 모릅니다' : `종료 코드 ${ran.exitCode ?? '없음'}`) }
+}
+
+// ── a gear's flow: its teeth in a row ──
+
+export type FlowTooth = { name: string; mark: string; does: string }
+
+const TOOTH_MARK: Record<string, string> = { pure: '순수', effect: '파일 바꿈', outward: '밖으로', judge: '판단' }
+const NO_MARK = '표시 없음'
+const JUDGE_NAME = '@ 판단'
+const JUDGE_DOES = 'Claude 가 앞 단계 결과를 읽고 정함'
+
+// A gear's `flow:` line, from the top of its own file ('' when there is none).
+export const flowLineOf = (gearText: string | null | undefined): string => /^flow:[ \t]*(.+)$/m.exec((gearText ?? '').split(/\n\s*\n/)[0] ?? '')?.[1]?.trim() ?? ''
+
+// The gears whose flow uses a gear (by its name as a step), from each gear's flow line.
+export const gearUsers = (flows: Readonly<Record<string, string>>, name: string): string[] =>
+  Object.entries(flows)
+    .filter(([gear, flow]) => gear !== name && flow.split('|').some(step => step.trim() === name))
+    .map(([gear]) => gear)
+    .sort()
+
+// A gear's flow as a row of teeth, each with its name, its mark in a word (순수 · 파일 바꿈 · 밖으로 · 판단) and
+// what it does. While a run exists the steps are the run's own (steps); else they are the gear's `flow:` line —
+// a gear named there stays one cell, with the mark the index gives it. `@` is the gear's judgment step. Only what
+// the flow names is drawn; a name the index does not hold keeps its name and says it has no mark.
+export const gearFlowOf = (indexText: string | null | undefined, gearText: string | null | undefined, name: string, steps: readonly RunStep[] | null = null): FlowTooth[] => {
+  const rows = (indexText ?? '').split('\n').map(line => line.split('\t'))
+  const judge = (gear: string): FlowTooth => ({ name: gear === name ? JUDGE_NAME : `@${gear}`, mark: TOOTH_MARK.judge ?? '', does: JUDGE_DOES })
+  const listed = (step: string): FlowTooth => {
+    const row = rows.find(cols => cols[0] === step)
+
+    return { name: step, mark: TOOTH_MARK[row?.[2] ?? ''] ?? NO_MARK, does: row?.[5] ?? '' }
+  }
+  if (steps && steps.length > 0) return steps.map(step => (step.kind === 'text' ? judge(step.name) : listed(step.name)))
+
+  return flowLineOf(gearText)
+    .split('|')
+    .map(step => step.trim())
+    .filter(Boolean)
+    .map(step => (step === '@' ? judge(name) : listed(step)))
+}
+
+export type FlowState = 'waiting' | 'running' | 'done' | 'asking' | 'failed'
+export type FlowStep = FlowTooth & { state: FlowState }
+
+// A run the pane started itself, as it stands or ended: how (exitCode null: under way; isStopped: the person
+// stopped it; isLost: the pane was loaded again under it), the step it was at when last seen, the step its error
+// line names, and how long it took.
+export type FlowEnd = { exitCode: number | null; isStopped: boolean; isLost: boolean; at: number | null; failedAt: number | null; failedCode?: number | null; tookMs: number }
+
+// The step a failed run's output names and the exit code of that step's tooth (SCV writes
+// `GEAR_ERROR: <n>단계 <tooth> — 종료 코드 <code>`), or null when the output names none.
+export const failedOf = (tail: string | null | undefined): { step: number; code: number | null } | null => {
+  const found = /^GEAR_ERROR: ([0-9]{1,4})단계 [^\n]*?(?: — 종료 코드 ([0-9]{1,3}))?$/m.exec(tail ?? '')
+
+  return found?.[1] ? { step: Number(found[1]), code: found[2] ? Number(found[2]) : null } : null
+}
+
+const withStates = (teeth: readonly FlowTooth[], stateOf: (step: number) => FlowState): FlowStep[] => teeth.map((tooth, i) => ({ ...tooth, state: stateOf(i + 1) }))
+
+// Each tooth's state. A run that exists says it: the steps before the one it is at are done, that one runs — or
+// waits for the person's yes (a stop before a step that reaches outside); a judgment step it stopped at is the
+// one being worked on (Claude reads) unless it is where the pane's own run gave up. A run of an older SCV names
+// no step: every tooth waits. With no run, the
+// pane's own ended run says it: all done after exit code 0, the failed step and nothing after it otherwise.
+export const flowStates = (teeth: readonly FlowTooth[], row: GearRunRow | null, ended: FlowEnd | null): FlowStep[] => {
+  if (row) {
+    const here = row.kind === 'run' ? row.at : (row.wait ?? row.at)
+    if (here === null) return withStates(teeth, () => 'waiting')
+
+    // a judgment step the pane's own run ended at (exit code 10) is not being read by anyone: it waits. A later
+    // judgment step of that run (it was gone on with in the conversation) is being read.
+    const isUnread = row.kind === 'handoff' && ended?.exitCode === 10 && (ended.at === null || ended.at === here)
+
+    return withStates(teeth, step => (step < here ? 'done' : step > here || isUnread ? 'waiting' : row.kind === 'confirm' ? 'asking' : 'running'))
+  }
+  if (!ended) return withStates(teeth, () => 'waiting')
+  if (ended.exitCode === 0) return withStates(teeth, () => 'done')
+  const isFailed = ended.exitCode !== null && ended.exitCode !== 10 && ended.exitCode !== 11 && !ended.isStopped && !ended.isLost
+  const here = Math.min(teeth.length, (isFailed ? ended.failedAt : null) ?? ended.at ?? 0)
+  if (here < 1) return withStates(teeth, () => 'waiting')
+
+  return withStates(teeth, step => (step < here ? 'done' : step === here && isFailed ? 'failed' : 'waiting'))
+}
+
+export const FLOW_GLYPH: Record<FlowState, string> = { waiting: '○', running: '◉', done: '●', asking: '◆', failed: '✕' }
+export const FLOW_COLOR: Record<FlowState, string> = { waiting: '#8b949e', running: '#e3b341', done: '#3fb950', asking: '#a371f7', failed: '#f85149' }
+// (the mock's own: a line not yet passed, and the frame of a tooth that waits)
+const FLOW_LINE_COLOR = '#3a3d42'
+const FLOW_FRAME_COLOR = '#555a62'
+const FLOW_NAME_MAX = 16
+const LINK_CELLS = 4
+
+export type FlowPart = { text: string; color: string }
+// One tooth's cell: its glyph, name and mark word, the colour of its state (frame: its frame's — a waiting
+// tooth's frame is quieter than its text), and whether it is lit now (the running tooth, every other tick).
+export type FlowCell = { glyph: string; name: string; mark: string; state: FlowState; color: string; frame: string; isLit: boolean }
+// The line from one tooth to the next: its letters with their colours (green once the tooth before it is done),
+// and where the dot is on it now (null: no dot).
+export type FlowLink = { parts: FlowPart[]; dot: number | null }
+export type FlowScene = { cells: FlowCell[]; links: FlowLink[]; isMoving: boolean }
+
+// Whether a row has something that moves: a tooth that runs.
+export const flowMoves = (steps: readonly FlowStep[]): boolean => steps.some(step => step.state === 'running')
+
+// The row for one tick. While a tooth runs, each tick differs from the one before: the running tooth is lit on
+// every other tick, and a dot moves one place along the line to the next tooth (to the tooth itself when it is the
+// last one: the dot then runs on the line that leads to it). With no tooth running the row is the same for every tick.
+export const flowFrame = (steps: readonly FlowStep[], tick: number): FlowScene => {
+  const isMoving = flowMoves(steps)
+  const beat = isMoving ? Math.max(0, Math.floor(tick)) : 0
+  const running = steps.findIndex(step => step.state === 'running')
+  const dotLink = running < 0 ? -1 : running < steps.length - 1 ? running : running - 1
+
+  return {
+    isMoving,
+    cells: steps.map(step => ({
+      glyph: FLOW_GLYPH[step.state],
+      name: cutLine(step.name, FLOW_NAME_MAX),
+      mark: step.mark,
+      state: step.state,
+      color: FLOW_COLOR[step.state],
+      frame: step.state === 'waiting' ? FLOW_FRAME_COLOR : FLOW_COLOR[step.state],
+      isLit: step.state === 'running' && beat % 2 === 0,
+    })),
+    links: steps.slice(0, -1).map((step, i) => {
+      const color = step.state === 'done' ? FLOW_COLOR.done : FLOW_LINE_COLOR
+      const dot = i === dotLink ? beat % LINK_CELLS : null
+      const parts = Array.from({ length: LINK_CELLS }, (_, at) => (at === dot ? { text: '●', color: FLOW_COLOR.running } : { text: '─', color }))
+
+      return { dot, parts: parts.reduce<FlowPart[]>((joined, part) => (joined.at(-1)?.color === part.color ? [...joined.slice(0, -1), { text: `${joined.at(-1)?.text ?? ''}${part.text}`, color: part.color }] : [...joined, part]), []) }
+    }),
+  }
+}
+
+// How many columns a text takes where every letter is one cell and a wide letter (Hangul, kana, …) two.
+const columnsOf = (text: string) => [...text].reduce((sum, letter) => sum + (isWideLetter(letter) ? 2 : 1), 0)
+
+// The row cut into lines that fit a width (in columns): as many teeth on a line as fit, each with the line that
+// leaves it — so a line that wraps ends with the piece that leads on. A cell takes its longest text and its frame.
+export const flowLines = (scene: FlowScene, columns: number): { cell: FlowCell; link: FlowLink | null }[][] => {
+  const lines: { cell: FlowCell; link: FlowLink | null }[][] = [[]]
+  let used = 0
+  scene.cells.forEach((cell, i) => {
+    const link = scene.links[i] ?? null
+    const width = Math.max(columnsOf(cell.name), columnsOf(cell.mark), 1) + 4 + (link ? LINK_CELLS : 0)
+    const line = lines[lines.length - 1] ?? []
+    if (line.length > 0 && used + width > Math.max(columns, 1)) {
+      lines.push([{ cell, link }])
+      used = width
+    } else {
+      line.push({ cell, link })
+      used += width
+    }
+  })
+
+  return lines.filter(line => line.length > 0)
+}
+
+// A scene as plain text, for a reader with no picture: a line of glyphs and connectors, a line of names, a line of marks.
+export const flowText = (scene: FlowScene): string[] => {
+  const widths = scene.cells.map(cell => Math.max(columnsOf(cell.name), columnsOf(cell.mark), 1))
+  const pad = (text: string, width: number) => {
+    const room = Math.max(0, width - columnsOf(text))
+
+    return `${' '.repeat(Math.floor(room / 2))}${text}${' '.repeat(room - Math.floor(room / 2))}`
+  }
+  const row = (pick: (cell: FlowCell, i: number) => string, between: (i: number) => string) =>
+    scene.cells.map((cell, i) => `${pad(pick(cell, i), widths[i] ?? 1)}${i < scene.cells.length - 1 ? between(i) : ''}`).join('').trimEnd()
+
+  return [
+    row(cell => (cell.isLit ? `[${cell.glyph}]` : cell.glyph), i => ` ${(scene.links[i]?.parts ?? []).map(part => part.text).join('')} `),
+    row(cell => cell.name, () => ' '.repeat(LINK_CELLS + 2)),
+    row(cell => cell.mark, () => ' '.repeat(LINK_CELLS + 2)),
+  ]
+}
+
+export type FlowNow = { kind: 'running' | 'asking' | 'done' | 'failed' | 'stopped'; text: string; note: string | null; color: string }
+
+// The line under the row. Running: which step of how many, the tooth, what it does and for how long. Waiting for
+// a yes: that step, and that it runs only after 실행. Ended: that it ended, in how many steps and how long (what it
+// gave back follows); failed: the step and the exit code; stopped: where. null when nothing ran (every tooth waits).
+export const flowNowLine = (steps: readonly FlowStep[], input: { elapsedMs: number | null; ended: FlowEnd | null }): FlowNow | null => {
+  const place = (i: number) => {
+    const step = steps[i]
+
+    return step ? `${i + 1}/${steps.length} ${step.name}${step.does ? ` — ${step.does}` : ''}` : ''
+  }
+  const took = (ms: number | null) => (ms !== null && ms >= 1000 ? ` · ${formatDuration(ms)}` : '')
+  const asking = steps.findIndex(step => step.state === 'asking')
+  if (asking >= 0) return { kind: 'asking', text: `확인 기다림: ${place(asking)}`, note: '밖으로 나가는 단계 — 실행이라고 답해야 돕니다', color: FLOW_COLOR.asking }
+  const running = steps.findIndex(step => step.state === 'running')
+  if (running >= 0) {
+    const isJudge = steps[running]?.mark === TOOTH_MARK.judge
+
+    return { kind: 'running', text: `지금: ${place(running)}${took(input.elapsedMs)}`, note: isJudge ? 'Claude 가 앞 단계 결과를 읽는 중' : `표시: ${steps[running]?.mark ?? ''}`, color: FLOW_COLOR.running }
+  }
+  const ended = input.ended
+  if (!ended || steps.length === 0) return null
+  const failed = steps.findIndex(step => step.state === 'failed')
+  if (failed >= 0) return { kind: 'failed', text: `실패: ${place(failed).split(' — ')[0] ?? ''} — 종료 코드 ${ended.failedCode ?? ended.exitCode ?? 1}`, note: null, color: FLOW_COLOR.failed }
+  if (ended.exitCode === 0) return { kind: 'done', text: `끝남 · ${steps.length}단계${took(ended.tookMs)}`, note: null, color: FLOW_COLOR.done }
+  if (ended.exitCode !== null && ended.exitCode !== 10 && ended.exitCode !== 11 && !ended.isStopped && !ended.isLost) {
+    return { kind: 'failed', text: `실패 — 종료 코드 ${ended.exitCode}`, note: null, color: FLOW_COLOR.failed }
+  }
+  if (!ended.isStopped && !ended.isLost) return null
+  const here = Math.min(steps.length, ended.at ?? 0)
+
+  return { kind: 'stopped', text: here >= 1 ? `멈춤: ${place(here - 1).split(' — ')[0] ?? ''} — ${ended.isLost ? '창이 다시 불리면서 끊김' : '누른 대로 멈춤'}` : ended.isLost ? '창이 다시 불리면서 끊김' : '멈춤 — 누른 대로 멈춤', note: null, color: FLOW_COLOR.waiting }
+}
+
+// ── the card's title line and a gear's removal ──
+
+// The gear card's title line: unfolded, the count; folded to that one line, the count and — when a run waits for
+// the person — how many do.
+export const gearFoldLine = (gears: number, waits: number, isFolded: boolean): { title: string; waits: string; line: string } => {
+  const title = `${isFolded ? '▸' : '▾'} 저장해 둔 일(기어) ${gears}`
+  const waiting = isFolded && waits > 0 ? ` · 확인 기다림 ${waits}` : ''
+
+  return { title, waits: waiting, line: `${title}${waiting}` }
+}
+
+export type RemoveAsk = { kind: 'ask'; lines: string[] } | { kind: 'refuse'; line: string }
+
+// What a press on a gear's 지우기 shows: the question (what goes, what stays, how it comes back) — or, for a gear
+// another gear's flow uses, or one with a run that runs or stands stopped, why it cannot be removed (then nothing confirms).
+export const removeAsk = (name: string, users: readonly string[], liveRuns: readonly string[]): RemoveAsk => {
+  if (users.length > 0) return { kind: 'refuse', line: `지울 수 없음 — ${users.join(' · ')} 의 흐름이 이 기어를 씁니다` }
+  if (liveRuns.length > 0) return { kind: 'refuse', line: `지울 수 없음 — 돌고 있거나 멈춰 있는 실행이 있습니다(${liveRuns.join(' · ')})` }
+
+  return { kind: 'ask', lines: [`${name} 를 지울까요? 기어 글이 지워집니다(톱니는 남음)`, '되돌리기: 저장소 기록에서 되살림(올리지 않은 기어는 되살릴 수 없음)'] }
+}
+
+// Where a waiting run stands, from its state folder — for a run this pane did not start, what SCV's own stop text
+// says for one it did: the run's token, the step's number, name and line, and the script the step would run
+// (the tooth's own file, as read). null for a run that does not wait before a step.
+export const stopOfRun = (row: GearRunRow, indexText: string | null | undefined, script: string | null | undefined): ConfirmStop | null => {
+  if (row.kind !== 'confirm' || row.wait === null) return null
+  const tooth = gearFlowOf(indexText, null, row.gear, row.steps)[row.wait - 1]
+  const count = row.steps.length > 0 ? `${row.wait}/${row.steps.length}` : `${row.wait}단계`
+
+  return { token: row.token, step: String(row.wait), tooth: tooth?.name ?? '', label: `${count}${tooth ? ` ${tooth.name}${tooth.does ? ` — ${tooth.does}` : ''}` : ''}`, script: shownLines(script ?? '') }
+}
+
+// The lines the question of a stopped run shows when it is opened from the notice: the step it stands before and
+// the start of the script that step would run. Nothing runs when this is shown.
+export const goOnLines = (stop: ConfirmStop): string[] => [`이 단계 앞에서 멈춰 있음 — ${stop.label || stop.tooth}`, ...stopLines(stop).slice(1)]
 
 
 // ── a long conversation made light (pane 0.3.3) ──────────────────────────────
