@@ -152,6 +152,9 @@ export type DoneEntry = { at: number; text: string; isOk: boolean }
 // catalog: the project's pure-function dictionary, read with the plans.
 // settingsText · gearsText: the project's SCV settings and gear index as read (undefined in a viewer session, which reads no file).
 // core: where the SCV plugin is installed (null: not found). gearWaits: gear runs waiting for the person's go-ahead.
+// gearRunFiles: every gear run's state folder as read (undefined: a state from a session that does not read them).
+// gearFlows: each gear's `flow:` line, by gear name. gearActs: the gear sub-commands the installed SCV has, of those
+// only a newer one has ('drop' · 'remove').
 // wordsText: the project's word dictionary (scv/words/WORDS.tsv) as read — null: no such file; undefined: a state
 // from a working session that does not read it.
 export type Snapshot = {
@@ -164,6 +167,25 @@ export type Snapshot = {
   wordsText?: string | null
   core?: string | null
   gearWaits?: number
+  gearRunFiles?: GearRunFile[]
+  gearFlows?: Record<string, string>
+  gearActs?: string[]
+}
+
+// One gear run's state folder as read (scv/journal/.gear-run/<token>/): the texts of its files — the gear's name,
+// its steps (a line each), the step being run (`at`), and while it is stopped the kind of stop, the step it stopped
+// at and when (`since`, epoch seconds). null: no such file (a run made by an older SCV has no `at` · `since`).
+// atMs: when the step being run began (the `at` file's change time). dirMs: the folder's own change time.
+export type GearRunFile = {
+  token: string
+  name: string | null
+  steps: string | null
+  at: string | null
+  kind: string | null
+  wait: string | null
+  since: string | null
+  atMs?: number | null
+  dirMs?: number | null
 }
 
 // hasEnded: this session saw its own main turn end (a new session knows nothing of the turn before it).
@@ -189,7 +211,10 @@ export type Viewers = Record<string, { sent: string; at: number; misses: number 
 
 // A gear run the pane started itself (no model): when it started and ended, the end of what it wrote, how it ended
 // (exitCode null while it runs; 11: it stands before a step that reaches outside), and whether the person stopped it.
-export type GearRun = { startedAt: number; endedAt: number | null; tail: string; exitCode: number | null; isStopped: boolean }
+// token · steps · at: the run's own state folder (by its token), its step list and the step it was at, as last
+// read from that folder (SCV deletes the folder when the run ends, so the flow of an ended run is drawn from these;
+// a run whose process was cut leaves the folder behind, and the token tells that it is no run any more).
+export type GearRun = { startedAt: number; endedAt: number | null; tail: string; exitCode: number | null; isStopped: boolean; token?: string | null; steps?: string | null; at?: number | null }
 
 // A place where a gear run stopped before a step that reaches outside: the run's token and that step's number.
 export type GearWait = { token: string; step: string }
@@ -210,6 +235,10 @@ export type GearAsks = { index: string | null; byName: Record<string, string> }
 // entry open in the form (by its avoided word), the entry asked about before it is removed, whether every entry is
 // listed, and how many times the form was emptied (a new form draws new fields, so a saved text does not stay in them).
 export type WordsView = { isOpen: boolean; edit: string | null; asking: string | null; isAll: boolean; gen: number }
+
+// The gear card as this session's person left it: whether it is folded to its title line (unfolded by default),
+// the gear asked about before it is removed, and why that gear cannot be removed (then no button confirms it).
+export type GearsView = { isFolded: boolean; asking: string | null; refusal: string | null }
 
 // A viewer session's own line after a press that went to the working session: the card it was pressed in, and
 // what came of the send. Gone when the next state arrives.
@@ -279,6 +308,8 @@ declare module 'claude-code' {
       viewers: Viewers
       wordsNote: string | null
       wordsView: WordsView
+      gearsView: GearsView
+      flowTick: number
       hostActs: number
       hostLive: string[]
       viewPicks: ViewPicks
