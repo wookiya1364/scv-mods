@@ -223,7 +223,7 @@ export const pickerPlans = (plans: readonly Plan[], shown: string): Plan[] => {
   return own && !first.includes(own) ? [...first.slice(0, PICKER_MAX - 1), own] : first
 }
 
-export const deriveStages = (plan: Plan): { stages: Stage[]; isEstimated: boolean } => {
+export const deriveStages = (plan: Plan, stale: readonly number[] = []): { stages: Stage[]; isEstimated: boolean } => {
   const isMarked = plan.steps.some(step => step.mark)
   const isFinished = plan.status === 'done' || plan.status === 'archived'
   const isStarted = plan.status === 'in_progress' || plan.status === 'testing'
@@ -242,8 +242,10 @@ export const deriveStages = (plan: Plan): { stages: Stage[]; isEstimated: boolea
     const state: StageState =
       step.mark === 'done'
         ? 'done'
-        : isReportedOpen(step)
-          ? (step.mark ?? 'doing')
+        : isReportedOpen(step) && stale.includes(i + 1)
+          ? 'unsure'
+          : isReportedOpen(step)
+            ? (step.mark ?? 'doing')
           : i !== current
             ? 'waiting'
             : step.mark === 'blocked'
@@ -265,6 +267,7 @@ export const countStages = (stages: readonly Stage[]) => ({
   doing: stages.filter(stage => stage.state === 'doing' || stage.state === 'yourTurn').length,
   blocked: stages.filter(stage => stage.state === 'blocked').length,
   waiting: stages.filter(stage => stage.state === 'waiting').length,
+  unsure: stages.filter(stage => stage.state === 'unsure').length,
   total: stages.length,
 })
 
@@ -983,6 +986,191 @@ export const buildStepPrompt = (plans: readonly Plan[], tool = STEP_TOOL): strin
   ].join(' ')
 }
 
+// ── what the pane shows against what is really going on ──
+
+// The newest progress line of each step: its mark, the day it was written (month-day) and what it says.
+export type ProgressNote = { mark: 'doing' | 'done' | 'blocked'; day: string; note: string }
+
+export const progressNotes = (planText: string): Map<number, ProgressNote> => {
+  const notes = new Map<number, ProgressNote>()
+  for (const line of section(planText, ['변경 이력'])) {
+    const hit = line.match(/^- \*\*(\S+) 진행\*\* — (\d+)단계 (시작|끝|막힘):\s*(.*)$/)
+    if (hit) notes.set(Number(hit[2]), { mark: PROGRESS_STATE[hit[3] ?? '끝'] ?? 'done', day: (hit[1] ?? '').replace(/^\d{4}-/, ''), note: (hit[4] ?? '').trim() })
+  }
+
+  return notes
+}
+
+// How long a step may stay open with no word of it, once a later step has moved on, before the pane asks.
+export const QUIET_MS = 60 * 60_000
+
+// The person's month and day at a moment, as a plan's progress line writes a day.
+export const localDay = (at: number, offsetMinutes: number): string => {
+  const local = new Date(at + offsetMinutes * 60_000)
+
+  return `${String(local.getUTCMonth() + 1).padStart(2, '0')}-${String(local.getUTCDate()).padStart(2, '0')}`
+}
+
+// A step reported as started or blocked that then went quiet while a later step moved on. at: when its last signal
+// came (null when only a progress line of the plan says so — then day is all that is known).
+export type StaleStep = { step: number; mark: 'doing' | 'blocked'; at: number | null; day: string; isLaterDone: boolean }
+
+export type StaleInput = { plan: Plan; signals: readonly StepSignal[]; notes: ReadonlyMap<number, ProgressNote>; now: number; offsetMinutes: number; behind: readonly number[] }
+
+// The steps to confirm. A step is one when it was reported open, no work of its own runs behind the conversation,
+// its last signal is older than QUIET_MS and a later step was reported after it. Out-of-order work is not: a later
+// step reported before this one started says nothing. With only a progress line, the days are compared.
+export const staleStepsOf = ({ plan, signals, notes, now, offsetMinutes, behind }: StaleInput): StaleStep[] => {
+  const own = signals.filter(signal => signal.plan === plan.slug)
+  const today = localDay(now, offsetMinutes)
+
+  return plan.steps.flatMap((step, i): StaleStep[] => {
+    const n = i + 1
+    if (step.isReported !== true || (step.mark !== 'doing' && step.mark !== 'blocked') || behind.includes(n)) return []
+    const isLaterDone = plan.steps.slice(n).some(one => one.mark === 'done')
+    const signal = own.find(one => one.step === n && one.state !== 'done')
+    if (signal) {
+      const hasMovedOn = own.some(one => one.step > n && one.at > signal.at)
+
+      return now - signal.at >= QUIET_MS && hasMovedOn ? [{ step: n, mark: step.mark, at: signal.at, day: localDay(signal.at, offsetMinutes), isLaterDone }] : []
+    }
+    const day = notes.get(n)?.day ?? ''
+    const hasMovedOn =
+      day !== '' && day < today && (own.some(one => one.step > n && localDay(one.at, offsetMinutes) > day) || [...notes].some(([later, note]) => later > n && note.day > day))
+
+    return hasMovedOn ? [{ step: n, mark: step.mark, at: null, day, isLaterDone }] : []
+  })
+}
+
+// When a signal came, as the person reads it: the time alone for today, 어제 for the day before, else month-day.
+export const whenWords = (at: number, now: number, offsetMinutes: number): string => {
+  const day = localDay(at, offsetMinutes)
+  const time = formatReset(new Date(at).toISOString(), offsetMinutes, false)
+  if (day === localDay(now, offsetMinutes)) return time
+
+  return day === localDay(now - 24 * 60 * 60_000, offsetMinutes) ? `어제 ${time}` : `${day} ${time}`
+}
+
+// How long ago, said only from an hour on ('' before that).
+export const agoWords = (ms: number): string => {
+  const minutes = Math.floor(ms / 60_000)
+  if (minutes < 60) return ''
+  const hours = Math.floor(minutes / 60)
+  if (hours >= 48) return `${Math.floor(hours / 24)}일 전`
+
+  return minutes % 60 === 0 ? `${hours}시간 전` : `${hours}시간 ${minutes % 60}분 전`
+}
+
+// A signal that came this long ago or less is 'just now': its time is not written out.
+export const SIGNAL_FRESH_MS = 60_000
+
+export type NowLineInput = { word: string; state: StageState; note: string; at: number | null; day: string; now: number; offsetMinutes: number; stale?: StaleStep | undefined }
+
+// What stands under a step's name. A step in progress says when its last signal came and what it said; a step to
+// confirm says which signal it has been quiet since. Any other step keeps its word.
+export const stepNowLine = ({ word, state, note, at, day, now, offsetMinutes, stale }: NowLineInput): string => {
+  if (state === 'unsure' && stale) {
+    const when = stale.at !== null ? whenWords(stale.at, now, offsetMinutes) : stale.day
+
+    return stale.mark === 'blocked' ? `확인 필요 — ${when} 막힘 신호 뒤 소식 없음${stale.isLaterDone ? ' · 뒤 단계는 끝남' : ''}` : `확인 필요 — ${when} 시작 신호 뒤 끝 신호 없음`
+  }
+  if (state !== 'doing') return word
+  const when = at !== null ? (now - at >= SIGNAL_FRESH_MS ? whenWords(at, now, offsetMinutes) : '') : day
+
+  return [word, when, note].filter(part => part !== '').join(' · ')
+}
+
+// A plan whose last steps were added after it was written: how many steps it had, and how many were added at its end.
+export type AddedSplit = { original: number; added: number }
+
+const tailRun = (afters: readonly number[], at: number): number => {
+  const found = afters.indexOf(at)
+
+  return at >= 1 && found >= 0 ? 1 + tailRun(afters.filter((_, i) => i !== found), at - 1) : 0
+}
+
+// From the plan's own record of added steps ("- **<day> 추가** — N단계 뒤에 새 단계"): the steps added one after another
+// at the end. A step put in the middle is part of the plan as written, and says nothing here.
+export const addedSplitOf = (planText: string, total: number): AddedSplit | null => {
+  const afters = section(planText, ['변경 이력']).flatMap(line => {
+    const hit = line.match(/^- \*\*\S+ 추가\*\* — (\d+)단계 뒤에 새 단계/)
+
+    return hit ? [Number(hit[1])] : []
+  })
+  const added = tailRun(afters, total - 1)
+
+  return added > 0 && total - added >= 1 ? { original: total - added, added } : null
+}
+
+// The dashed rule drawn over those words, where the plan as written ends.
+export const SPLIT_RULE = '┄'.repeat(16)
+
+export const splitWords = (split: AddedSplit, stages: readonly Stage[]): string =>
+  `여기까지 원래 계획 (${split.original}단계 중 ${stages.slice(0, split.original).filter(stage => stage.state === 'done').length} 끝) · 아래는 뒤에 붙은 일 ${split.added}개`
+
+// The plan being worked on now: the open plan the newest step signal belongs to. step: the step it last said it
+// started, else the step of that newest signal.
+export type CurrentPlan = { slug: string; title: string; step: number; at: number }
+
+const newestOf = (signals: readonly StepSignal[]): StepSignal | null => signals.reduce<StepSignal | null>((best, one) => (best === null || one.at >= best.at ? one : best), null)
+
+export const currentPlanOf = (plans: readonly Plan[], signals: readonly StepSignal[]): CurrentPlan | null => {
+  const open = plans.filter(plan => !plan.isArchived && (plan.status === 'in_progress' || plan.status === 'testing'))
+  const newest = newestOf(signals.filter(signal => open.some(plan => plan.slug === signal.plan)))
+  if (!newest) return null
+  const started = newestOf(signals.filter(signal => signal.plan === newest.plan && signal.state === 'doing'))
+
+  return { slug: newest.plan, title: titleOf(open, newest.plan), step: (started ?? newest).step, at: newest.at }
+}
+
+// The band at the top of the pane: the plan being worked on, where it stands and — when another plan is in view —
+// that a press goes to it.
+export type NowBar = { slug: string; title: string; line: string; canJump: boolean }
+
+export const nowBarOf = (current: CurrentPlan | null, shown: string, now: number, offsetMinutes: number): NowBar | null => {
+  if (!current) return null
+  const ago = agoWords(now - current.at)
+
+  return { slug: current.slug, title: current.title, line: `${current.step}단계 · 마지막 신호 ${whenWords(current.at, now, offsetMinutes)}${ago ? ` (${ago})` : ''}`, canJump: current.slug !== shown }
+}
+
+const PICK_RANK: Record<string, number> = { in_progress: 1, testing: 2, paused: 3, planned: 4 }
+const PICK_WORD: Record<string, string> = { in_progress: '진행 중', testing: '시험 중 — 사람 확인 대기', paused: '멈춤', planned: '계획만', done: '끝남', archived: '끝남' }
+
+// What the plan picker offers, in the order a person looks for them: the plan being worked on, then plans in
+// progress, in testing, set aside, and only planned. Each says its state in words.
+export const pickerOptions = (plans: readonly Plan[], shown: string, current: string | null): { value: string; label: string }[] =>
+  pickerPlans(plans, shown)
+    .map((plan, i) => ({ plan, i, rank: plan.slug === current ? 0 : (PICK_RANK[plan.status] ?? 5) }))
+    .sort((a, b) => a.rank - b.rank || a.i - b.i)
+    .map(({ plan }) => ({ value: plan.slug, label: plan.slug === current ? `● ${plan.title} (지금 하는 중)` : `${plan.title} (${plan.isArchived ? '끝남' : (PICK_WORD[plan.status] ?? plan.status)})` }))
+
+// The dot on the band of the plan being worked on: it glows while the work goes on, and stands still otherwise.
+export const NOW_DOT_PX = 12
+
+export const nowDotSvg = (isMoving: boolean): string =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="${NOW_DOT_PX}" height="${NOW_DOT_PX}" viewBox="0 0 12 12">${
+    isMoving ? '<style>@keyframes glow{0%,100%{opacity:1}50%{opacity:.35}}.glow{animation:glow 1.6s ease-in-out infinite}@media (prefers-reduced-motion:reduce){.glow{animation:none}}</style>' : ''
+  }<circle class="glow" cx="6" cy="6" r="5" fill="${NODE_COLOR.doing}"/></svg>`
+
+// The one line that asks Claude to settle the steps to confirm; null when there is none.
+export const STALE_NOTICE_MAX = 5
+
+export const staleNoticeText = (found: readonly { slug: string; steps: readonly StaleStep[] }[], tool = STEP_TOOL): string | null => {
+  const all = found.flatMap(one => one.steps.map(step => `${one.slug} step ${step.step} (last said: ${step.mark === 'blocked' ? 'blocked' : 'doing'})`))
+  if (all.length === 0) return null
+  const more = all.length > STALE_NOTICE_MAX ? ` and ${all.length - STALE_NOTICE_MAX} more` : ''
+
+  return `SCV steps to confirm (scv-dashboard mod): the pane shows these steps as 확인 필요 — each was reported started or blocked, then later steps moved on with no word of it: ${all.slice(0, STALE_NOTICE_MAX).join(', ')}${more}. For each, send ${tool} once: done (with its proof) if it is finished, doing if it is still going, blocked with the reason if it still cannot go on.`
+}
+
+// A refused signal whose reason may only be that the plans the pane read are old: the plan folder is read again and
+// the signal judged once more.
+export const needsReread = (reason: string): boolean => reason.startsWith('단계는 1~') || reason.startsWith('그런 진행 중 계획이 없습니다')
+
+// A step number past the plan's last step, after the plan was read again: the step is not in the plan yet.
+export const rangeHint = (reason: string): string => (reason.startsWith('단계는 1~') ? `${reason} — 방금 붙인 단계라면 계획에 단계를 먼저 붙인 뒤 보내세요` : reason)
+
 // ── two jobs at once ──
 
 // The clock part of a time written as 'date time' ('2026-11-09 11:09' → '11:09'); the text itself when it has none.
@@ -1155,7 +1343,9 @@ export const countLine = (stages: readonly Stage[], held: readonly boolean[]): s
   const still = stages.filter((_, i) => held[i] === true).length
   const middle = still > 0 ? ` · 멈춤 ${still}` : ''
 
-  return `완료 ${count.done} · 진행 ${count.doing}${middle} · 막힘 ${count.blocked} · 대기 ${count.waiting} — 단계를 누르면 자세히`
+  const unsure = count.unsure > 0 ? ` · 확인 필요 ${count.unsure}` : ''
+
+  return `완료 ${count.done} · 진행 ${count.doing}${middle}${unsure} · 막힘 ${count.blocked} · 대기 ${count.waiting} — 단계를 누르면 자세히`
 }
 
 // Where a press takes the pane: a plan, and the step of it to open (0 = its first step; null: the step it is at).
@@ -1664,7 +1854,7 @@ export const formatDuration = (ms: number) => {
   return `${Math.floor(minutes / 60)}시간 ${minutes % 60}분`
 }
 
-export const NODE_COLOR: Record<StageState, string> = { done: '#3fb950', doing: '#e3b341', blocked: '#f85149', waiting: '#6e7681', yourTurn: '#a371f7' }
+export const NODE_COLOR: Record<StageState, string> = { done: '#3fb950', doing: '#e3b341', blocked: '#f85149', waiting: '#6e7681', yourTurn: '#a371f7', unsure: '#8b949e' }
 
 // ── the line from one step to the next ──
 

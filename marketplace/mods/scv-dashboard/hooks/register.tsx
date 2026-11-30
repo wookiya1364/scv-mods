@@ -129,6 +129,20 @@ import {
   estimateFromDurations,
   stepDurationsFromSignals,
   pickerPlans,
+  pickerOptions,
+  progressNotes,
+  staleStepsOf,
+  stepNowLine,
+  addedSplitOf,
+  splitWords,
+  currentPlanOf,
+  nowBarOf,
+  nowDotSvg,
+  NOW_DOT_PX,
+  SPLIT_RULE,
+  staleNoticeText,
+  needsReread,
+  rangeHint,
   applyDone,
   applyJobEvent,
   doneLine,
@@ -548,9 +562,9 @@ const hostGear = { open: undefined as string | null | undefined }
 // A working session: what a mirror last had it do, as its own pane says it.
 const fromMirror = atom({ plugin: 'scv-dashboard', key: 'fromMirror' } as const, null as string | null)
 
-const STATE_LABEL: Record<StageState, string> = { done: '완료', doing: '진행 중', blocked: '막힘', waiting: '대기', yourTurn: '사용자 차례' }
-const STATE_MARK: Record<StageState, string> = { done: '●', doing: '◉', blocked: '●', waiting: '○', yourTurn: '◉' }
-const STATE_COLOR: Record<StageState, string> = { done: '#3fb950', doing: '#e3b341', blocked: '#f85149', waiting: '#8b949e', yourTurn: '#a371f7' }
+const STATE_LABEL: Record<StageState, string> = { done: '완료', doing: '진행 중', blocked: '막힘', waiting: '대기', yourTurn: '사용자 차례', unsure: '확인 필요' }
+const STATE_MARK: Record<StageState, string> = { done: '●', doing: '◉', blocked: '●', waiting: '○', yourTurn: '◉', unsure: '?' }
+const STATE_COLOR: Record<StageState, string> = { done: '#3fb950', doing: '#e3b341', blocked: '#f85149', waiting: '#8b949e', yourTurn: '#a371f7', unsure: '#8b949e' }
 // The blue of work under way (a job's sign after a join, the state of its redo) and the grey of a note.
 const ACCENT = '#4f8cff'
 const NOTE_COLOR = '#8b949e'
@@ -715,6 +729,39 @@ const switchBranch = async ($: Api, to: string) => {
   const ran = await $.process.run(['git', 'switch', to], { ...(root ? { cwd: root } : {}), timeoutMs: 30_000 }).catch(() => undefined)
   await refresh($).catch(() => undefined)
   await update($, placeNote, () => switchNote({ from, to, exitCode: ran ? ran.exitCode : null, stderr: ran?.stderr ?? '' }))
+}
+
+// Which steps own the work still running behind the conversation (see behindOwners): the jobs on the board, and
+// one untimed job for each thing that runs with no start time of its own.
+const ownersOf = (reported: readonly StepSignal[], board: JobBoard, agentCount: number, isBackground: boolean) =>
+  behindOwners(
+    behindClaims(reported),
+    board.jobs.map(job => job.startedAt),
+    board.extra + agentCount + (isBackground && board.jobs.length === 0 ? 1 : 0),
+  )
+
+// The line that asks Claude to settle the steps to confirm, over every plan being worked on; null when none is.
+const staleTextOf = async ($: Api, shot: Snapshot, plans: readonly Plan[]) => {
+  const reported = await read($, signals)
+  if (reported.length === 0) return null
+  const at = await $.clock.now()
+  const owners = ownersOf(reported, await read($, jobs), (await read($, agents)).length, (await read($, live)).background === true)
+
+  return staleNoticeText(
+    plans
+      .filter(plan => !plan.isArchived && (plan.status === 'in_progress' || plan.status === 'testing'))
+      .map(plan => ({
+        slug: plan.slug,
+        steps: staleStepsOf({
+          plan: mergeMarks(plan, reported),
+          signals: reported,
+          notes: progressNotes(shot.plans.find(file => file.slug === plan.slug)?.planText ?? ''),
+          now: at,
+          offsetMinutes: offsetAt(at),
+          behind: liveBehind(owners, plan.slug),
+        }),
+      })),
+  )
 }
 
 const refresh = async ($: Api) => {
@@ -2240,15 +2287,18 @@ export const register: Register = on => {
 
   on('prompt.compose', async ($, e, next) => {
     const composed = await next(e)
-    const open = parsePlans((await read($, snapshot)).plans)
+    const shot = await read($, snapshot)
+    const open = parsePlans(shot.plans)
     const text = buildStepPrompt(open)
     const cardText = buildCardPrompt(open)
+    const staleText = text ? await staleTextOf($, shot, open) : null
     if (!text && !cardText) return composed
 
     return {
       sections: [
         ...composed.sections,
         ...(text ? [{ id: 'scv-dashboard:step-signal', text, scope: 'session' as const }] : []),
+        ...(staleText ? [{ id: 'scv-dashboard:steps-to-confirm', text: staleText, scope: 'session' as const }] : []),
         ...(cardText ? [{ id: 'scv-dashboard:turn-card', text: cardText, scope: 'session' as const }] : []),
       ],
     }
@@ -2292,14 +2342,20 @@ export const register: Register = on => {
       ...(typeof input.log === 'string' && input.log.trim() ? { log: input.log.trim() } : {}),
       ...(typeof input.url === 'string' && /^https?:\/\//.test(input.url.trim()) ? { url: input.url.trim() } : {}),
     }
-    const shot = await read($, snapshot)
-    const plans = parsePlans(shot.plans)
+    const seen = await read($, snapshot)
     // The store is the record: a signal sent right after another (or from another session) builds on it,
     // where the session value read here could still be the one from before the last write.
-    const stored = await $.store.get(signalsKey(shot.cwd)).catch(() => undefined)
+    const stored = await $.store.get(signalsKey(seen.cwd)).catch(() => undefined)
     const before = Array.isArray(stored) ? (stored as StepSignal[]) : await read($, signals)
-    const checked = checkSignal(asked, plans, before)
-    if (!checked.isOk) return { deny: checked.reason }
+    const first = checkSignal(asked, parsePlans(seen.plans), before)
+    // A step just added to the plan may not be in the plans the pane read: before refusing for a step or a plan
+    // it does not know, the plan folder is read again and the signal judged once more.
+    const isReread = !first.isOk && needsReread(first.reason)
+    if (isReread) await refresh($).catch(() => undefined)
+    const shot = isReread ? await read($, snapshot) : seen
+    const plans = parsePlans(shot.plans)
+    const checked = isReread ? checkSignal(asked, plans, before) : first
+    if (!checked.isOk) return { deny: rangeHint(checked.reason) }
     const plan = plans.find(one => one.slug === asked.plan)
     let proof: Evidence | undefined
     if (asked.state === 'done') {
@@ -3228,23 +3284,35 @@ export const register: Register = on => {
       )
     }
 
-    const derived = deriveStages(plan)
+    // The steps running behind the conversation: such a step stays in progress when the turn ends, and says so.
+    // A step that said so counts as running there only while work that is its own still runs.
+    // Each job still running is given to one such step, of whichever plan: the others do not run there.
+    const owners = ownersOf(reported, board, team.length, state.background === true)
+    const behind = liveBehind(owners, plan.slug)
+    // The steps to confirm: reported as started or blocked, then quiet while a later step moved on.
+    const zone = offsetAt(at)
+    const notes = progressNotes(shot.plans.find(file => file.slug === plan.slug)?.planText ?? '')
+    const staleNow = staleStepsOf({ plan, signals: reported, notes, now: at, offsetMinutes: zone, behind })
+    const derived = deriveStages(plan, staleNow.map(one => one.step))
     const isEstimated = derived.isEstimated
     const run = runFor(plan, allRuns)
     const rows = mergeTests(plan, run)
     const blocks = findBlocks(derived.stages, run, asked, asking, halted)
     const turn = turnStateOf({ isWorking: state.isWorking, hasEnded: state.hasEnded === true, blocks, agents: team.length, background: state.background === true, jobs: board.jobs.length + board.extra })
-    // The steps running behind the conversation: such a step stays in progress when the turn ends, and says so.
-    // A step that said so counts as running there only while work that is its own still runs.
-    // Each job still running is given to one such step, of whichever plan: the others do not run there.
-    const owners = behindOwners(
-      behindClaims(reported),
-      board.jobs.map(job => job.startedAt),
-      board.extra + team.length + (state.background === true && board.jobs.length === 0 ? 1 : 0),
-    )
-    const behind = liveBehind(owners, plan.slug)
     const stages = applyTurn(applyBlocks(derived.stages, blocks), turn, behind)
     const wordOf = (state: StageState, i: number) => (state === 'doing' ? doingWord(behind.includes(i + 1)) : STATE_LABEL[state])
+    // Under a step in progress: when its last signal came and what it said. Under a step to confirm: since when.
+    const nowLineOf = (state: StageState, i: number) => {
+      const said = reported.find(one => one.plan === plan.slug && one.step === i + 1 && one.state !== 'done')
+      const line = notes.get(i + 1)
+
+      return stepNowLine({ word: wordOf(state, i), state, note: said?.note || (said ? '' : (line?.note ?? '')), at: said ? said.at : null, day: said ? '' : (line?.day ?? ''), now: at, offsetMinutes: zone, stale: staleNow.find(one => one.step === i + 1) })
+    }
+    // The plan being worked on now (the newest step signal's), its band at the top, and — in a plan that grew —
+    // where the plan as written ends and the steps added after it begin.
+    const currentNow = currentPlanOf(plans, reported)
+    const barNow = nowBarOf(currentNow, plan.slug, at, zone)
+    const splitNow = addedSplitOf(shot.plans.find(file => file.slug === plan.slug)?.planText ?? '', stages.length)
     // What the blocked-work card lists: the question shown as the card of the person's turn is not repeated there.
     const shownBlocks = withoutAsked(blocks, turnCard !== null)
     // The moving flow: whether the step pictures move now, and the step that has just finished (its light runs
@@ -3638,12 +3706,26 @@ export const register: Register = on => {
         {mirrorLine}
         {order[0] === 'card' ? turnCardEl : null}
         {topCards(sections)}
+        {barNow ? (
+          <Box key="now-bar" flexDirection="row" gap={1} alignItems="center" borderStyle="round" borderColor={STATE_COLOR.doing} paddingX={1}>
+            {Svg ? (
+              <Svg source={nowDotSvg(isMoving)} alt="지금 하는 계획" width={NOW_DOT_PX} height={NOW_DOT_PX} {...(isMoving ? { isInteractive: true } : {})} />
+            ) : (
+              <Text color={STATE_COLOR.doing}>●</Text>
+            )}
+            <Box flexDirection="column" flexGrow={1} flexShrink={1}>
+              <Text bold>{`지금 하는 계획 · ${barNow.title}`}</Text>
+              <Text dimColor>{barNow.line}</Text>
+            </Box>
+            {barNow.canJump ? <Button key="now-bar-go" label="이 계획으로 가기" onPress={goPlan({ plan: barNow.slug, step: null })} /> : null}
+          </Box>
+        ) : null}
         {plans.length > 1 && Select ? (
           <Select
             key="plan"
             label="계획"
             value={plan.slug}
-            options={pickerPlans(plans, plan.slug).map(one => ({ value: one.slug, label: `${one.title} (${one.status})` }))}
+            options={pickerOptions(plans, plan.slug, currentNow?.slug ?? null)}
             onSelect={(value: string) => void update($, chosen, () => value)}
           />
         ) : null}
@@ -3714,7 +3796,7 @@ export const register: Register = on => {
                               ? isWaitHere
                                 ? waitSay.paused
                                 : waitSay.held
-                              : stateLine(wordOf(stage.state, i), isHere(stage.state), waitNow !== null)}
+                              : stateLine(nowLineOf(stage.state, i), isHere(stage.state), waitNow !== null)}
                       </Text>
                     </Box>
                   </Box>
@@ -3725,6 +3807,15 @@ export const register: Register = on => {
                   ...(lanesNow && lanesEl && lanesNow.under === i + 1 ? [hangRow(lanesEl, after)] : []),
                   ...(joinNow && joinEl && joinNow.under === i + 1 ? [hangRow(joinEl, after)] : []),
                   ...(waitEl && waitUnder === i + 1 ? [hangRow(waitEl, after)] : []),
+                  ...(splitNow && splitNow.original === i + 1 && after !== null ? [
+                        hangRow(
+                          <Box key="added-split" flexDirection="column">
+                            <Text dimColor>{SPLIT_RULE}</Text>
+                            <Text dimColor>{splitWords(splitNow, stages)}</Text>
+                          </Box>,
+                          after,
+                        ),
+                      ] : []),
                 ]
               })}
             </Box>

@@ -1,6 +1,7 @@
 // yourTurn: the step in progress while Claude's turn has ended and the work waits for the person's next message.
 // It exists on screen only — a plan's progress lines and Claude's step signals never carry it.
-export type StageState = 'done' | 'doing' | 'blocked' | 'waiting' | 'yourTurn'
+// unsure: reported started or blocked, then quiet while a later step moved on — the pane asks, it does not guess.
+export type StageState = 'done' | 'doing' | 'blocked' | 'waiting' | 'yourTurn' | 'unsure'
 
 // Whose move it is: Claude is working, the person's message is awaited, or work Claude started in the background is.
 export type TurnState = 'working' | 'yourTurn' | 'background'

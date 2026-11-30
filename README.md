@@ -30,12 +30,16 @@ The project is the nearest folder at or above the session's folder that holds `s
 
 - a one-line summary: where the work stands, anything stuck, time left (an estimate, marked as one)
 - the next thing to do, with a button that puts its command in the prompt box
-- the step flow as connected nodes: done, doing, doing in the background, blocked, waiting, on hold
+- the plan being worked on, as a band on top: its name, the step it stands at, when its last step signal came — and, while another plan is in view, a button that goes to it
+- the step flow as connected nodes: done, doing, doing in the background, blocked, waiting, on hold, to confirm
+- a step to confirm: one that was reported started or blocked and then went quiet while a later step moved on — the pane asks, and tells Claude to settle it; it never marks a step done by itself
+- under a step in progress, when its last signal came and what it said
+- in a plan that grew: a line where the plan as written ends and the steps added later begin
 - motion that carries one meaning each: the step in progress pulses, a light runs to the next step when one finishes, and nothing moves while it is your turn (a button turns motion off)
 - two jobs running at once: under the step they were split at, two columns (branch · original) with each job's steps; after the join, what changed and what to redo
 - one plan set aside for another: under the step that waits, the plan done first with its steps; on that plan, where it came from and where the work returns — each a button that shows the other plan
 - press a step — in the flow or in a column — to see what it does, what was done during it, and its evidence (pictures, videos, pages to open); a picture opens full size
-- a plan picker when there are several plans
+- a plan picker when there are several plans: the plan being worked on first, then in progress, in testing, on hold, planned only — each with its state in words
 
 **The work**
 

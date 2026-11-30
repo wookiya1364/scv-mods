@@ -6,6 +6,20 @@ type On = Parameters<TestBody>[1]
 import {
   applyTaskEvent,
   deriveStages,
+  progressNotes,
+  staleStepsOf,
+  stepNowLine,
+  agoWords,
+  whenWords,
+  addedSplitOf,
+  splitWords,
+  currentPlanOf,
+  nowBarOf,
+  nowDotSvg,
+  pickerOptions,
+  staleNoticeText,
+  needsReread,
+  rangeHint,
   describeTool,
   estimateEta,
   formatDuration,
@@ -8601,3 +8615,323 @@ test('detour T20 다른 계획의 배경 일 때문에 멈춘 계획의 단계�
   await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'b' } as never)
   expect(textsOf(await drawnNodes($)).filter(one => one.includes('지금 여기'))).toEqual(['진행 중(백그라운드)  ◀ 지금 여기'])
 })
+
+// ── what the pane shows against what is really going on (plan 20261130 pane-shows-real-work) ──
+
+const HOUR_MS = 60 * 60_000
+// 2026-11-30 12:00 in Seoul; the pure tests read times in that zone, the pane tests in the machine's own.
+const REAL_NOW = Date.UTC(2026, 10, 30, 3, 0)
+const SEOUL = 9 * 60
+const REFUND_STEPS = ['환불 규칙 — `fa`', '환불 버튼 — `fb`', '환불 금액 계산 — `fc`', '사유 고르기 — `fd`', '알림 — `fe`', '화면 — `ff`', '끝 확인 — `fg`', '시험 서버에 올리는 도구 — `fh`', '금액 글자 줄이기 — `fi`', '목록 숫자 되돌아감 막기 — `fj`', '금액 단위 줄이기 · 결제 성공률 다시 측정 — `fk`']
+const ADDED_FOUR = ['- **2026-11-29 추가** — 7단계 뒤에 새 단계', '- **2026-11-29 추가** — 8단계 뒤에 새 단계', '- **2026-11-29 추가** — 9단계 뒤에 새 단계', '- **2026-11-29 추가** — 10단계 뒤에 새 단계']
+const withLog = (file: { planText: string; testsText: string }, lines: readonly string[]) => ({ ...file, planText: `${file.planText}\n## 변경 이력\n\n${lines.join('\n')}\n` })
+const REFUND = (lines: readonly string[] = ADDED_FOUR) => withLog(plan({ title: '환불 버튼', status: 'in_progress', steps: REFUND_STEPS }), lines)
+const sig = (step: number, state: 'doing' | 'done' | 'blocked', at: number, note = '', slug = 'a') => ({ plan: slug, step, state, note, at })
+// A step blocked two days ago, four steps done since, a step started 17 hours ago and the last one 3 hours ago.
+const QUIET_SIGNALS = [
+  sig(1, 'done', REAL_NOW - 50 * HOUR_MS),
+  sig(2, 'done', REAL_NOW - 49 * HOUR_MS),
+  sig(3, 'blocked', REAL_NOW - 48 * HOUR_MS, '금액이 맞지 않음'),
+  ...[4, 5, 6, 7].map(step => sig(step, 'done', REAL_NOW - 24 * HOUR_MS)),
+  sig(8, 'doing', REAL_NOW - 17 * HOUR_MS, '도구 만듦'),
+  sig(11, 'doing', REAL_NOW - 3 * HOUR_MS, '밤샘 측정 1~3구간 끝'),
+]
+const refundPlan = (signals: readonly ReturnType<typeof sig>[], lines: readonly string[] = ADDED_FOUR) => mergeMarks(parsePlan({ slug: 'a', ...REFUND(lines) }), signals)
+const staleOf = (signals: readonly ReturnType<typeof sig>[], behind: readonly number[] = [], lines: readonly string[] = ADDED_FOUR, now = REAL_NOW) =>
+  staleStepsOf({ plan: refundPlan(signals, lines), signals, notes: progressNotes(REFUND(lines).planText), now, offsetMinutes: SEOUL, behind })
+
+test('real-work T1 진행 줄에서 단계마다 마지막 표시 · 날 · 메모를 읽는다', async () => {
+  const text = '# 계획\n\n## 변경 이력\n\n- **2026-11-29 진행** — 3단계 시작: 금액 계산 측정 중\n- **2026-11-29 진행** — 2단계 끝: 버튼 넣음\n- **2026-11-30 진행** — 3단계 시작: 밤샘 측정 1~3구간 끝\n- **2026-11-30 추가** — 3단계 뒤에 새 단계\n'
+  const notes = progressNotes(text)
+  expect(notes.get(3)).toEqual({ mark: 'doing', day: '11-30', note: '밤샘 측정 1~3구간 끝' })
+  expect(notes.get(2)).toEqual({ mark: 'done', day: '11-29', note: '버튼 넣음' })
+  expect(notes.size).toBe(2)
+  expect(progressNotes('# 계획\n').size).toBe(0)
+})
+
+test('real-work T2 소식이 끊긴 채 뒤 단계가 나아간 단계가 확인 필요로 가려진다', async () => {
+  expect(staleOf(QUIET_SIGNALS, [11])).toEqual([
+    { step: 3, mark: 'blocked', at: REAL_NOW - 48 * HOUR_MS, day: '11-28', isLaterDone: true },
+    { step: 8, mark: 'doing', at: REAL_NOW - 17 * HOUR_MS, day: '11-29', isLaterDone: false },
+  ])
+  // a progress line alone: an earlier day, and a later step's line on a later day
+  const lines = ['- **2026-11-28 진행** — 3단계 시작: 금액 계산', '- **2026-11-29 진행** — 5단계 끝: 알림 넣음']
+  expect(staleOf([], [], lines)).toEqual([{ step: 3, mark: 'doing', at: null, day: '11-28', isLaterDone: true }])
+})
+
+test('real-work T3 확인 필요가 아닌 경우는 가려지지 않는다', async () => {
+  // (가) started 30 minutes ago, a later step heard of since
+  expect(staleOf([sig(3, 'doing', REAL_NOW - HOUR_MS / 2), sig(5, 'doing', REAL_NOW - 60_000)])).toEqual([])
+  // (나) started 5 hours ago, nothing heard of any later step
+  expect(staleOf([sig(3, 'doing', REAL_NOW - 5 * HOUR_MS)])).toEqual([])
+  // a later step that was reported before this one started says nothing (work out of order)
+  expect(staleOf([sig(5, 'done', REAL_NOW - 9 * HOUR_MS), sig(4, 'doing', REAL_NOW - 5 * HOUR_MS)])).toEqual([])
+  // (다) quiet for 5 hours while a later step moved on, but its own work runs behind the conversation
+  expect(staleOf([sig(3, 'doing', REAL_NOW - 5 * HOUR_MS), sig(5, 'doing', REAL_NOW - HOUR_MS)], [3])).toEqual([])
+  // (라) no signal at all
+  expect(staleOf([], [], [])).toEqual([])
+  // a progress line of today is not judged: only its day is known
+  expect(staleOf([], [], ['- **2026-11-30 진행** — 3단계 시작: 금액 계산', '- **2026-11-30 진행** — 5단계 끝: 알림'])).toEqual([])
+})
+
+test('real-work T4 단계 상태에 확인 필요가 들어가고 다른 상태는 그대로다', async () => {
+  const merged = refundPlan(QUIET_SIGNALS)
+  const states = (stale: readonly number[]) => deriveStages(merged, stale).stages.map(stage => stage.state)
+  expect(states([3, 8])).toEqual(['done', 'done', 'unsure', 'done', 'done', 'done', 'done', 'unsure', 'waiting', 'waiting', 'doing'])
+  expect(states([])).toEqual(['done', 'done', 'blocked', 'done', 'done', 'done', 'done', 'doing', 'waiting', 'waiting', 'doing'])
+  expect(deriveStages(merged)).toEqual(deriveStages(merged, []))
+  // a step that is not reported open is never one to confirm, whatever the list says
+  expect(states([1, 9])).toEqual(states([]))
+  expect(countLine(deriveStages(merged, [3, 8]).stages, [])).toBe('완료 6 · 진행 1 · 확인 필요 2 · 막힘 0 · 대기 2 — 단계를 누르면 자세히')
+})
+
+test('real-work T5 줄 아래 글에 시각과 메모가 실린다', async () => {
+  const now = Date.UTC(2026, 10, 30, 0, 48)
+  const line = (over: Partial<Parameters<typeof stepNowLine>[0]>) => stepNowLine({ word: '진행 중', state: 'doing', note: '', at: null, day: '', now, offsetMinutes: SEOUL, ...over })
+  expect(line({ at: Date.UTC(2026, 10, 29, 21, 7), note: '밤샘 측정 1~3구간 끝' })).toBe('진행 중 · 06:07 · 밤샘 측정 1~3구간 끝')
+  expect(line({ at: now - 20 * 60_000 })).toBe('진행 중 · 09:28')
+  // a signal that has just come writes no time, and a step with nothing heard keeps its word
+  expect(line({ at: now - 5_000, note: '시작함' })).toBe('진행 중 · 시작함')
+  expect(line({})).toBe('진행 중')
+  expect(line({ word: '진행 중(백그라운드)', at: now - 2 * HOUR_MS })).toBe('진행 중(백그라운드) · 07:48')
+  expect(line({ day: '11-30', note: '금액 계산' })).toBe('진행 중 · 11-30 · 금액 계산')
+  const blocked = { step: 3, mark: 'blocked' as const, at: Date.UTC(2026, 10, 28, 10, 39), day: '11-28', isLaterDone: true }
+  expect(line({ state: 'unsure', word: '확인 필요', stale: blocked })).toBe('확인 필요 — 11-28 19:39 막힘 신호 뒤 소식 없음 · 뒤 단계는 끝남')
+  expect(line({ state: 'unsure', word: '확인 필요', stale: { ...blocked, isLaterDone: false } })).toBe('확인 필요 — 11-28 19:39 막힘 신호 뒤 소식 없음')
+  expect(line({ state: 'unsure', word: '확인 필요', stale: { step: 8, mark: 'doing', at: Date.UTC(2026, 10, 29, 7, 10), day: '11-29', isLaterDone: false } })).toBe('확인 필요 — 어제 16:10 시작 신호 뒤 끝 신호 없음')
+  expect(line({ state: 'unsure', word: '확인 필요', stale: { step: 3, mark: 'doing', at: null, day: '11-28', isLaterDone: true } })).toBe('확인 필요 — 11-28 시작 신호 뒤 끝 신호 없음')
+  expect(line({ state: 'waiting', word: '대기', note: '메모', at: now - HOUR_MS })).toBe('대기')
+  expect([agoWords(59 * 60_000), agoWords(HOUR_MS), agoWords(3 * HOUR_MS + 41 * 60_000), agoWords(50 * HOUR_MS)]).toEqual(['', '1시간 전', '3시간 41분 전', '2일 전'])
+})
+
+test('real-work T6 이력의 붙임 줄로 원래 단계와 붙은 단계가 갈린다', async () => {
+  const text = REFUND().planText
+  expect(addedSplitOf(text, 11)).toEqual({ original: 7, added: 4 })
+  expect(splitWords({ original: 7, added: 4 }, deriveStages(refundPlan(QUIET_SIGNALS), [3, 8]).stages)).toBe('여기까지 원래 계획 (7단계 중 6 끝) · 아래는 뒤에 붙은 일 4개')
+  expect(addedSplitOf(REFUND([]).planText, 11)).toBeNull()
+  expect(addedSplitOf('# 계획\n', 11)).toBeNull()
+  // a step put in the middle is part of the plan as written
+  expect(addedSplitOf(REFUND(['- **2026-11-29 추가** — 3단계 뒤에 새 단계']).planText, 11)).toBeNull()
+  // two steps added after the same step: only the one at the end counts
+  expect(addedSplitOf(REFUND(['- **2026-11-29 추가** — 10단계 뒤에 새 단계', '- **2026-11-29 추가** — 10단계 뒤에 새 단계']).planText, 11)).toEqual({ original: 10, added: 1 })
+})
+
+const FOUR_PLANS = () =>
+  parsePlans([
+    { slug: 'a', ...plan({ title: '주문 목록 빠르게', status: 'in_progress', steps: ['x', 'y'] }) },
+    { slug: 'b', ...REFUND() },
+    { slug: 'c', ...plan({ title: '영수증 새 모양', status: 'testing', steps: ['x'] }) },
+    { slug: 'd', ...plan({ title: '결제 수단 추가', status: 'paused', steps: ['x'] }) },
+  ])
+
+test('real-work T7 가장 새 신호를 받은 열린 계획이 지금 하는 계획이 된다', async () => {
+  const signals = [sig(1, 'doing', 100, '', 'a'), sig(11, 'doing', 300, '', 'b'), sig(10, 'done', 400, '', 'b'), sig(1, 'doing', 900, '', 'd')]
+  // the paused plan's signal is passed over; the step is the one last said to be started
+  expect(currentPlanOf(FOUR_PLANS(), signals)).toEqual({ slug: 'b', title: '환불 버튼', step: 11, at: 400 })
+  expect(currentPlanOf(FOUR_PLANS(), [])).toBeNull()
+  expect(currentPlanOf(FOUR_PLANS(), [sig(1, 'done', 500, '', 'gone'), sig(1, 'done', 100, '', 'c')])).toEqual({ slug: 'c', title: '영수증 새 모양', step: 1, at: 100 })
+})
+
+test('real-work T8 띠의 값과 가기 버튼을 보일지가 정해진다', async () => {
+  const now = Date.UTC(2026, 10, 30, 0, 48)
+  const current = { slug: 'b', title: '환불 버튼', step: 11, at: Date.UTC(2026, 10, 29, 21, 7) }
+  expect(nowBarOf(current, 'a', now, SEOUL)).toEqual({ slug: 'b', title: '환불 버튼', line: '11단계 · 마지막 신호 06:07 (3시간 41분 전)', canJump: true })
+  expect(nowBarOf(current, 'b', now, SEOUL)?.canJump).toBe(false)
+  expect(nowBarOf({ ...current, at: now - 60_000 }, 'b', now, SEOUL)?.line).toBe('11단계 · 마지막 신호 09:47')
+  expect(nowBarOf(null, 'a', now, SEOUL)).toBeNull()
+  expect(nowDotSvg(true)).toContain('@keyframes')
+  expect(nowDotSvg(false)).not.toContain('@keyframes')
+})
+
+test('real-work T9 상자의 순서와 글이 정해진다', async () => {
+  const mixed = parsePlans([
+    { slug: 'p', ...plan({ title: '계획만 있는 일', status: 'planned', steps: ['x'] }) },
+    { slug: 'd', ...plan({ title: '결제 수단 추가', status: 'paused', steps: ['x'] }) },
+    { slug: 'c', ...plan({ title: '영수증 새 모양', status: 'testing', steps: ['x'] }) },
+    { slug: 'a', ...plan({ title: '주문 목록 빠르게', status: 'in_progress', steps: ['x'] }) },
+    { slug: 'e', ...plan({ title: '알림 묶기', status: 'in_progress', steps: ['x'] }) },
+    { slug: 'b', ...REFUND() },
+  ])
+  expect(pickerOptions(mixed, 'p', 'b')).toEqual([
+    { value: 'b', label: '● 환불 버튼 (지금 하는 중)' },
+    { value: 'e', label: '알림 묶기 (진행 중)' },
+    { value: 'a', label: '주문 목록 빠르게 (진행 중)' },
+    { value: 'c', label: '영수증 새 모양 (시험 중 — 사람 확인 대기)' },
+    { value: 'd', label: '결제 수단 추가 (멈춤)' },
+    { value: 'p', label: '계획만 있는 일 (계획만)' },
+  ])
+  // plans of one state keep the order of the list (the newest plan first); with no plan being worked on, the
+  // order is by state alone
+  expect(pickerOptions(mixed, 'p', null).map(one => one.value)).toEqual(['e', 'b', 'a', 'c', 'd', 'p'])
+})
+
+// The pane of a project whose plan went quiet as QUIET_SIGNALS says, drawn at REAL_NOW in the machine's own zone.
+const quietProject = async ($: Engine, on: On, settings?: string) => {
+  const kit = engine(on, { a: REFUND(), b: plan({ title: '주문 목록 빠르게', status: 'in_progress', steps: ['x — `fx`', 'y — `fy`'] }) })
+  if (settings) withProject(kit, { settings })
+  for (const one of QUIET_SIGNALS) {
+    kit.clock.at = one.at
+    if (one === QUIET_SIGNALS[0]) await start($)
+    await signal($, one.step, one.state, one.note || undefined)
+  }
+  kit.clock.at = REAL_NOW
+  await start($)
+
+  return kit
+}
+const machineZone = -new Date(REAL_NOW).getTimezoneOffset()
+const whenAt = (hoursAgo: number) => whenWords(REAL_NOW - hoursAgo * HOUR_MS, REAL_NOW, machineZone)
+const optionsOf = (nodes: readonly Drawn[]) => (keyed(nodes, 'Select', 'plan')[0]?.props as { options?: { value: string; label: string }[] } | undefined)?.options ?? []
+
+test('real-work T10 창에 띠 · 버튼 · 확인 필요 줄 · 가르는 줄이 그려진다', async ($, on) => {
+  await quietProject($, on)
+  await drawnText($)
+  await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'a' } as never)
+  const own = await drawnNodes($)
+  const texts = textsOf(own)
+  expect(texts).toContain('지금 하는 계획 · 환불 버튼')
+  expect(texts).toContain(`11단계 · 마지막 신호 ${whenAt(3)} (3시간 전)`)
+  expect(buttons(own, 'now-bar-go')).toEqual([])
+  expect(texts).toContain(`확인 필요 — ${whenAt(48)} 막힘 신호 뒤 소식 없음 · 뒤 단계는 끝남`)
+  expect(texts).toContain(`확인 필요 — ${whenAt(17)} 시작 신호 뒤 끝 신호 없음`)
+  expect(texts).toContain('여기까지 원래 계획 (7단계 중 6 끝) · 아래는 뒤에 붙은 일 4개')
+  expect(texts).toContain(`진행 중 · ${whenAt(3)} · 밤샘 측정 1~3구간 끝  ◀ 지금 여기`)
+  expect(texts).toContain('완료 6 · 진행 1 · 확인 필요 2 · 막힘 0 · 대기 2 — 단계를 누르면 자세히')
+  expect(texts.filter(one => one.startsWith('막힌 작업'))).toEqual([])
+  expect(optionsOf(own)).toEqual([
+    { value: 'a', label: '● 환불 버튼 (지금 하는 중)' },
+    { value: 'b', label: '주문 목록 빠르게 (진행 중)' },
+  ])
+  // another plan in view: the band stays, with the button that goes to the plan being worked on
+  await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'b' } as never)
+  const other = await drawnNodes($)
+  expect(textsOf(other)).toContain('지금 하는 계획 · 환불 버튼')
+  expect(buttons(other, 'now-bar-go')).toEqual([['now-bar-go', '이 계획으로 가기']])
+  expect(textsOf(other).filter(one => one.startsWith('확인 필요') || one.startsWith('여기까지 원래 계획'))).toEqual([])
+})
+
+test('real-work T11 가기 버튼을 누르면 창이 그 계획으로 옮겨 간다', async ($, on) => {
+  await quietProject($, on)
+  await drawnText($)
+  await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'b' } as never)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'now-bar-go' })
+  await settle()
+  const moved = await drawnNodes($)
+  expect(keyed(moved, 'Select', 'plan')[0]?.props?.value).toBe('a')
+  expect(buttons(moved, 'now-bar-go')).toEqual([])
+  expect(textsOf(moved)).toContain('여기까지 원래 계획 (7단계 중 6 끝) · 아래는 뒤에 붙은 일 4개')
+  await ui.unmount()
+})
+
+test('real-work T12 어긋남이 없는 창은 전과 같다', async ($, on) => {
+  // no signal at all: no band, and the picker says each plan's state in words
+  engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: FIVE }), b: plan({ title: 'q', status: 'planned', steps: ['x'] }) })
+  await start($)
+  const quiet = await drawnNodes($)
+  expect(boxes(quiet, 'now-bar')).toEqual([])
+  expect(optionsOf(quiet)).toEqual([
+    { value: 'a', label: 'p (진행 중)' },
+    { value: 'b', label: 'q (계획만)' },
+  ])
+  // signals that came in time, and no step added: the band, but no line to confirm and no dividing line
+  await signal($, 1, 'done')
+  await signal($, 2, 'doing')
+  const timely = await drawnNodes($)
+  expect(boxes(timely, 'now-bar')).toHaveLength(1)
+  expect(textsOf(timely).filter(one => one.includes('확인 필요') || one.startsWith('여기까지 원래 계획'))).toEqual([])
+  expect(textsOf(timely)).toContain('완료 1 · 진행 1 · 막힘 0 · 대기 3 — 단계를 누르면 자세히')
+})
+
+test('real-work T13 거절 전에 계획을 다시 읽어, 방금 붙은 단계의 신호를 받는다', async ($, on) => {
+  const eight = REFUND_STEPS.slice(0, 8)
+  const files = { a: plan({ title: '환불 버튼', status: 'in_progress', steps: eight }) }
+  engine(on, files)
+  await start($)
+  expect((await signal($, 9, 'doing')).deny).toBe('단계는 1~8 입니다 (받은 값: 9) — 방금 붙인 단계라면 계획에 단계를 먼저 붙인 뒤 보내세요')
+  // the step is added to the plan file; the pane has not read it again
+  files.a = plan({ title: '환불 버튼', status: 'in_progress', steps: REFUND_STEPS.slice(0, 9) })
+  const taken = await signal($, 9, 'done')
+  expect(taken.deny).toBeUndefined()
+  expect(String(taken.result).startsWith('기록함: a 9단계 끝')).toBe(true)
+  expect((await signal($, 12, 'doing')).deny).toContain('계획에 단계를 먼저 붙인 뒤 보내세요')
+  expect([needsReread('단계는 1~8 입니다 (받은 값: 9)'), needsReread('그런 진행 중 계획이 없습니다: x — 진행 중: 없음'), needsReread('막힘에는 이유(note)가 필요합니다'), needsReread('모든 단계가 이미 끝났습니다')]).toEqual([true, true, false, false])
+  expect(rangeHint('막힘에는 이유(note)가 필요합니다')).toBe('막힘에는 이유(note)가 필요합니다')
+})
+
+test('real-work T14 확인 필요 단계가 Claude 에게 한 줄로 실린다', async ($, on) => {
+  const two = staleNoticeText([{ slug: 'a', steps: staleOf(QUIET_SIGNALS) }, { slug: 'b', steps: [] }])
+  expect(two).toContain('a step 3 (last said: blocked), a step 8 (last said: doing)')
+  expect(two).toContain(STEP_TOOL)
+  expect(staleNoticeText([{ slug: 'a', steps: [] }])).toBeNull()
+  const seven = staleNoticeText([{ slug: 'a', steps: [1, 2, 3, 4, 5, 6, 7].map(step => ({ step, mark: 'doing' as const, at: 0, day: '', isLaterDone: false })) }])
+  expect(seven).toContain('a step 5 (last said: doing) and 2 more.')
+  expect(seven).not.toContain('step 6')
+
+  on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'base', scope: 'shared' as const }] }))
+  await quietProject($, on)
+  const composed = await $.prompt.compose(COMPOSE)
+  const added = composed.sections.find(section => section.id === 'scv-dashboard:steps-to-confirm')
+  expect(added?.scope).toBe('session')
+  expect(added?.text).toBe(two)
+})
+
+test('real-work T14 (없을 때) 확인 필요 단계가 없으면 그 줄이 실리지 않는다', async ($, on) => {
+  engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: FIVE }) })
+  on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'base', scope: 'shared' as const }] }))
+  await start($)
+  await signal($, 1, 'doing')
+  const composed = await $.prompt.compose(COMPOSE)
+  expect(composed.sections.map(section => section.id)).toContain('scv-dashboard:step-signal')
+  expect(composed.sections.map(section => section.id)).not.toContain('scv-dashboard:steps-to-confirm')
+})
+
+const realWorkIn =
+  (settings: string, words: readonly string[]): TestBody =>
+  async ($, on) => {
+    await quietProject($, on, settings)
+    await drawnText($)
+    await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'a' } as never)
+    const own = await drawnText($)
+    await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'b' } as never)
+    const drawn = `${own}\n${await drawnText($)}`
+    for (const word of words) expect(drawn).toContain(word)
+    // what the pane itself wrote for these is nowhere left in Korean (a step's own note stays as the person's words)
+    for (const korean of ['확인 필요', '지금 하는 계획', '이 계획으로 가기', '마지막 신호', '원래 계획', '붙은 일', '진행 중', '계획만', '지금 하는 중', '신호 뒤', '시간 전']) expect(drawn).not.toContain(korean)
+  }
+
+test(
+  'real-work T15 영어로 볼 때 새 글이 영어로 보인다',
+  realWorkIn(EN, [
+    'Plan being worked on · 환불 버튼',
+    'Step 11 · last signal ',
+    '(3h ago)',
+    'Go to this plan',
+    '● 환불 버튼 (being worked on now)',
+    '주문 목록 빠르게 (in progress)',
+    'To confirm — no word since it said blocked (',
+    ') · later steps are done',
+    'To confirm — no end signal since it started (',
+    'The plan as written ends here (6 of 7 steps done) · below: 4 steps added later',
+    'In progress · ',
+    '  ◀ you are here',
+    'Done 6 · In progress 1 · To confirm 2 · Blocked 0 · Waiting 2 — press a step for details',
+  ]),
+)
+
+test(
+  'real-work T15 일본어로 볼 때 새 글이 일본어로 보인다',
+  realWorkIn(JA, [
+    'いま進めている計画 · 환불 버튼',
+    'ステップ 11 · 最後の合図 ',
+    '(3時間前)',
+    'この計画へ移動',
+    '● 환불 버튼 (いま作業中)',
+    '주문 목록 빠르게 (進行中)',
+    '要確認 — 停止の合図 (',
+    ') から音沙汰なし · 後のステップは完了',
+    '要確認 — 開始の合図 (',
+    'ここまでが元の計画 (7 ステップ中 6 完了) · 以下は後から追加された 4 件',
+    '完了 6 · 進行 1 · 要確認 2 · 停止 0 · 待機 2 — ステップを押すと詳細',
+  ]),
+)
