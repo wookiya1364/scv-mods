@@ -31,7 +31,8 @@ The project is the nearest folder at or above the session's folder that holds `s
 
 - a one-line summary: where the work stands, anything stuck, time left (an estimate, marked as one)
 - the next thing to do, with a button that puts its command in the prompt box
-- the plan being worked on, as a band on top: its name, the step it stands at, when its last step signal came — and, while another plan is in view, a button that goes to it
+- the plan this session is working on, as a band on top: its name, the step it stands at, when its last step signal came — and, while another plan is in view, a button that goes to it
+- under the band, what the other sessions of the same project are working on: each session's name, its plan, step and last signal
 - the step flow as connected nodes: done, doing, doing in the background, blocked, waiting, on hold, to confirm
 - a step to confirm: one that was reported started or blocked and then went quiet while a later step moved on — the pane asks, and tells Claude to settle it; it never marks a step done by itself
 - under a step in progress, when its last signal came and what it said

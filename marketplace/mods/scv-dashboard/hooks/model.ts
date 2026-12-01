@@ -709,7 +709,7 @@ export const STEP_TOOL = 'mcp__scv-dashboard__scv_step'
 
 const SIGNAL_STATES = ['doing', 'done', 'blocked'] as const
 
-export type SignalInput = { plan: string; step: number; state: string; note?: string; evidence?: Evidence; source?: StepSource; background?: boolean }
+export type SignalInput = { plan: string; step: number; state: string; note?: string; evidence?: Evidence; source?: StepSource; background?: boolean; by?: string }
 
 export type SignalCheck = { isOk: true } | { isOk: false; reason: string }
 
@@ -807,6 +807,7 @@ export const applySignal = (signals: readonly StepSignal[], input: SignalInput, 
       ...(input.state === 'done' && input.evidence ? { evidence: input.evidence } : {}),
       ...(input.state === 'doing' && input.source && (input.source.log || input.source.url) ? { source: input.source } : {}),
       ...(input.state === 'doing' && input.background === true ? { background: true } : {}),
+      ...(input.by ? { by: input.by } : {}),
     },
   ].slice(-300)
 }
@@ -1124,6 +1125,67 @@ export const currentPlanOf = (plans: readonly Plan[], signals: readonly StepSign
 
   return { slug: newest.plan, title: titleOf(open, newest.plan), step: (started ?? newest).step, at: newest.at }
 }
+
+// The signals this session reported: those whose `by` is one of its ids (a session's id changes when its conversation
+// is cleared, so it may have several). When it has reported none, the signals that name no session (an older pane
+// wrote them) stand in — a project with one session reads as it did before.
+export const ownSignals = (signals: readonly StepSignal[], ids: readonly string[]): StepSignal[] => {
+  const mine = signals.filter(signal => signal.by !== undefined && ids.includes(signal.by))
+
+  return mine.length > 0 ? mine : signals.filter(signal => signal.by === undefined)
+}
+
+// Whether another session reported a step in this project: only then is the host's session list worth reading.
+export const hasOthers = (signals: readonly StepSignal[], ids: readonly string[]) => signals.some(signal => signal.by !== undefined && !ids.includes(signal.by))
+
+export type KnownSession = { id: string; name: string | null }
+
+// The sessions the host knows on this computer, from its session files (a JSON line each): id and the name it shows.
+export const knownSessions = (files: string): KnownSession[] =>
+  files.split('\n').flatMap(line => {
+    try {
+      const entry = JSON.parse(line) as { sessionId?: unknown; name?: unknown }
+
+      return typeof entry.sessionId === 'string' && entry.sessionId ? [{ id: entry.sessionId, name: typeof entry.name === 'string' && entry.name ? entry.name : null }] : []
+    } catch {
+      return []
+    }
+  })
+
+export const OTHERS_WINDOW_MS = 12 * 60 * 60 * 1000
+
+export type OtherWork = { by: string; name: string | null; slug: string; title: string; step: number; at: number }
+
+// What the other sessions of this project are working on: for each session that is not this one, the open plan its
+// newest signal belongs to. Left out: a session whose newest signal is older than the window, and — when the host's
+// session list was read (known is not empty) — a session that list does not hold (it has ended). Newest first.
+export const othersAtWork = (plans: readonly Plan[], signals: readonly StepSignal[], ids: readonly string[], known: readonly KnownSession[], now: number): OtherWork[] =>
+  [...new Set(signals.flatMap(signal => (signal.by !== undefined && !ids.includes(signal.by) ? [signal.by] : [])))]
+    .flatMap(by => {
+      const session = known.find(one => one.id === by)
+      if (known.length > 0 && !session) return []
+      const current = currentPlanOf(plans, signals.filter(signal => signal.by === by))
+      if (!current || now - current.at > OTHERS_WINDOW_MS) return []
+
+      return [{ by, name: session?.name ?? null, slug: current.slug, title: current.title, step: current.step, at: current.at }]
+    })
+    .sort((one, two) => two.at - one.at)
+
+const OTHER_ROWS_MAX = 3
+const OTHER_TITLE_MAX = 34
+
+export type OtherRow = { key: string; head: string; line: string | null }
+
+// The lines under the band, one value a line: for each other session its name, then its plan, step and when it last
+// reported. Three sessions at most; the rest are counted in one closing line.
+export const otherRows = (others: readonly OtherWork[], now: number, offsetMinutes: number): OtherRow[] => [
+  ...others.slice(0, OTHER_ROWS_MAX).map(other => ({
+    key: other.by,
+    head: other.name ? `다른 세션 · ${other.name}` : '다른 세션 · 이름 없는 세션',
+    line: `계획 ${cutLine(other.title, OTHER_TITLE_MAX)} · ${other.step}단계 · 마지막 신호 ${whenWords(other.at, now, offsetMinutes)}`,
+  })),
+  ...(others.length > OTHER_ROWS_MAX ? [{ key: 'more', head: `다른 세션 ${others.length - OTHER_ROWS_MAX}개 더`, line: null }] : []),
+]
 
 // The band at the top of the pane: the plan being worked on, where it stands and — when another plan is in view —
 // that a press goes to it.

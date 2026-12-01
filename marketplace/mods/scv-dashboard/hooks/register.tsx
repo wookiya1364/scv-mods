@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderChildren } from 'claude-code'
 
 import type { ActNote, AgentState, BigProof, CardExtra, DoneEntry, Evidence, Expanded, GearAsks, GearForm, GearRun, GearRunFile, GearWait, GearsView, JobBoard, Live, Mirror, Permit, Plan, PlanFile, Since, Snapshot, StageState, StepFunctions, StepSignal, Stopped, TestRun, UsageLimit, ViewPicks, Viewers, WordsView, WorkEntry, OpenQuestion } from '../types'
-import type { FileFact, MirrorAct, UpdateRun, Versions } from './model'
+import type { FileFact, KnownSession, MirrorAct, UpdateRun, Versions } from './model'
 import { LANG_OPTIONS, cleanLang, langChoice, langFromSettings, langSaveArgv, packFile, packFor, packRequest, parsePack, sayElements, toLang } from './lang'
 import {
   NO_VERSIONS,
@@ -169,6 +169,11 @@ import {
   addedSplitOf,
   splitWords,
   currentPlanOf,
+  hasOthers,
+  knownSessions,
+  otherRows,
+  othersAtWork,
+  ownSignals,
   nowBarOf,
   nowDotSvg,
   NOW_DOT_PX,
@@ -332,6 +337,14 @@ const chosen = atom({ plugin: 'scv-dashboard', key: 'chosen' } as const, null as
 const hostInView = atom({ plugin: 'scv-dashboard', key: 'host-in-view' } as const, null as string | null)
 
 const chosenSlug = async ($: Api) => (await read($, chosen)) ?? (await read($, hostInView))
+// The ids this session has had: its id changes when its conversation is cleared, and this module lives on.
+const ownIds: string[] = []
+// What tells this session's step signals from another session's: its ids, and the sessions the host knows (read only
+// while another session's signal is there). A viewer session gets the working session's.
+type SessionsSeen = { own: string[]; known: KnownSession[] }
+const sessionsSeen = atom({ plugin: 'scv-dashboard', key: 'sessions-seen' } as const, { own: [], known: [] } as SessionsSeen)
+const KNOWN_GAP_MS = 30_000
+const knownRead = { at: 0, list: [] as KnownSession[] }
 const expanded = atom({ plugin: 'scv-dashboard', key: 'expanded' } as const, { steps: false, tests: false, blocks: true } as Expanded)
 const runs = atom({ plugin: 'scv-dashboard', key: 'runs' } as const, [])
 const waiting = atom({ plugin: 'scv-dashboard', key: 'waiting' } as const, null as string | null)
@@ -888,6 +901,7 @@ const loadSignals = async ($: Api, cwd: string) => {
   if (Array.isArray(kept)) await update($, signals, () => kept as StepSignal[])
   const functions = await $.store.get(functionsKey(cwd)).catch(() => undefined)
   if (functions && typeof functions === 'object' && !Array.isArray(functions)) await update($, stepFunctions, () => functions as Record<string, StepFunctions>)
+  await seeSessions($)
 }
 
 // The plan on screen (or the one named) with Claude's step signals merged into its marks.
@@ -1144,7 +1158,7 @@ const nowAnswer = async ($: Api) => {
 
   return nowText({
     version: versionText(await read($, versions)),
-    plan: nowPlanOf(parsePlans(shot.plans), await read($, chosen), await read($, signals)),
+    plan: nowPlanOf(parsePlans(shot.plans), await read($, chosen), ownSignals(await read($, signals), (await read($, sessionsSeen)).own)),
     context,
     light: context ? lightLabel(await read($, light)) : null,
     folder: shot.root ? shortPath(shot.root, where.home) : null,
@@ -1618,6 +1632,24 @@ const sessionFiles = async ($: Api) =>
 
 const ownAddress = async ($: Api) => mirrorAddress(await sessionFiles($), await $.session.id())
 
+// Notes this session's id and — only while another session has reported a step in this project, and at most once in
+// KNOWN_GAP_MS — reads the sessions the host knows, so the band is this session's plan and the lines under it name
+// the others. A viewer session keeps what the working session sent.
+const seeSessions = async ($: Api) => {
+  const id = await $.session.id().catch(() => null)
+  if (id && !ownIds.includes(id)) ownIds.push(id)
+  if (await read($, mirror)) return
+  const own = [...ownIds]
+  const at = await $.clock.now()
+  if (!hasOthers(await read($, signals), own)) knownRead.list = []
+  else if (knownRead.at === 0 || at - knownRead.at >= KNOWN_GAP_MS) {
+    knownRead.at = at
+    knownRead.list = knownSessions(await sessionFiles($))
+  }
+  const next: SessionsSeen = { own, known: knownRead.list }
+  await update($, sessionsSeen, was => (JSON.stringify(was) === JSON.stringify(next) ? was : next))
+}
+
 // The working session's state a viewer session draws from; the viewer's own choices and clock stay its own.
 const mirrorState = async ($: Api) => ({
   snapshot: await read($, snapshot),
@@ -1632,6 +1664,7 @@ const mirrorState = async ($: Api) => ({
   stepLog: await read($, stepLog),
   stepFunctions: await read($, stepFunctions),
   signals: await read($, signals),
+  sessionsSeen: await read($, sessionsSeen),
   permit: await read($, permit),
   stopped: await read($, stopped),
   agents: await read($, agents),
@@ -1750,6 +1783,7 @@ const takeMirror = async ($: Api, body: string) => {
   await update($, stepLog, () => state.stepLog ?? {})
   await update($, stepFunctions, () => state.stepFunctions ?? {})
   await update($, signals, () => state.signals ?? [])
+  await update($, sessionsSeen, () => state.sessionsSeen ?? { own: [], known: [] })
   await update($, permit, () => state.permit ?? null)
   await update($, stopped, () => state.stopped ?? null)
   await update($, agents, () => state.agents ?? [])
@@ -2744,7 +2778,7 @@ export const register: Register = on => {
       await (async () => {
         const at = await $.clock.now()
         const more = e as { background?: boolean; resume?: unknown; model?: string }
-        const step = stepAtSpawnIn(parsePlans((await read($, snapshot)).plans), await chosenSlug($), await read($, signals))
+        const step = stepAtSpawnIn(parsePlans((await read($, snapshot)).plans), await chosenSlug($), ownSignals(await read($, signals), (await read($, sessionsSeen)).own))
         const list = await update($, agents, was =>
           applyAgentEvent(was, { kind: 'start', id, name: e.description || e.subagentType, at, type: e.subagentType, model: more.model ?? started.model, isBackground: more.background === true, isResumed: Boolean(more.resume), step }),
         )
@@ -2937,13 +2971,15 @@ export const register: Register = on => {
       proof = judged.evidence
     }
 
+    const me = await $.session.id().catch(() => null)
     const kept = applySignal(
       before,
-      { ...asked, ...(proof ? { evidence: proof } : {}), ...(asked.state === 'doing' ? { source, ...(input.background === true ? { background: true } : {}) } : {}) },
+      { ...asked, ...(me ? { by: me } : {}), ...(proof ? { evidence: proof } : {}), ...(asked.state === 'doing' ? { source, ...(input.background === true ? { background: true } : {}) } : {}) },
       await $.clock.now(),
     )
     await $.store.set(signalsKey(shot.cwd), kept).catch(() => undefined)
     await update($, signals, () => kept)
+    await seeSessions($)
     await update($, startedSteps, started => nextStarted(started, asked))
 
     return { result: signalAnswer(asked, plan && deriveStages(mergeMarks(plan, kept)).stages, backgroundSteps(kept, asked.plan)) }
@@ -4158,8 +4194,11 @@ export const register: Register = on => {
     }
     // The plan being worked on now (the newest step signal's), its band at the top, and — in a plan that grew —
     // where the plan as written ends and the steps added after it begin.
-    const currentNow = currentPlanOf(plans, reported)
+    // This session's plan: its own signals choose it; what the project's other sessions work on goes under the band.
+    const seenNow = await read($, sessionsSeen)
+    const currentNow = currentPlanOf(plans, ownSignals(reported, seenNow.own))
     const barNow = nowBarOf(currentNow, plan.slug, at, zone)
+    const othersNow = otherRows(othersAtWork(plans, reported, seenNow.own, seenNow.known, at), at, zone)
     const splitNow = addedSplitOf(shot.plans.find(file => file.slug === plan.slug)?.planText ?? '', stages.length)
     // What the blocked-work card lists: the question shown as the card of the person's turn is not repeated there.
     const shownBlocks = withoutAsked(blocks, turnCard !== null)
@@ -4565,6 +4604,14 @@ export const register: Register = on => {
               <Text dimColor>{barNow.line}</Text>
             </Box>
             {barNow.canJump ? <Button key="now-bar-go" label="이 계획으로 가기" onPress={goPlan({ plan: barNow.slug, step: null })} /> : null}
+          </Box>
+        ) : null}
+        {othersNow.length > 0 ? (
+          <Box key="others-at-work" flexDirection="column" paddingX={1}>
+            {othersNow.flatMap(row => [
+              <Text key={`other-${row.key}`} dimColor>{row.head}</Text>,
+              ...(row.line ? [<Text key={`other-${row.key}-line`} dimColor>{`  ${row.line}`}</Text>] : []),
+            ])}
           </Box>
         ) : null}
         {plans.length > 1 && Select ? (
