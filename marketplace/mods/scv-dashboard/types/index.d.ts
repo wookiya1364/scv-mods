@@ -281,6 +281,8 @@ declare module 'claude-code' {
       langNote: string | null
       talks: { user: string; answer: string; visuals?: { tool: string; input: { title: string; widget_code: string; loading_messages: string[] }; title: string; size: number; at: number }[] }[]
       turnVisuals: { tool: string; input: { title: string; widget_code: string; loading_messages: string[] }; title: string; size: number; at: number }[]
+      versions: { scv: { now: string | null; latest: string | null }; panel: { now: string | null; latest: string | null }; checkedAt: number }
+      updateRun: { state: 'idle' | 'checking' | 'updating' | 'reloading' | 'updated'; note: string | null }
       shownTalk: string
       storedTalk: string
       place: { home: string | null; branch: { name: string; isBranch: boolean } | null }

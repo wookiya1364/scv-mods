@@ -85,6 +85,25 @@ import {
   nodeMotionSvg,
   stepPictureOf,
   MOTION_WIDTH,
+  NO_VERSIONS,
+  NO_UPDATE_RUN,
+  compareVersions,
+  manifestVersion,
+  parseUpdateCheck,
+  latestTagVersion,
+  versionsOf,
+  hasNewer,
+  versionText,
+  versionRow,
+  newVersionNotice,
+  updateArgv,
+  parseUpdateResult,
+  reloadOutcome,
+  reloadFallback,
+  nowPlanOf,
+  nowText,
+  isNowAsk,
+  NOW_TITLE,
 } from './model'
 import type { Plan, StepSignal } from '../types'
 
@@ -139,6 +158,9 @@ const engine = (
   // what the pane's own commands were started with (working folder · standard input · time limit) and how they end
   const runs: { argv: string[]; cwd?: string; stdin?: string; timeoutMs?: number }[] = []
   const procEnd = { exitCode: 0, stderr: '' }
+  // a gate SCV's update (`update.sh apply`) waits at until the test opens it (null: it ends at once, as every other
+  // command here does)
+  const procGate: { wait: Promise<void> | null } = { wait: null }
   // what SCV's own `ask` prints for a gear, by gear name (none set: the command prints what every other one does)
   const asks: Record<string, string> = {}
   // the commands the pane started and reads as they run (a gear run from the pane): what each was started with, and
@@ -266,7 +288,10 @@ const engine = (
     const settingsAt = e.argv[1]?.endsWith('/scripts/settings-set.sh') === true && procEnd.exitCode === 0 ? Object.keys(extra).find(end => end.endsWith('scv/scv_settings.json')) : undefined
     const [settingsKey, ...settingsValue] = (e.argv[2] ?? '').split('=')
     if (settingsAt && settingsKey && settingsValue.length > 0) extra[settingsAt] = JSON.stringify({ ...(JSON.parse(extra[settingsAt] ?? '{}') as Record<string, unknown>), [settingsKey]: settingsValue.join('=') })
-    return { value: { exitCode: procEnd.exitCode, stdout, stderr: procEnd.stderr, isStdoutTruncated: false, isStderrTruncated: false } }
+    const ended = { value: { exitCode: procEnd.exitCode, stdout, stderr: procEnd.stderr, isStdoutTruncated: false, isStderrTruncated: false } }
+    if (procGate.wait && e.argv[1]?.endsWith('/scripts/update.sh') === true && e.argv[2] === 'apply') return procGate.wait.then(() => ended)
+
+    return ended
   })
   on('session.id', () => ({ value: 'local-id' }))
   on('session.send', (_, e) => {
@@ -276,7 +301,7 @@ const engine = (
   })
   on('session.receive', (_, e) => ({ text: e.text }))
 
-  return { opened, processes, clock, panes, store, notices, copies, toasts, notify, proc, sent, delivery, runs, procEnd, extra, extraDirs, extraFiles, compactions, env, asks, spawns, spawnPlans, spawnEnds, gearCalls }
+  return { opened, processes, clock, panes, store, notices, copies, toasts, notify, proc, sent, delivery, runs, procEnd, procGate, extra, extraDirs, extraFiles, compactions, env, asks, spawns, spawnPlans, spawnEnds, gearCalls }
 }
 
 const start = ($: Engine) =>
@@ -10411,4 +10436,336 @@ test('visuals T12 앞선 턴에 그린 그림은 세션의 상태 칸에 남아,
   const first = seen.firstText.join('\n')
   expect(first).toContain(JSON.stringify(widget('a_chart')))
   expect(first).not.toContain('half_done')
+})
+
+// ── version row · update · reload ────────────────────────────────────────────
+
+// What every command answers in these tests: SCV's diagnosis lines and the pane's release tags in one text (each
+// reader takes its own lines), then whatever the update engine is to say.
+const checkOut = (scvLatest: string, panelLatest: string, more = '') =>
+  `INSTALLED_VERSION: 0.112.0\nMARKETPLACE_NAME: scv-claude-code\nPLUGIN_NAME: scv\nLATEST_VERSION: ${scvLatest}\nUP_TO_DATE: yes\n` +
+  `aaa\trefs/tags/scv-dashboard--v0.9.2\nbbb\trefs/tags/scv-dashboard--v${panelLatest}\n${more}`
+
+// The version row's label as the drawn tree carries it: a Text whose only child is the word (the plan's title here
+// has the word in it too).
+const VERSION_LABEL = '["버전"]'
+
+// A project with SCV installed and both manifests on disk (isRead false: neither), and the newest versions the
+// commands answer with.
+const versionKit = (on: On, opts: { isRead?: boolean; scvLatest?: string; panelLatest?: string; more?: string; isClockMocked?: boolean; files?: Files } = {}) => {
+  const kit = engine(on, opts.files ?? { a: plan({ title: '버전 줄', status: 'in_progress', steps: ['[x] a', '[x] b', '[x] c', 'd', 'e', 'f', 'g', 'h'] }) }, { at: 1_000_000 }, {}, opts.isClockMocked === true)
+  withProject(kit)
+  if (opts.isRead !== false) {
+    // the longer ending first: the engine answers with the first one a path ends with
+    kit.extra[`${CORE_DIR}/.claude-plugin/plugin.json`] = JSON.stringify({ name: 'scv', version: '0.112.0' })
+    kit.extra['.claude-plugin/plugin.json'] = JSON.stringify({ name: 'scv-dashboard', version: '0.12.0' })
+  }
+  kit.proc.stdout = checkOut(opts.scvLatest ?? '0.112.0', opts.panelLatest ?? '0.12.0', opts.more)
+  const commands: string[] = []
+  const reload = { text: 'Reloaded: 3 plugins · 26 skills · 8 agents · 10 hooks', isThrown: false }
+  on('command.run', (_, e) => {
+    commands.push(e.command)
+    if (e.command === 'reload-plugins' && reload.isThrown) throw new Error('refused')
+
+    return { text: e.command === 'reload-plugins' ? reload.text : '' }
+  })
+  const updates = () => kit.runs.filter(one => one.argv[1]?.endsWith('/scripts/update.sh') && one.argv[2] === 'apply')
+  const checks = () => kit.runs.filter(one => (one.argv[1]?.endsWith('/scripts/update.sh') && one.argv.length === 2) || one.argv[1] === 'ls-remote')
+
+  return { ...kit, commands, reload, updates, checks }
+}
+
+const REFUSAL = "/reload-plugins isn't available over a remote connection in this session."
+
+test('version T1 진단 글에서 지금 판과 최신 판을 읽는다', () => {
+  expect(parseUpdateCheck(checkOut('0.112.0', '0.12.0'))).toEqual({ now: '0.112.0', latest: '0.112.0' })
+  expect(parseUpdateCheck(checkOut('0.113.0', '0.12.0'))).toEqual({ now: '0.112.0', latest: '0.113.0' })
+  expect(parseUpdateCheck('INSTALLED_VERSION: 0.112.0\nLATEST_VERSION: (unavailable — 네트워크 없음)\nUP_TO_DATE: unknown\n')).toEqual({ now: '0.112.0', latest: null })
+  expect(parseUpdateCheck('아무 줄도 없는 글')).toBe(null)
+  expect(manifestVersion('{"name":"scv","version":"0.112.0"}')).toBe('0.112.0')
+  expect(manifestVersion('{"name":"scv"}')).toBe(null)
+  expect(manifestVersion('깨진 글')).toBe(null)
+})
+
+test('version T2 태그 줄들에서 창의 가장 높은 판을 숫자 순으로 고른다', () => {
+  const lines = ['aaa\trefs/tags/scv-dashboard--v0.9.2', 'bbb\trefs/tags/scv-dashboard--v0.10.0', 'ccc\trefs/tags/scv-dashboard--v0.12.0', 'ddd\trefs/tags/other-mod--v9.9.9', 'eee\trefs/tags/scv-dashboard--vnext'].join('\n')
+  expect(latestTagVersion(lines)).toBe('0.12.0')
+  expect(latestTagVersion('scv-dashboard--v0.9.2\nscv-dashboard--v0.10.0\n')).toBe('0.10.0')
+  expect(latestTagVersion('ddd\trefs/tags/other-mod--v9.9.9\n')).toBe(null)
+  expect(compareVersions('0.9.2', '0.10.0')).toBeLessThan(0)
+  expect(compareVersions('0.12.0', '0.12.0')).toBe(0)
+})
+
+test('version T3 버전 줄의 글과 업데이트 버튼의 켜짐', () => {
+  const both = versionsOf({ now: '0.112.0', latest: '0.112.0' }, { now: '0.12.0', latest: '0.12.0' }, 1)
+  const scvNew = versionsOf({ now: '0.112.0', latest: '0.113.0' }, { now: '0.12.0', latest: '0.12.0' }, 1)
+  const panelNew = versionsOf({ now: '0.112.0', latest: '0.112.0' }, { now: '0.12.0', latest: '0.13.0' }, 1)
+  const unread = versionsOf({ now: '0.112.0', latest: '0.112.0' }, { now: '0.12.0', latest: null }, 1)
+  expect([both, scvNew, panelNew, unread].map(versionText)).toEqual([
+    'scv 0.112.0 · panel 0.12.0',
+    'scv 0.112.0 → 0.113.0 · panel 0.12.0',
+    'scv 0.112.0 · panel 0.12.0 → 0.13.0',
+    'scv 0.112.0 · panel 0.12.0',
+  ])
+  expect([both, scvNew, panelNew, unread].map(hasNewer)).toEqual([false, true, true, false])
+  expect([both, scvNew, panelNew, unread].map(one => versionRow(one, NO_UPDATE_RUN)?.isOn)).toEqual([false, true, true, false])
+  // while it runs the button is off and says so; with no version read there is no row
+  expect(versionRow(scvNew, { state: 'updating', note: null })).toEqual({ text: 'scv 0.112.0 → 0.113.0 · panel 0.12.0', isOn: false, isBusy: true, isUpdated: false, label: '올리는 중…', note: null })
+  expect(versionRow(NO_VERSIONS, NO_UPDATE_RUN)).toBe(null)
+  expect(versionText(versionsOf({ now: '0.112.0', latest: null }, null, 0))).toBe('scv 0.112.0')
+})
+
+test('version T4 버전 줄이 폴더 줄 위에 그려지고, 업데이트 버튼 · 갱신 버튼이 차례로 있다', async ($, on) => {
+  versionKit(on)
+  await start($)
+  await settle()
+  const drawn = await drawnText($)
+  const at = (word: string) => drawn.indexOf(word)
+
+  expect(at(VERSION_LABEL)).toBeGreaterThan(-1)
+  expect(at(VERSION_LABEL)).toBeLessThan(at('scv 0.112.0 · panel 0.12.0'))
+  expect(at('scv 0.112.0 · panel 0.12.0')).toBeLessThan(at('업데이트'))
+  expect(at('업데이트')).toBeLessThan(at('↻'))
+  expect(at('↻')).toBeLessThan(at('폴더'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ type: 'Button', key: 'version-update' }))?.text).toBe('업데이트')
+  expect((await ui.find({ type: 'Button', key: 'version-reload' }))?.text).toBe('↻')
+  await ui.unmount()
+})
+
+test('version T5 버전을 읽지 못하면 버전 줄이 없고, 새 판을 확인하는 명령도 돌지 않는다', async ($, on) => {
+  const kit = versionKit(on, { isRead: false })
+  await start($)
+  await settle()
+  const drawn = await drawnText($)
+
+  expect(drawn).not.toContain(VERSION_LABEL)
+  expect(drawn).toContain('폴더')
+  expect(kit.checks()).toEqual([])
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await has(ui, 'version-update')).toBe(false)
+  expect(await has(ui, 'version-reload')).toBe(false)
+  await ui.unmount()
+})
+
+test('version T6 갱신 버튼 — 엔진이 갱신하면 그것으로 끝나고 입력 칸은 건드리지 않는다', async ($, on) => {
+  const kit = versionKit(on)
+  const { fills } = promptEngine(on)
+  await start($)
+  await settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'version-reload' })
+  await settle()
+
+  expect(kit.commands).toEqual(['reload-plugins'])
+  expect(fills).toEqual([])
+  expect(kit.toasts).toEqual([])
+  expect(reloadOutcome('Reloaded: 3 plugins · 26 skills')).toBe('reloaded')
+  await ui.unmount()
+})
+
+test('version T7 갱신 버튼 — 엔진이 거절하면 빈 입력 칸에 명령을 넣고 Enter 를 알린다', async ($, on) => {
+  const kit = versionKit(on)
+  kit.reload.text = REFUSAL
+  const { fills } = promptEngine(on)
+  await start($)
+  await settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'version-reload' })
+  await settle()
+
+  expect(kit.commands).toEqual(['reload-plugins'])
+  expect(fills).toEqual([{ text: '/reload-plugins', mode: 'replace' }])
+  expect(kit.toasts.at(-1)).toContain('Enter')
+  expect(await text(ui, /^입력 칸에/)).toBe('입력 칸에 /reload-plugins 를 넣었습니다 — Enter 를 누르면 갱신됩니다')
+  // the refusal was seen once: the next press goes straight to the prompt box, with no second refusal line
+  await ui.press({ key: 'version-reload' })
+  await settle()
+  expect(kit.commands).toEqual(['reload-plugins'])
+  expect(fills).toHaveLength(2)
+  expect(reloadOutcome(REFUSAL)).toBe('refused')
+  expect(reloadOutcome(undefined)).toBe('refused')
+  await ui.unmount()
+})
+
+test('version T7 갱신 버튼 — 명령이 오류로 끝나도 입력 칸으로 가고, 쓰던 글이 있으면 넣지 않는다', async ($, on) => {
+  const kit = versionKit(on)
+  kit.reload.isThrown = true
+  const { fills, box } = promptEngine(on)
+  await start($)
+  await settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'version-reload' })
+  await settle()
+  expect(fills).toEqual([{ text: '/reload-plugins', mode: 'replace' }])
+  box.text = '쓰던 글'
+  await ui.press({ key: 'version-reload' })
+  await settle()
+
+  expect(fills).toHaveLength(1)
+  expect(await text(ui, /^입력 칸에 쓰던/)).toContain('넣지 않았습니다')
+  expect(reloadFallback('')).toEqual({ isFill: true, line: '입력 칸에 /reload-plugins 를 넣었습니다 — Enter 를 누르면 갱신됩니다' })
+  expect(reloadFallback(' 글 ').isFill).toBe(false)
+  await ui.unmount()
+})
+
+test('version T8 업데이트 버튼 — 엔진을 한 번 돌리고, 바뀌었으면 갱신으로 이어 간다', async ($, on) => {
+  const kit = versionKit(on, { scvLatest: '0.113.0', more: 'RESULT: scv updated 0.112.0 -> 0.113.0 [user]\nRESULT: scv-dashboard up-to-date 0.12.0\n' })
+  promptEngine(on)
+  await start($)
+  await settle()
+  expect(await drawnText($)).toContain('scv 0.112.0 → 0.113.0 · panel 0.12.0')
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  let open = () => undefined as void
+  kit.procGate.wait = new Promise<void>(done => (open = done))
+  // a press ends when what it started has ended, so the held one is not waited for here; while the update runs
+  // the button says so, and nothing has been reloaded yet
+  const held = ui.press({ key: 'version-update' })
+  await settle()
+  expect(await drawnText($)).toContain('올리는 중…')
+  expect(kit.updates()).toHaveLength(1)
+  expect(kit.commands).toEqual([])
+  open()
+  await held
+  await settle()
+
+  expect(kit.updates().map(one => one.argv)).toEqual([updateArgv(CORE_DIR)])
+  expect(kit.updates()[0]?.timeoutMs).toBe(180_000)
+  expect(kit.commands).toEqual(['reload-plugins'])
+  expect(await text(ui, /^올림/)).toBe('올림: scv 0.112.0 → 0.113.0')
+  await ui.unmount()
+})
+
+test('version T8 업데이트 뒤 갱신이 거절되면 — 버튼은 다시 켜지지 않고, 누르면 올리지 않고 입력 칸에 명령을 다시 넣는다', async ($, on) => {
+  const kit = versionKit(on, { scvLatest: '0.113.0', more: 'RESULT: scv updated 0.112.0 -> 0.113.0 [user]\n' })
+  kit.reload.text = REFUSAL
+  const { fills } = promptEngine(on)
+  await start($)
+  await settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'version-update' })
+  await settle()
+
+  expect(kit.updates()).toHaveLength(1)
+  expect(fills).toEqual([{ text: '/reload-plugins', mode: 'replace' }])
+  expect(await text(ui, /^올림/)).toBe('올림: scv 0.112.0 → 0.113.0 · 입력 칸에 /reload-plugins 를 넣었습니다 — Enter 를 누르면 갱신됩니다')
+  const waiting = versionRow(versionsOf({ now: '0.112.0', latest: '0.113.0' }, null, 1), { state: 'updated', note: null })
+  expect([waiting?.isOn, waiting?.isBusy, waiting?.isUpdated]).toEqual([false, false, true])
+  await ui.press({ key: 'version-update' })
+  await settle()
+  expect(kit.updates()).toHaveLength(1)
+  expect(fills).toHaveLength(2)
+  await ui.unmount()
+})
+
+test('version T9 업데이트 버튼 — 바뀐 것이 없거나 실패하면 갱신하지 않고 알린다', async ($, on) => {
+  const kit = versionKit(on, { scvLatest: '0.113.0', more: 'RESULT: scv unchanged 0.112.0 [user]\n' })
+  promptEngine(on)
+  await start($)
+  await settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'version-update' })
+  await settle()
+  expect(kit.updates()).toHaveLength(1)
+  expect(kit.commands).toEqual([])
+  expect(await text(ui, /^이미 최신/)).toBe('이미 최신 — 올릴 것이 없음')
+  kit.proc.stdout = checkOut('0.113.0', '0.12.0', 'RESULT: scv failed marketplace update\nDETAIL: network unreachable\n')
+  await ui.press({ key: 'version-update' })
+  await settle()
+
+  expect(kit.updates()).toHaveLength(2)
+  expect(kit.commands).toEqual([])
+  expect(await text(ui, /^업데이트 실패/)).toBe('업데이트 실패 — scv failed marketplace update')
+  expect(parseUpdateResult(undefined).isFailed).toBe(true)
+  expect(parseUpdateResult({ exitCode: 1, stdout: 'RESULT: scv updated 0.112.0 -> 0.113.0\nRESULT: scv-dashboard failed update\n', stderr: '' })).toEqual({
+    isChanged: true,
+    isFailed: true,
+    line: '업데이트 실패 — scv-dashboard failed update (올린 것: scv 0.112.0 → 0.113.0)',
+  })
+  await ui.unmount()
+})
+
+test('version T9 꺼진 업데이트 버튼을 누르면 올리지 않고 새 판을 지금 확인한다', async ($, on) => {
+  mock.clock(on, { now: 1_000_000 })
+  const kit = versionKit(on, { isClockMocked: true })
+  await start($)
+  await settle()
+  const before = kit.checks().length
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'version-update' })
+  await settle()
+
+  expect(kit.updates()).toEqual([])
+  expect(kit.checks().length).toBe(before + 2)
+  expect(await text(ui, /^최신 판/)).toBe('최신 판입니다 — 방금 확인함')
+  await ui.unmount()
+})
+
+test('version T10 새 판 알림은 같은 판으로 한 번만 뜨고, 버전 줄에는 새 번호가 남는다', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_000_000 })
+  const kit = versionKit(on, { isClockMocked: true })
+  await start($)
+  await settle()
+  expect(kit.toasts).toEqual([])
+  kit.proc.stdout = checkOut('0.113.0', '0.12.0')
+  await clock.advance(30 * 60_000)
+  await settle()
+
+  expect(kit.toasts).toEqual(['SCV: 새 판이 나왔습니다 — scv 0.112.0 → 0.113.0 · SCV 창의 업데이트 버튼을 누르세요'])
+  expect(await drawnText($)).toContain('scv 0.112.0 → 0.113.0 · panel 0.12.0')
+  // the same release, half an hour later and in a session started anew over the same store: not said again
+  await clock.advance(30 * 60_000)
+  await settle()
+  await start($)
+  await settle()
+  expect(kit.toasts).toHaveLength(1)
+  const said = versionsOf({ now: '0.112.0', latest: '0.113.0' }, { now: '0.12.0', latest: '0.12.0' }, 1)
+  expect(newVersionNotice(said, 'scv@0.113.0')).toBe(null)
+  expect(newVersionNotice(said, null)?.key).toBe('scv@0.113.0')
+  expect(newVersionNotice(versionsOf({ now: '0.112.0', latest: '0.112.0' }, null, 1), null)).toBe(null)
+})
+
+test('version T11 글 상태 명령이 창의 값을 글로 답한다', async ($, on) => {
+  // the fourth step names a function, so Claude may report it finished with no screen to show
+  versionKit(on, { files: { a: plan({ title: '버전 줄', status: 'in_progress', steps: ['[x] a', '[x] b', '[x] c', 'd — `versionRow`', 'e', 'f', 'g', 'h'] }) } })
+  await start($)
+  await settle()
+  const said = (await $.command.run({ command: 'scv-now', args: '' } as never)).text ?? ''
+
+  expect(said).toContain('버전  scv 0.112.0 · panel 0.12.0')
+  expect(said).toContain('계획  버전 줄 — 3/8 단계')
+  expect(said).toContain('폴더  ')
+  // a step Claude reported as finished counts, as it does in the pane (the plan file does not mark it yet)
+  expect((await signal($, 4, 'done')).deny).toBe(undefined)
+  expect((await $.command.run({ command: 'scv-now', args: '' } as never)).text).toContain('계획  버전 줄 — 4/8 단계')
+  const marked = parsePlans([{ slug: 'a', ...plan({ title: 'p', status: 'in_progress', steps: ['[x] a', 'b', 'c'] }) }] as never)
+  expect(nowPlanOf(marked, null, [{ plan: 'a', step: 2, state: 'done', at: 1 }] as never)?.done).toBe(2)
+  expect(nowText({ version: null, plan: null, context: '31%', light: '50% 넘으면', folder: '~/work', branch: 'main' })).toBe('SCV 지금 상태\n계획  진행 중인 계획 없음\n컨텍스트  31% · 자동 비우기 50% 넘으면\n폴더  ~/work · 브랜치 main')
+  expect(nowPlanOf([], null)).toBe(null)
+})
+
+test('version T11 턴이 도는 중에 친 글 상태 명령 — 명령으로 돌지 않고 글로 온 것은 창이 멈추고 상태를 답한다', async ($, on) => {
+  versionKit(on)
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  await start($)
+  await settle()
+  const asked = await $.prompt.submit(typed('/scv-now'))
+  const spaced = await $.prompt.submit(typed('  /scv-now\n'))
+  const other = await $.prompt.submit(typed('/scv-now 는 뭐야?'))
+
+  // the answer starts with the title (the app writes the mod's name before the first line), the values under it
+  expect(asked.drop?.split('\n').slice(0, 2)).toEqual([NOW_TITLE, '버전  scv 0.112.0 · panel 0.12.0'])
+  expect(asked.drop).toContain('계획  버전 줄 — 3/8 단계')
+  expect(spaced.drop).toBe(asked.drop)
+  expect(other.drop).toBe(undefined)
+  expect(other.text).toBe('/scv-now 는 뭐야?')
+  expect([isNowAsk('/scv-now'), isNowAsk('/scv-now x'), isNowAsk('scv-now'), isNowAsk('')]).toEqual([true, false, false, false])
+})
+
+test('version T11 진행 중인 계획이 없는 세션의 글 상태', async ($, on) => {
+  versionKit(on, { files: {} })
+  await start($)
+  await settle()
+
+  expect((await $.command.run({ command: 'scv-now', args: '' } as never)).text).toContain('계획  진행 중인 계획 없음')
 })
