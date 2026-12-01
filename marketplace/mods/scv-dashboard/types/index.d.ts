@@ -82,6 +82,8 @@ export type StepSignal = {
   source?: StepSource
   // The step said it runs behind the conversation (a step that names a log or a page is such work too).
   background?: boolean
+  // The session that reported it (pane 0.15.0+). Signals of an older pane carry none.
+  by?: string
 }
 
 export type WorkEntry = { tool: string; target: string; at: number }
@@ -276,6 +278,8 @@ declare module 'claude-code' {
       snapshot: Snapshot
       chosen: string | null
       'host-in-view': string | null
+      // This session's ids and the sessions the host knows: what tells its step signals from another session's.
+      'sessions-seen': { own: string[]; known: { id: string; name: string | null }[] }
       expanded: Expanded
       runs: TestRun[]
       jobs: JobBoard

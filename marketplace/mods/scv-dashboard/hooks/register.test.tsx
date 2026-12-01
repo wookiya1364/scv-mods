@@ -14,6 +14,11 @@ import {
   addedSplitOf,
   splitWords,
   currentPlanOf,
+  hasOthers,
+  knownSessions,
+  otherRows,
+  othersAtWork,
+  ownSignals,
   nowBarOf,
   nowDotSvg,
   pickerOptions,
@@ -149,6 +154,8 @@ const engine = (
   const opened: string[] = []
   const panes: { id: string }[] = []
   const store = new Map<string, unknown>()
+  // this session's id: a test changes it to stand for a cleared conversation (the id changes, the module lives on)
+  const session = { id: 'local-id' }
   const notices: string[] = []
   const copies: string[] = []
   const toasts: string[] = []
@@ -293,7 +300,7 @@ const engine = (
 
     return ended
   })
-  on('session.id', () => ({ value: 'local-id' }))
+  on('session.id', () => ({ value: session.id }))
   on('session.send', (_, e) => {
     if (!delivery.isDelivered) return { isDelivered: false, reason: 'no such session' } as never
     sent.push({ to: e.to, text: e.text })
@@ -301,7 +308,7 @@ const engine = (
   })
   on('session.receive', (_, e) => ({ text: e.text }))
 
-  return { opened, processes, clock, panes, store, notices, copies, toasts, notify, proc, sent, delivery, runs, procEnd, procGate, extra, extraDirs, extraFiles, compactions, env, asks, spawns, spawnPlans, spawnEnds, gearCalls }
+  return { opened, processes, clock, panes, store, notices, copies, toasts, notify, proc, sent, delivery, runs, procEnd, procGate, extra, extraDirs, extraFiles, compactions, env, asks, spawns, spawnPlans, spawnEnds, gearCalls, session }
 }
 
 const start = ($: Engine) =>
@@ -850,7 +857,7 @@ test('step-signal T3 틀린 신호는 거절하고 이유를 돌려준다', asyn
   expect((await signal($, 1, 'doing')).deny).toContain('1단계는 이미 끝났습니다')
   expect((await signal($, 2, 'blocked')).deny).toContain('이유(note)')
   expect((await signal($, 2, 'paused')).deny).toContain('doing · done · blocked')
-  expect(store.get('signals:/work')).toEqual([{ plan: 'a', step: 1, state: 'done', note: '', at: 1_000_000, evidence: { files: [], output: DONE_OUTPUT } }])
+  expect(store.get('signals:/work')).toEqual([{ plan: 'a', step: 1, state: 'done', note: '', at: 1_000_000, by: 'local-id', evidence: { files: [], output: DONE_OUTPUT } }])
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await text(ui, /^1\/5$/)).toBe('1/5')
@@ -2858,7 +2865,7 @@ test('parallel-steps T3 이미 끝난 단계에 시작 · 막힘을 보내면 �
 
   expect((await signal($, 1, 'doing')).deny).toContain('1단계는 이미 끝났습니다')
   expect((await signal($, 1, 'blocked', '이유')).deny).toContain('1단계는 이미 끝났습니다')
-  expect(store.get('signals:/work')).toEqual([{ plan: 'a', step: 1, state: 'done', note: '', at: 1_000_000, evidence: { files: [], output: DONE_OUTPUT } }])
+  expect(store.get('signals:/work')).toEqual([{ plan: 'a', step: 1, state: 'done', note: '', at: 1_000_000, by: 'local-id', evidence: { files: [], output: DONE_OUTPUT } }])
 })
 
 test('parallel-steps T4 뒤 단계의 막힘도 받는다 — 진행 중인 다른 단계는 그대로', async ($, on) => {
@@ -11029,3 +11036,108 @@ test('agent-card T10 거울 세션에는 칸도 알림도 없다', async ($, on)
   expect(await drawnText($)).not.toContain('서브에이전트')
   expect(agentToasts(kit as never)).toEqual([])
 })
+
+// ── the band is this session's plan; other sessions of the project go under it (pane 0.15.0) ──
+
+const TWO_OPEN = () =>
+  parsePlans([
+    { slug: 'a', ...plan({ title: '환불 버튼', status: 'in_progress', steps: FIVE }) },
+    { slug: 'b', ...plan({ title: '주문 목록 빠르게', status: 'in_progress', steps: FIVE }) },
+  ] as never)
+const by = (who: string | undefined, planSlug: string, step: number, at: number, state: StepSignal['state'] = 'doing'): StepSignal => ({ plan: planSlug, step, state, note: '', at, ...(who ? { by: who } : {}) })
+
+test('per-session T1 신호에 알린 세션이 적힌다', () => {
+  const kept = applySignal([], { plan: 'a', step: 1, state: 'doing', by: 'one' }, 100)
+  expect(kept).toEqual([{ plan: 'a', step: 1, state: 'doing', note: '', at: 100, by: 'one' }])
+  expect(applySignal([], { plan: 'a', step: 1, state: 'doing' }, 100)).toEqual([{ plan: 'a', step: 1, state: 'doing', note: '', at: 100 }])
+  // the same step reported again by another session: the signal is the later session's
+  expect(applySignal(kept, { plan: 'a', step: 1, state: 'done', by: 'two' }, 200)[0]?.by).toBe('two')
+})
+
+test('per-session T2 ~ T4 띠는 이 세션이 알린 신호의 계획이다 — 옛 신호만 있으면 전과 같다', () => {
+  const signals = [by('one', 'a', 2, 100), by('two', 'b', 3, 300)]
+  expect(currentPlanOf(TWO_OPEN(), signals)?.slug).toBe('b')
+  expect(currentPlanOf(TWO_OPEN(), ownSignals(signals, ['one']))).toEqual({ slug: 'a', title: '환불 버튼', step: 2, at: 100 })
+  expect(currentPlanOf(TWO_OPEN(), ownSignals(signals, ['two']))?.slug).toBe('b')
+  // signals an older pane wrote name no session: they stand in while this session has reported none
+  const old = [by(undefined, 'a', 1, 50), by(undefined, 'b', 4, 400)]
+  expect(ownSignals(old, ['one'])).toEqual(old)
+  expect(currentPlanOf(TWO_OPEN(), ownSignals(old, ['one']))?.slug).toBe('b')
+  expect(ownSignals([...old, by('two', 'b', 3, 300)], ['one'])).toEqual(old)
+  // once this session has reported, the older signals are passed over — a newer one included
+  expect(currentPlanOf(TWO_OPEN(), ownSignals([...old, by('one', 'a', 2, 100)], ['one']))?.slug).toBe('a')
+  // a cleared conversation: the session has two ids, both are its own
+  expect(ownSignals([by('one', 'a', 2, 100), by('one-b', 'a', 3, 200), by('two', 'b', 3, 300)], ['one', 'one-b']).map(one => one.step)).toEqual([2, 3])
+  expect(hasOthers(signals, ['one'])).toBe(true)
+  expect(hasOthers(signals, ['one', 'two'])).toBe(false)
+  expect(hasOthers(old, ['one'])).toBe(false)
+})
+
+test('per-session T5 · T6 다른 세션이 하는 계획과 그 줄', () => {
+  const now = Date.UTC(2026, 10, 30, 0, 48)
+  const signals = [by('one', 'a', 2, now - 60_000), by('two', 'b', 3, now - 120_000), by('three', 'b', 4, now - 30_000), by('four', 'a', 5, now - 13 * 3_600_000), by(undefined, 'a', 1, now - 10_000)]
+  const known = knownSessions([JSON.stringify({ sessionId: 'one', name: '첫째' }), JSON.stringify({ sessionId: 'two', name: '둘째 세션' }), JSON.stringify({ sessionId: 'four' }), 'not json', JSON.stringify({ name: '번호 없음' })].join('\n'))
+  expect(known).toEqual([{ id: 'one', name: '첫째' }, { id: 'two', name: '둘째 세션' }, { id: 'four', name: null }])
+  // three is not in the host's list (it has ended), four's newest signal is 13 hours old
+  expect(othersAtWork(TWO_OPEN(), signals, ['one'], known, now)).toEqual([{ by: 'two', name: '둘째 세션', slug: 'b', title: '주문 목록 빠르게', step: 3, at: now - 120_000 }])
+  // the list could not be read: every session inside the window, newest first, with no name
+  expect(othersAtWork(TWO_OPEN(), signals, ['one'], [], now).map(one => [one.by, one.name])).toEqual([['three', null], ['two', null]])
+  expect(othersAtWork(TWO_OPEN(), signals, ['one', 'two', 'three', 'four'], [], now)).toEqual([])
+  const rows = otherRows(othersAtWork(TWO_OPEN(), signals, ['one'], known, now), now, SEOUL)
+  expect(rows).toEqual([{ key: 'two', head: '다른 세션 · 둘째 세션', line: '계획 주문 목록 빠르게 · 3단계 · 마지막 신호 09:46' }])
+  const many = ['s1', 's2', 's3', 's4'].map((who, i) => ({ by: who, name: i === 0 ? null : who, slug: 'b', title: '주문 목록 빠르게', step: 1, at: now - i * 60_000 }))
+  expect(otherRows(many, now, SEOUL).map(row => row.head)).toEqual(['다른 세션 · 이름 없는 세션', '다른 세션 · s2', '다른 세션 · s3', '다른 세션 1개 더'])
+  expect(otherRows(many, now, SEOUL)[3]?.line).toBeNull()
+  expect(otherRows([], now, SEOUL)).toEqual([])
+})
+
+test('per-session T10 서브에이전트 칸의 단계는 이 세션의 계획에서 찾는다', () => {
+  const signals = [by('one', 'a', 2, 100), by('two', 'b', 3, 300)]
+  expect(stepAtSpawnIn(TWO_OPEN(), null, ownSignals(signals, ['one']))?.plan).toBe('a')
+  expect(stepAtSpawnIn(TWO_OPEN(), null, ownSignals(signals, ['two']))?.plan).toBe('b')
+})
+
+// The project's store as another session left it: its signal added to what is kept there.
+const fromOther = (kit: { store: Map<string, unknown> }, signal: StepSignal) => {
+  const key = [...kit.store.keys()].find(one => one.startsWith('signals:')) ?? 'signals:'
+  kit.store.set(key, [...((kit.store.get(key) as StepSignal[] | undefined) ?? []), signal])
+}
+const sessionListRuns = (kit: { processes: string[][] }) => kit.processes.filter(argv => argv.join(' ').includes('/sessions/*.json')).length
+
+test('per-session T7 ~ T9 창의 띠는 이 세션의 계획, 그 아래에 다른 세션 — 비워 번호가 바뀌어도 이어 본다', async ($, on) => {
+  const kit = engine(on, { a: plan({ title: '환불 버튼', status: 'in_progress', steps: FIVE }), b: plan({ title: '주문 목록 빠르게', status: 'in_progress', steps: FIVE }) })
+  await start($)
+  kit.clock.at = 1_000_000
+  await signal($, 2, 'doing', undefined, 'a')
+  await start($)
+  const alone = textsOf(await drawnNodes($))
+  expect(alone).toContain('지금 하는 계획 · 환불 버튼')
+  expect(alone.filter(one => one.startsWith('다른 세션'))).toEqual([])
+  // one session only: the host's session list is not read
+  expect(sessionListRuns(kit)).toBe(0)
+
+  // another session of the same project reports a newer step of another plan
+  kit.proc.stdout = [JSON.stringify({ sessionId: 'local-id', name: '첫째' }), JSON.stringify({ sessionId: 'two', name: '둘째 세션' })].join('\n')
+  fromOther(kit, { plan: 'b', step: 3, state: 'doing', note: '', at: 1_060_000, by: 'two' })
+  kit.clock.at = 1_120_000
+  await start($)
+  const both = textsOf(await drawnNodes($))
+  expect(both).toContain('지금 하는 계획 · 환불 버튼')
+  expect(both).not.toContain('지금 하는 계획 · 주문 목록 빠르게')
+  expect(both).toContain('다른 세션 · 둘째 세션')
+  expect(both.filter(one => one.includes('계획 주문 목록 빠르게 · 3단계 · 마지막 신호')).length).toBe(1)
+  expect(sessionListRuns(kit)).toBeGreaterThan(0)
+
+  // the conversation is cleared: the session's id changes, its earlier signals are still its own
+  kit.session.id = 'local-b'
+  kit.clock.at = 1_180_000
+  await start($)
+  const cleared = textsOf(await drawnNodes($))
+  expect(cleared).toContain('지금 하는 계획 · 환불 버튼')
+  expect(cleared).toContain('다른 세션 · 둘째 세션')
+  // and a step it reports now carries the new id
+  await signal($, 3, 'doing', undefined, 'a')
+  const key = [...kit.store.keys()].find(one => one.startsWith('signals:'))!
+  expect((kit.store.get(key) as StepSignal[]).map(one => [one.plan, one.step, one.by])).toEqual([['a', 2, 'local-id'], ['b', 3, 'two'], ['a', 3, 'local-b']])
+})
+
