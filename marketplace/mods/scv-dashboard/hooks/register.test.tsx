@@ -10142,3 +10142,273 @@ test('gear-pane T32b 번역표 — 새 글의 줄이 영어 · 일본어에 모�
   expect(ja('끝남 · 5단계 · 12초')).toBe('完了 · 5 ステップ · 12秒')
   expect(en('지금: 2/5 verify — check it · 12초')).toBe('Now: 2/5 verify — check it · 12s')
 })
+
+// ── pane: the pictures of the last exchanges are drawn again after a clear ───────
+import { VISUAL_LIMIT, VISUAL_TOOL, clearKeptOf, hasVisuals, keepVisual, parseVisualPick, talkWith, visualBrief, visualOf, visualsToShow } from './model'
+import type { Visual } from './model'
+
+const widget = (title: string, code = `<div style="padding:4px">${title} — "그림" 한 장</div>`) => ({ title, widget_code: code, loading_messages: ['그리는 중'] })
+const drawn = (title: string, at = 1, code?: string): Visual => visualOf(VISUAL_TOOL, widget(title, code), at) as Visual
+const BIG = `<div>${'가'.repeat(VISUAL_LIMIT)}</div>`
+
+test('visuals T1 · T2 그림 도구의 호출만 그림으로 가리고, 한 턴의 그림이 차례로 모인다', () => {
+  const sent = widget('a_chart')
+  const one = visualOf(VISUAL_TOOL, { tool: VISUAL_TOOL, tool_use_id: 'x', ...sent }, 7)
+  // the three values the tool takes, as they were sent — nothing else of the call
+  expect(one).toEqual({ tool: VISUAL_TOOL, input: sent, title: 'a_chart', size: JSON.stringify(sent).length, at: 7 })
+  expect(visualOf('Bash', { command: 'ls' }, 7)).toBeNull()
+  expect(visualOf(VISUAL_TOOL, { title: 'x', widget_code: 42 }, 7)).toBeNull()
+  expect(visualOf(VISUAL_TOOL, { title: 'x', widget_code: '' }, 7)).toBeNull()
+
+  const kept = ['a', 'b', 'c'].reduce<Visual[]>((list, title) => keepVisual(list, drawn(title)), [])
+  expect(kept.map(visual => visual.title)).toEqual(['a', 'b', 'c'])
+})
+
+test('visuals T3 그림은 직전 대화 3개 안에서만 남는다 — 그림이 없는 대화는 지금과 같은 값이다', () => {
+  const plain = { user: '둘째', answer: '답' }
+  expect(talkWith(plain, [])).toBe(plain)
+  const talks = [
+    talkWith({ user: '첫째', answer: '답' }, [drawn('first')]),
+    talkWith(plain, []),
+    talkWith({ user: '셋째', answer: '답' }, [drawn('third_a'), drawn('third_b')]),
+    talkWith({ user: '넷째', answer: '답' }, []),
+  ].reduce<Talk[]>((list, talk) => keepTalk(list, talk), [])
+
+  expect(talks.map(talk => talk.user)).toEqual(['둘째', '셋째', '넷째'])
+  expect(talks.flatMap(talk => talk.visuals ?? []).map(visual => visual.title)).toEqual(['third_a', 'third_b'])
+  expect(talks[0]).toEqual({ user: '둘째', answer: '답' })
+  // a turn with a picture and no words is still an exchange; one with nothing is not
+  expect(keepTalk([], talkWith({ user: '', answer: '' }, [drawn('only')]))).toHaveLength(1)
+  expect(keepTalk([], { user: '', answer: '' })).toHaveLength(0)
+})
+
+test('visuals T4 · T5 가장 새 그림 2개를 그린 차례대로 고르고, 통째로 실을 수 없는 그림은 빼고 제목만 남긴다', () => {
+  const talks: Talk[] = [
+    talkWith({ user: '1', answer: 'a' }, [drawn('old')]),
+    { user: '2', answer: 'a' },
+    talkWith({ user: '3', answer: 'a' }, [drawn('n1'), drawn('n2'), drawn('n3')]),
+  ]
+  const pick = visualsToShow(talks)
+  expect(pick.shown.map(visual => visual.title)).toEqual(['n2', 'n3'])
+  // pictures left out for the count alone are not named
+  expect(pick.left).toEqual([])
+  expect(visualsToShow([])).toEqual({ shown: [], left: [] })
+  expect(hasVisuals(visualsToShow([{ user: '1', answer: 'a' }]))).toBe(false)
+
+  const big = drawn('too_big', 1, BIG)
+  expect(big.size).toBeGreaterThan(VISUAL_LIMIT)
+  const withBig = visualsToShow([talkWith({ user: '1', answer: 'a' }, [drawn('k1'), drawn('k2'), big])])
+  expect(withBig.shown.map(visual => visual.title)).toEqual(['k1', 'k2'])
+  expect(withBig.left).toEqual(['too_big'])
+  // what is carried is whole: the input equals what was sent
+  expect(withBig.shown.map(visual => visual.input)).toEqual([widget('k1'), widget('k2')])
+  // a picture too large that is older than the ones chosen is not named either
+  expect(visualsToShow([talkWith({ user: '1', answer: 'a' }, [big, drawn('k1'), drawn('k2')])]).left).toEqual([])
+})
+
+test('visuals T6 보관한 값에서 그림을 읽는다 — 옛 값과 모양이 틀린 값은 그림 없이 나머지만', () => {
+  const visuals = { shown: [drawn('a_chart'), drawn('b_flow')], left: ['too_big'] }
+  expect(parseClearKept({ before: 62, at: 1_000, board: NO_JOBS, visuals }, 2_000)).toEqual({ before: 62, at: 1_000, board: NO_JOBS, visuals })
+  const old = parseClearKept({ before: 62, at: 1_000, board: NO_JOBS }, 2_000)
+  expect(old).toEqual({ before: 62, at: 1_000, board: NO_JOBS })
+  expect(old?.visuals).toBeUndefined()
+  const odd = { shown: [{ ...drawn('a_chart'), input: { title: 'a_chart', widget_code: 42, loading_messages: [] } }], left: [] }
+  expect(parseClearKept({ before: 62, at: 1_000, board: NO_JOBS, visuals: odd }, 2_000)).toEqual({ before: 62, at: 1_000, board: NO_JOBS })
+  expect(parseVisualPick({ shown: [], left: [] })).toBeNull()
+  expect(parseVisualPick({ shown: [{ ...drawn('x'), tool: 'Bash' }], left: [] })).toBeNull()
+  expect(parseVisualPick(null)).toBeNull()
+})
+
+test('visuals T7 · T8 안내에 도구 이름과 보낼 값이 그대로 실리고, 보내는 글은 있는 것만 말한다', () => {
+  const pick = { shown: [drawn('a_chart'), drawn('b_flow')], left: ['too_big'] }
+  const lines = (visualBrief(pick) ?? '').split('\n')
+  expect(lines).toHaveLength(4)
+  expect(lines[0]).toContain('[SCV 비우기 전 그림]')
+  expect(lines[0]).toContain(VISUAL_TOOL)
+  expect(lines[0]).toContain(`<${REPIN_TAG}>`)
+  expect(lines[0]).toContain('글자 하나 바꾸지 않고 그대로')
+  expect([JSON.parse(lines[1] ?? '{}'), JSON.parse(lines[2] ?? '{}')]).toEqual([widget('a_chart'), widget('b_flow')])
+  expect(lines[3]).toContain('too_big')
+  expect(visualBrief({ shown: [], left: [] })).toBeNull()
+  expect(visualBrief(null)).toBeNull()
+  // nothing can be drawn again: the titles alone
+  const none = (visualBrief({ shown: [], left: ['too_big'] }) ?? '').split('\n')
+  expect(none).toHaveLength(2)
+  expect(none[0]).not.toContain(VISUAL_TOOL)
+
+  // the list alone: the words are as they were
+  expect(afterClearPrompt(2, false, true)).toBe(afterClearPrompt(2))
+  expect(afterClearPrompt(0, false)).toBe(afterClearPrompt(0))
+  expect(afterClearPrompt(2)).not.toContain('비우기 전 그림')
+  // both: the list first, the pictures next, then what is left
+  const both = afterClearPrompt(2, true)
+  expect(both.split('\n')).toHaveLength(3)
+  expect(both.indexOf('할 일 목록을 다시 띄우세요')).toBeLessThan(both.indexOf('[SCV 비우기 전 그림]'))
+  expect(both.indexOf('[SCV 비우기 전 그림]')).toBeLessThan(both.indexOf('끝나지 않은 단계를 묻지 않고 이어서 하세요'))
+  // pictures alone: no word of a list
+  const alone = afterClearPrompt(0, true, false)
+  expect(alone.startsWith(`<${REPIN_TAG}>\n`)).toBe(true)
+  expect(alone.endsWith(`\n</${REPIN_TAG}>`)).toBe(true)
+  expect(alone.split('\n')).toHaveLength(3)
+  expect(alone).toContain('[SCV 비우기 전 그림]')
+  expect(alone).not.toContain('할 일 목록')
+  expect(alone).toContain('새 일을 시작하지는 마세요')
+})
+
+// A turn that draws `titles` with the drawing tool (after the list tool when `items` is given), ending `percent` full.
+const drawnTurn = async ($: Engine, opts: { percent: number }, titles: string[], percent: number, items: Repin['items'] | null = null) => {
+  await $.turn.start({ text: '그려 줘', turnId: 't1' })
+  if (items) await $.tool.call({ tool: LIST_TOOL, items } as never)
+  for (const title of titles) await $.tool.call({ tool: VISUAL_TOOL, ...widget(title) } as never)
+  opts.percent = percent
+  await $.turn.complete({ turnId: 't1', answer: '그렸습니다', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+  await settle()
+}
+const submittedBy = (on: On) => {
+  const submitted: string[] = []
+  on('prompt.submit', (_, e) => {
+    submitted.push(e.text)
+
+    return { text: e.text } as never
+  })
+
+  return submitted
+}
+
+test('visuals T9 비우면 그림이 든 안내가 새 대화에 실리고 글이 한 번 나간다 — 목록이 없어도', async ($, on) => {
+  const kit = nowEngine(on)
+  withProject(kit)
+  withRecord(kit)
+  const opts = { hasTurns: true, percent: 10 }
+  const seen = clearEngine($, on, kit, opts)
+  const submitted = submittedBy(on)
+  await start($)
+  await drawnTurn($, opts, ['a_chart', 'b_flow', 'c_table'], 62)
+
+  expect(seen.commands).toEqual(['clear'])
+  expect(submitted).toEqual([afterClearPrompt(0, true, false)])
+  const first = seen.firstText.join('\n')
+  expect(first).toContain('[SCV 비우기 전 그림]')
+  // the newest two, in the order drawn, each input as it was sent
+  expect(first).toContain([JSON.stringify(widget('b_flow')), JSON.stringify(widget('c_table'))].join('\n'))
+  expect(first).not.toContain('a_chart')
+  expect(first).not.toContain('비우기 전 할 일 목록')
+  // the row of the last exchanges is as before: words only
+  expect(seen.pages[0]).toContain('직전 대화 1 / 1')
+  expect(seen.pages[0]).not.toContain('widget_code')
+  expect(kit.store.has(CLEAR_KEY)).toBe(false)
+})
+
+test('visuals T9 목록과 그림이 모두 있으면 글은 하나이고 목록 다음에 그림을 말한다', async ($, on) => {
+  const kit = nowEngine(on)
+  withProject(kit)
+  withRecord(kit)
+  const opts = { hasTurns: true, percent: 10 }
+  const seen = clearEngine($, on, kit, opts)
+  const submitted = submittedBy(on)
+  await start($)
+  await drawnTurn($, opts, ['a_chart'], 62, REPIN_ITEMS)
+
+  expect(submitted).toEqual([afterClearPrompt(2, true, true)])
+  const first = seen.firstText.join('\n')
+  expect(first).toContain(repinBrief({ tool: LIST_TOOL, items: REPIN_ITEMS }) ?? 'none')
+  expect(first).toContain(JSON.stringify(widget('a_chart')))
+  expect(first.indexOf('[SCV 비우기 전 할 일 목록]')).toBeLessThan(first.indexOf('[SCV 비우기 전 그림]'))
+})
+
+test('visuals T10 그림이 없던 대화를 비우면 보관하는 값 · 안내 · 보내는 글이 지금과 같다', async ($, on) => {
+  const kit = nowEngine(on)
+  withProject(kit)
+  withRecord(kit)
+  const opts = { hasTurns: true, percent: 10 }
+  const seen = clearEngine($, on, kit, opts)
+  const submitted = submittedBy(on)
+  await start($)
+  await listedTurn($, opts, REPIN_ITEMS, 62)
+
+  expect(seen.cleared).toBe(1)
+  // what is kept for such a clear has the keys it had before pictures were carried — no place for pictures
+  const repin: Repin = { tool: LIST_TOOL, items: REPIN_ITEMS }
+  const none = { shown: [], left: [] }
+  expect(Object.keys(clearKeptOf({ before: 62, at: 1_000, board: NO_JOBS, repin, pictures: none }))).toEqual(['before', 'at', 'board', 'repin'])
+  expect(Object.keys(clearKeptOf({ before: 62, at: 1_000, board: NO_JOBS, repin: null, pictures: none }))).toEqual(['before', 'at', 'board'])
+  expect(clearKeptOf({ before: 62, at: 1_000, board: NO_JOBS, repin: null, pictures: { shown: [drawn('a')], left: [] } }).visuals?.shown).toHaveLength(1)
+  expect(submitted).toEqual([afterClearPrompt(2)])
+  expect(seen.firstText.join('\n')).not.toContain('비우기 전 그림')
+})
+
+test('visuals T11 사람이 직접 비운 뒤 · 비우기가 확인되지 않은 때 · 거울 세션에서는 그림도 보내지 않는다', async ($, on) => {
+  const kit = nowEngine(on)
+  withProject(kit)
+  withRecord(kit)
+  const opts = { hasTurns: true, percent: 10 }
+  const seen = clearEngine($, on, kit, opts)
+  const submitted = submittedBy(on)
+  await start($)
+  await drawnTurn($, opts, ['a_chart'], 10)
+  // the person's own /clear: nothing was kept by the mod, and the pictures are forgotten with the exchanges
+  await $.session.end({ reason: 'clear', sessionId: 'local-id', resume: { id: 'local-id' } } as never)
+  const started = await $.classic.SessionStart({ source: 'clear' } as never)
+  await settle()
+
+  expect(seen.commands).toEqual([])
+  expect(submitted).toEqual([])
+  expect((started.additionalContext ?? []).join('\n')).not.toContain('비우기 전 그림')
+})
+
+test('visuals T11 비우기가 확인되지 않으면 그림이 있어도 글을 보내지 않는다', async ($, on) => {
+  const kit = nowEngine(on)
+  withProject(kit)
+  withRecord(kit)
+  const opts = { hasTurns: true, percent: 10, clear: 'idle' as const }
+  const seen = clearEngine($, on, kit, opts)
+  const submitted = submittedBy(on)
+  await start($)
+  await drawnTurn($, opts, ['a_chart'], 62)
+
+  expect(seen.cleared).toBe(0)
+  expect(submitted).toEqual([])
+})
+
+test('visuals T11 거울 세션은 그림이 있어도 비우지도 글을 보내지도 않는다', async ($, on) => {
+  const kit = nowEngine(on)
+  withProject(kit)
+  withRecord(kit)
+  kit.proc.stdout = JSON.stringify({ sessionId: 'local-id', bridgeSessionId: 'session_viewer' })
+  const opts = { hasTurns: true, percent: 10 }
+  const seen = clearEngine($, on, kit, opts)
+  const submitted = submittedBy(on)
+  await start($)
+  const asked = await $.command.run({ command: 'scv-mirror', args: 'session_host' } as never)
+  expect(asked.text).toContain('거울 요청을 보냈습니다')
+  await drawnTurn($, opts, ['a_chart'], 62)
+
+  expect(seen.commands).not.toContain('clear')
+  expect(submitted).toEqual([])
+})
+
+test('visuals T12 앞선 턴에 그린 그림은 세션의 상태 칸에 남아, 그림 없는 턴 뒤에 비워도 다시 실린다', async ($, on) => {
+  const kit = nowEngine(on)
+  withProject(kit)
+  withRecord(kit)
+  const opts = { hasTurns: true, percent: 10 }
+  const seen = clearEngine($, on, kit, opts)
+  const submitted = submittedBy(on)
+  await start($)
+  // drawn in a turn that ends with room left: nothing is cleared yet
+  await drawnTurn($, opts, ['a_chart'], 10)
+  expect(seen.cleared).toBe(0)
+  // a turn that stops before it ends leaves no picture behind for the next one
+  await $.turn.start({ text: '멈출 턴', turnId: 't2' })
+  await $.tool.call({ tool: VISUAL_TOOL, ...widget('half_done') } as never)
+  await $.turn.start({ text: '다음 턴', turnId: 't3' })
+  opts.percent = 62
+  await $.turn.complete({ turnId: 't3', answer: '끝', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+  await settle()
+
+  expect(seen.cleared).toBe(1)
+  expect(submitted).toEqual([afterClearPrompt(0, true, false)])
+  const first = seen.firstText.join('\n')
+  expect(first).toContain(JSON.stringify(widget('a_chart')))
+  expect(first).not.toContain('half_done')
+})

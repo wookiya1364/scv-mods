@@ -279,7 +279,8 @@ declare module 'claude-code' {
       langPack: { key: string; text: string | null }
       langPick: 'list' | 'other' | null
       langNote: string | null
-      talks: { user: string; answer: string }[]
+      talks: { user: string; answer: string; visuals?: { tool: string; input: { title: string; widget_code: string; loading_messages: string[] }; title: string; size: number; at: number }[] }[]
+      turnVisuals: { tool: string; input: { title: string; widget_code: string; loading_messages: string[] }; title: string; size: number; at: number }[]
       shownTalk: string
       storedTalk: string
       place: { home: string | null; branch: { name: string; isBranch: boolean } | null }
