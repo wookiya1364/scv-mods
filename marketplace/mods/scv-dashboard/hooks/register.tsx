@@ -27,6 +27,7 @@ import {
   reloadFallback,
   nowPlanOf,
   nowText,
+  isNowAsk,
   STEP_TOOL,
   CARD_TOOL,
   joinViewOf,
@@ -1081,6 +1082,22 @@ const pressUpdate = async ($: Api) => {
   } finally {
     updateBusy.isOn = false
   }
+}
+
+// The pane's state as text: what the text-state command answers, and what a prompt that is only that command gets.
+const nowAnswer = async ($: Api) => {
+  const shot = await read($, snapshot)
+  const where = await read($, place)
+  const context = contextLine((await read($, contextFill)) ?? null)
+
+  return nowText({
+    version: versionText(await read($, versions)),
+    plan: nowPlanOf(parsePlans(shot.plans), await read($, chosen), await read($, signals)),
+    context,
+    light: context ? lightLabel(await read($, light)) : null,
+    folder: shot.root ? shortPath(shot.root, where.home) : null,
+    branch: where.branch?.name ?? null,
+  })
 }
 
 const refresh = async ($: Api) => {
@@ -2410,6 +2427,9 @@ export const register: Register = on => {
     if (mirrored && !e.command && !e.isMeta && (kind === 'composer' || kind === 'bridge')) {
       return { drop: `이 세션은 ${mirrored.host} 의 SCV 칸만 보여 주는 거울입니다 — 대화는 작업 세션 창에서 하세요. 이 세션을 다시 쓰려면 /scv-mirror stop` }
     }
+    // The text-state command typed over a running turn: the app hands it on as a plain prompt (the engine ran no
+    // command), so it is stopped here and its answer shown as the reason — the working Claude never reads it.
+    if (!mirrored && !e.command && !e.isMeta && (kind === 'composer' || kind === 'bridge') && isNowAsk(e.text)) return { drop: await nowAnswer($) }
     // A gear that fits what the person typed, and whose line was drawn above the prompt box and not turned down:
     // the text goes on with one line at its end naming that gear. Anything else goes on as it is.
     let sending = e
@@ -2443,22 +2463,7 @@ export const register: Register = on => {
   on('command.run', { command: 'scv-panel' }, openByCommand)
 
   // The pane's state as text, for where the pane is not drawn (a phone on Remote Control); it answers mid-turn too.
-  on('command.run', { command: 'scv-now' }, async $ => {
-    const shot = await read($, snapshot)
-    const where = await read($, place)
-    const context = contextLine((await read($, contextFill)) ?? null)
-
-    return {
-      text: nowText({
-        version: versionText(await read($, versions)),
-        plan: nowPlanOf(parsePlans(shot.plans), await read($, chosen)),
-        context,
-        light: context ? lightLabel(await read($, light)) : null,
-        folder: shot.root ? shortPath(shot.root, where.home) : null,
-        branch: where.branch?.name ?? null,
-      }),
-    }
-  })
+  on('command.run', { command: 'scv-now' }, async $ => ({ text: await nowAnswer($) }))
 
   on('command.run', { command: 'scv-mirror' }, async ($, e) => {
     const asked = e.args.trim().split(/\s+/)[0] ?? ''

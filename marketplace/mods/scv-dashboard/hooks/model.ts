@@ -4176,18 +4176,29 @@ export const reloadFallback = (draft: string): { isFill: boolean; line: string }
     : { isFill: false, line: `입력 칸에 쓰던 글이 있어 넣지 않았습니다 — 비운 뒤 ↻ 를 다시 누르거나 ${RELOAD_FILL} 를 치세요` }
 
 // The plan the text state names: the one picked in the pane, else the first being worked on, else the first open.
-export const nowPlanOf = (plans: readonly Plan[], chosen: string | null): { title: string; done: number; total: number } | null => {
+// Its finished steps are counted as the pane counts them: the plan file's marks with Claude's step signals merged.
+export const nowPlanOf = (plans: readonly Plan[], chosen: string | null, signals: readonly StepSignal[] = []): { title: string; done: number; total: number } | null => {
   const open = plans.filter(one => !one.isArchived)
-  const plan = open.find(one => one.slug === chosen) ?? open.find(one => one.status === 'in_progress' || one.status === 'testing') ?? open[0]
+  const picked = open.find(one => one.slug === chosen) ?? open.find(one => one.status === 'in_progress' || one.status === 'testing') ?? open[0]
+  const plan = picked && mergeMarks(picked, signals)
 
   return plan ? { title: plan.title || plan.slug, done: plan.steps.filter(step => step.mark === 'done').length, total: plan.steps.length } : null
 }
 
 export type NowView = { version: string | null; plan: { title: string; done: number; total: number } | null; context: string | null; light: string | null; folder: string | null; branch: string | null }
 
-// The pane's state as text, for where the pane is not drawn (a phone): one line for each value it has.
+// The first line of the text state: the app writes the mod's name before an answer's first line, so the values
+// start on the second and line up.
+export const NOW_TITLE = 'SCV 지금 상태'
+
+// Whether a typed text is the text-state command and nothing else. The engine runs the command typed while it is
+// idle; typed over a running turn in the desktop app it arrives as a plain prompt, which the pane then answers.
+export const isNowAsk = (text: string): boolean => text.trim() === `/${NOW_COMMAND}`
+
+// The pane's state as text, for where the pane is not drawn (a phone): a title, then one line for each value it has.
 export const nowText = (view: NowView): string =>
   [
+    NOW_TITLE,
     view.version ? `버전  ${view.version}` : null,
     view.plan ? `계획  ${view.plan.title} — ${view.plan.done}/${view.plan.total} 단계` : '계획  진행 중인 계획 없음',
     view.context ? `컨텍스트  ${view.context}${view.light ? ` · 자동 비우기 ${view.light}` : ''}` : null,

@@ -102,6 +102,8 @@ import {
   reloadFallback,
   nowPlanOf,
   nowText,
+  isNowAsk,
+  NOW_TITLE,
 } from './model'
 import type { Plan, StepSignal } from '../types'
 
@@ -10724,7 +10726,8 @@ test('version T10 새 판 알림은 같은 판으로 한 번만 뜨고, 버전 �
 })
 
 test('version T11 글 상태 명령이 창의 값을 글로 답한다', async ($, on) => {
-  versionKit(on)
+  // the fourth step names a function, so Claude may report it finished with no screen to show
+  versionKit(on, { files: { a: plan({ title: '버전 줄', status: 'in_progress', steps: ['[x] a', '[x] b', '[x] c', 'd — `versionRow`', 'e', 'f', 'g', 'h'] }) } })
   await start($)
   await settle()
   const said = (await $.command.run({ command: 'scv-now', args: '' } as never)).text ?? ''
@@ -10732,8 +10735,31 @@ test('version T11 글 상태 명령이 창의 값을 글로 답한다', async ($
   expect(said).toContain('버전  scv 0.112.0 · panel 0.12.0')
   expect(said).toContain('계획  버전 줄 — 3/8 단계')
   expect(said).toContain('폴더  ')
-  expect(nowText({ version: null, plan: null, context: '31%', light: '50% 넘으면', folder: '~/work', branch: 'main' })).toBe('계획  진행 중인 계획 없음\n컨텍스트  31% · 자동 비우기 50% 넘으면\n폴더  ~/work · 브랜치 main')
+  // a step Claude reported as finished counts, as it does in the pane (the plan file does not mark it yet)
+  expect((await signal($, 4, 'done')).deny).toBe(undefined)
+  expect((await $.command.run({ command: 'scv-now', args: '' } as never)).text).toContain('계획  버전 줄 — 4/8 단계')
+  const marked = parsePlans([{ slug: 'a', ...plan({ title: 'p', status: 'in_progress', steps: ['[x] a', 'b', 'c'] }) }] as never)
+  expect(nowPlanOf(marked, null, [{ plan: 'a', step: 2, state: 'done', at: 1 }] as never)?.done).toBe(2)
+  expect(nowText({ version: null, plan: null, context: '31%', light: '50% 넘으면', folder: '~/work', branch: 'main' })).toBe('SCV 지금 상태\n계획  진행 중인 계획 없음\n컨텍스트  31% · 자동 비우기 50% 넘으면\n폴더  ~/work · 브랜치 main')
   expect(nowPlanOf([], null)).toBe(null)
+})
+
+test('version T11 턴이 도는 중에 친 글 상태 명령 — 명령으로 돌지 않고 글로 온 것은 창이 멈추고 상태를 답한다', async ($, on) => {
+  versionKit(on)
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  await start($)
+  await settle()
+  const asked = await $.prompt.submit(typed('/scv-now'))
+  const spaced = await $.prompt.submit(typed('  /scv-now\n'))
+  const other = await $.prompt.submit(typed('/scv-now 는 뭐야?'))
+
+  // the answer starts with the title (the app writes the mod's name before the first line), the values under it
+  expect(asked.drop?.split('\n').slice(0, 2)).toEqual([NOW_TITLE, '버전  scv 0.112.0 · panel 0.12.0'])
+  expect(asked.drop).toContain('계획  버전 줄 — 3/8 단계')
+  expect(spaced.drop).toBe(asked.drop)
+  expect(other.drop).toBe(undefined)
+  expect(other.text).toBe('/scv-now 는 뭐야?')
+  expect([isNowAsk('/scv-now'), isNowAsk('/scv-now x'), isNowAsk('scv-now'), isNowAsk('')]).toEqual([true, false, false, false])
 })
 
 test('version T11 진행 중인 계획이 없는 세션의 글 상태', async ($, on) => {
