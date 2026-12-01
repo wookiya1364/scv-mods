@@ -4317,6 +4317,9 @@ export const versionsOf = (scv: VersionPair | null, panel: VersionPair | null, c
   checkedAt,
 })
 
+// No running version was read, of SCV or of the pane: there is no row to draw, and nothing to look up for it.
+export const isUnread = (versions: Versions): boolean => !versions.scv.now && !versions.panel.now
+
 // A part has a newer release than the one running.
 export const isNewer = (pair: VersionPair): boolean => Boolean(pair.now && pair.latest && compareVersions(pair.latest, pair.now) > 0)
 
