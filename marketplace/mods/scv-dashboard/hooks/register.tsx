@@ -211,6 +211,7 @@ import {
   lightWay,
   wasCleared,
   parseClearKept,
+  clearKeptOf,
   jobsBrief,
   afterClearBrief,
   afterClearPrompt,
@@ -221,6 +222,12 @@ import {
   isListClosed,
   WRAP_TOOL,
   keepTalk,
+  keepVisual,
+  talkWith,
+  visualOf,
+  visualsToShow,
+  visualBrief,
+  hasVisuals,
   talkPage,
   storedTalkPage,
   typedBy,
@@ -276,7 +283,7 @@ import {
   wordsRemoveCommand,
   wordsSaid,
 } from './model'
-import type { AskMode, BranchNow, ClearKept, Talk, ConfirmStop, Flight, FlowEnd, FlowScene, GearRunRow, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
+import type { AskMode, BranchNow, ClearKept, Talk, Visual, ConfirmStop, Flight, FlowEnd, FlowScene, GearRunRow, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
 
 const PANE = 'scv-dashboard'
 const TITLE = 'SCV'
@@ -354,6 +361,9 @@ const lightSaid = atom({ plugin: 'scv-dashboard', key: 'lightSaid' } as const, n
 // storedTalk: the trimmed page the conversation stores for that row, which other screens and the model read.
 // talkRow.isNext: that command's echo was just stored, so the output row comes next.
 const talks = atom({ plugin: 'scv-dashboard', key: 'talks' } as const, [] as Talk[])
+// turnVisuals: the pictures the turn now running drew with the drawing tool, in order — kept in the session's state, so
+// reading the plugins again does not lose them. They join the turn's exchange when it ends.
+const turnVisuals = atom({ plugin: 'scv-dashboard', key: 'turnVisuals' } as const, [] as Visual[])
 const shownTalk = atom({ plugin: 'scv-dashboard', key: 'shownTalk' } as const, '' as string)
 const storedTalk = atom({ plugin: 'scv-dashboard', key: 'storedTalk' } as const, '' as string)
 const talkRun = { typed: null as string | null }
@@ -440,7 +450,7 @@ const afterClear = async ($: Api): Promise<string | null> => {
   lightRun.isCleared = lightRun.isClearing
   await sayCleared($, kept.before, kept.at)
 
-  return afterClearBrief(jobsBrief(kept.board), repinBrief(kept.repin))
+  return afterClearBrief(jobsBrief(kept.board), repinBrief(kept.repin), visualBrief(kept.visuals))
 }
 
 // Asks the terminal for its tabs when the board holds a tab's command, as a turn of the main conversation ends —
@@ -484,7 +494,9 @@ const clearNow = async ($: Api, before: number | null, at: number, recordPath: s
   const stored = storedTalkPage(remembered)
   const board = await runningBoard($)
   const repin = repinOf(await read($, tasks), listRun.tool, isListClosed(listRun.isWrapped, board))
-  const kept: ClearKept = { before, at, board, ...(repin ? { repin } : {}) }
+  const pictures = visualsToShow(remembered)
+  const hasPictures = hasVisuals(pictures)
+  const kept: ClearKept = clearKeptOf({ before, at, board, repin, pictures })
   await $.store.set(key, kept).catch(() => undefined)
   lightRun.isClearing = true
   lightRun.isCleared = false
@@ -498,7 +510,10 @@ const clearNow = async ($: Api, before: number | null, at: number, recordPath: s
   // The list from before the clear is shown again by the model, in a turn this prompt starts (the app draws the list
   // only for a call the model makes in a turn). In that turn the model goes on with the steps that were left. Not awaited: the call resolves when that turn starts, and this runs
   // while the turn before it is still ending.
-  if (isCleared && repin) void $.prompt.submit({ text: afterClearPrompt(repinOpen(repin)) }).catch(() => undefined)
+  // Pictures drawn before the clear are drawn again in that same turn, after the list; with pictures and no list the
+  // prompt asks for the pictures alone.
+  if (isCleared && (repin || hasPictures))
+    void $.prompt.submit({ text: afterClearPrompt(repinOpen(repin), hasPictures, Boolean(repin)) }).catch(() => undefined)
 
   return isCleared
 }
@@ -2225,6 +2240,7 @@ export const register: Register = on => {
       return next(e)
     }
     if (e.reason === 'clear') await update($, talks, () => [])
+    if (e.reason === 'clear') await update($, turnVisuals, () => [])
     for (const name of [...liveRuns.keys()]) await stopGear($, name).catch(() => undefined)
 
     return next(e)
@@ -2389,6 +2405,7 @@ export const register: Register = on => {
     // until their own end is heard — the person speaking does not end them.
     await update($, live, value => ({ ...value, isWorking: true, turnStartedAt: at, background: false }))
     talkRun.typed = typedBy(e.text)
+    await update($, turnVisuals, () => [])
     await endJob($, jobEndOf({ text: e.text }))
     await update($, stopped, () => null)
     await update($, permit, () => null)
@@ -2405,8 +2422,9 @@ export const register: Register = on => {
     }
     await update($, live, value => ({ ...value, isWorking: false, tool: null, hasEnded: true }))
     await update($, permit, () => null)
-    const exchange = { user: talkRun.typed ?? '', answer: e.answer.trim() }
+    const exchange = talkWith({ user: talkRun.typed ?? '', answer: e.answer.trim() }, await read($, turnVisuals))
     talkRun.typed = null
+    await update($, turnVisuals, () => [])
     await update($, talks, list => keepTalk(list, exchange))
     const end = classifyTurnEnd(e.reason, e.durationMs)
     if (end.kind === 'stopped') {
@@ -2721,6 +2739,9 @@ export const register: Register = on => {
     try {
       const ran = await (e.tool === 'AskUserQuestion' ? askedOrCard($, input, next(e)) : next(e))
       if (isMain && !ran.deny && !ran.isError) {
+        // A picture the drawing tool drew is kept with its input, to be drawn again after a clear.
+        const drawn = visualOf(e.tool, input, at)
+        if (drawn) await update($, turnVisuals, list => keepVisual(list, drawn))
         const started = jobStartOf(e.tool, input, { result: ran.result, text: ran.text }, at)
         if (started) await update($, jobs, board => applyJobEvent(board, { kind: 'start', job: started }))
         await endJob($, jobEndOf({ tool: e.tool, input }))

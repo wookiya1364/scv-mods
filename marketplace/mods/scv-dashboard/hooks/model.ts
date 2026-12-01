@@ -3478,7 +3478,17 @@ const parseRepin = (kept: unknown): Repin | null => {
   return { tool: one.tool, items: items.map(item => ({ content: String(item.content), status: item.status as Task['status'] })) }
 }
 
-export type ClearKept = { before: number | null; at: number; board: JobBoard; repin?: Repin }
+export type ClearKept = { before: number | null; at: number; board: JobBoard; repin?: Repin; visuals?: VisualPick }
+
+// What is kept right before a clear, from its parts: a list or pictures only when there are any, so a clear with
+// neither keeps the very value it kept before pictures were carried.
+export const clearKeptOf = (parts: { before: number | null; at: number; board: JobBoard; repin: Repin | null; pictures: VisualPick }): ClearKept => ({
+  before: parts.before,
+  at: parts.at,
+  board: parts.board,
+  ...(parts.repin ? { repin: parts.repin } : {}),
+  ...(hasVisuals(parts.pictures) ? { visuals: parts.pictures } : {}),
+})
 
 const CLEAR_KEPT_MS = 2 * 60_000
 const JOB_KINDS: readonly string[] = ['command', 'watch', 'terminal', 'agent']
@@ -3493,12 +3503,14 @@ export const parseClearKept = (kept: unknown, at: number): ClearKept | null => {
   )
 
   const repin = parseRepin((kept as { repin?: unknown } | null | undefined)?.repin)
+  const visuals = parseVisualPick((kept as { visuals?: unknown } | null | undefined)?.visuals)
 
   return {
     before: typeof one.before === 'number' ? one.before : null,
     at: one.at,
     board: { jobs, extra: typeof one.board?.extra === 'number' ? one.board.extra : 0 },
     ...(repin ? { repin } : {}),
+    ...(visuals ? { visuals } : {}),
   }
 }
 
@@ -3539,8 +3551,15 @@ export const afterClearBrief = (...parts: (string | null)[]): string | null => {
 // left, goes on with them (`open` is how many are not finished). One tag around it: SCV reads a prompt that is such a
 // block alone as a machine's, not the person's. The list itself is in the brief above, not here.
 export const REPIN_TAG = 'scv-dashboard'
-export const afterClearPrompt = (open: number): string =>
-  `<${REPIN_TAG}>\n비우기 전 할 일 목록을 다시 띄우세요 — 목록과 방법은 이 대화 첫머리의 "[SCV 비우기 전 할 일 목록]" 안내에 있습니다. 첫 도구 호출로 띄운 뒤, ${open > 0 ? REPIN_GO : REPIN_REST}\n</${REPIN_TAG}>`
+// With pictures to draw again (`hasPictures`), they come right after the list and before anything else; with pictures
+// and no list (`hasList` false), the pictures alone, then the state in one line.
+const VISUAL_AGAIN = '이 대화 첫머리의 "[SCV 비우기 전 그림]" 안내대로 그림을 다시 그리세요. 그 다음에는 '
+const VISUAL_REST =
+  '이 대화 첫머리의 "[SCV resume]" 글에서 마지막 턴을 읽고, 지금 상태와 다음 할 일을 한 줄로 알린 뒤 끝내세요. 새 일을 시작하지는 마세요.'
+export const afterClearPrompt = (open: number, hasPictures = false, hasList = true): string =>
+  hasList
+    ? `<${REPIN_TAG}>\n비우기 전 할 일 목록을 다시 띄우세요 — 목록과 방법은 이 대화 첫머리의 "[SCV 비우기 전 할 일 목록]" 안내에 있습니다. 첫 도구 호출로 띄운 뒤, ${hasPictures ? VISUAL_AGAIN : ''}${open > 0 ? REPIN_GO : REPIN_REST}\n</${REPIN_TAG}>`
+    : `<${REPIN_TAG}>\n비우기 전에 그렸던 그림을 다시 그리세요 — 그림과 방법은 이 대화 첫머리의 "[SCV 비우기 전 그림]" 안내에 있습니다. 다시 그린 뒤, ${VISUAL_REST}\n</${REPIN_TAG}>`
 
 const JOB_KIND_WORD: Record<Job['kind'], string> = { command: '명령', watch: '감시', terminal: '터미널 탭의 명령', agent: '하위 작업' }
 
@@ -3638,7 +3657,8 @@ export const lastTurns = (messages: readonly Said[], turns = 3, max = 1500): { r
 
 // One exchange of the main conversation: what the person wrote and the last thing Claude said in that turn, whole.
 // user is empty for a turn the person did not start (the notice that a job ended, say).
-export type Talk = { user: string; answer: string }
+// visuals: the pictures Claude drew in that turn with the drawing tool, in the order drawn — absent when none.
+export type Talk = { user: string; answer: string; visuals?: Visual[] }
 
 const TALK_ROOM = 3
 const TALK_SIDE = 150
@@ -3650,9 +3670,107 @@ const MACHINE_TEXT = /^<[a-z][a-z-]*>/
 // (such a text opens with a tag).
 export const typedBy = (text: string): string => (MACHINE_TEXT.test(text.trim()) ? '' : text.trim())
 
-// The exchanges remembered with one more at the end, the newest few only. An exchange with neither side is not one.
+// The exchanges remembered with one more at the end, the newest few only. An exchange with neither side and no
+// picture is not one.
 export const keepTalk = (talks: readonly Talk[], talk: Talk, room = TALK_ROOM): Talk[] =>
-  talk.user === '' && talk.answer === '' ? [...talks] : [...talks, talk].slice(-room)
+  talk.user === '' && talk.answer === '' && (talk.visuals ?? []).length === 0 ? [...talks] : [...talks, talk].slice(-room)
+
+// A picture Claude drew in the conversation with the drawing tool: the tool, the very input it was sent (whole, never
+// cut or reworded), its title, how many characters that input takes written out, and when it was drawn.
+export type Visual = { tool: string; input: { title: string; widget_code: string; loading_messages: string[] }; title: string; size: number; at: number }
+
+// What is drawn again after a clear: the pictures to draw, in the order they were drawn, and the titles of the ones
+// that could not be carried whole.
+export type VisualPick = { shown: Visual[]; left: string[] }
+
+// The drawing tool: the one tool whose call puts a picture in the conversation.
+export const VISUAL_TOOL = 'mcp__visualize__show_widget'
+// How many pictures are drawn again after a clear (the person's choice of 2026-12-01: the newest two).
+export const VISUAL_ROOM = 2
+// The largest input one picture may have to be carried: 20,000 characters of context after a clear arrived whole
+// when measured (2026-12-01), and two pictures of this size stay under it.
+export const VISUAL_LIMIT = 9_000
+const VISUAL_TURN_ROOM = 12
+
+// A tool call as a picture: one only for the drawing tool with picture code in it. The input keeps the three values
+// the tool takes, as they were sent.
+export const visualOf = (tool: string, input: Record<string, unknown>, at: number): Visual | null => {
+  if (tool !== VISUAL_TOOL || typeof input.widget_code !== 'string' || input.widget_code === '') return null
+  const title = typeof input.title === 'string' ? input.title : ''
+  const sent = {
+    title,
+    widget_code: input.widget_code,
+    loading_messages: Array.isArray(input.loading_messages) ? input.loading_messages.filter((line): line is string => typeof line === 'string') : [],
+  }
+
+  return { tool, input: sent, title, size: JSON.stringify(sent).length, at }
+}
+
+// The pictures of the turn now running with one more at the end, the newest few only.
+export const keepVisual = (visuals: readonly Visual[], visual: Visual, room = VISUAL_TURN_ROOM): Visual[] => [...visuals, visual].slice(-room)
+
+// An exchange with the pictures of its turn: the exchange as it is when the turn drew none.
+export const talkWith = (talk: Talk, visuals: readonly Visual[]): Talk => (visuals.length === 0 ? talk : { ...talk, visuals: [...visuals] })
+
+// The pictures to draw again, from the remembered exchanges: the newest `room` that can be carried whole, in the order
+// they were drawn. A picture over `limit` is never cut — it is left out and its title kept, as long as a place was
+// still open when it was met. Pictures older than the ones chosen are left out without a word.
+export const visualsToShow = (talks: readonly Talk[], room = VISUAL_ROOM, limit = VISUAL_LIMIT): VisualPick =>
+  talks
+    .flatMap(talk => talk.visuals ?? [])
+    .reduceRight<VisualPick>(
+      (pick, visual) =>
+        pick.shown.length >= room
+          ? pick
+          : visual.size > limit
+            ? { shown: pick.shown, left: [visual.title, ...pick.left] }
+            : { shown: [visual, ...pick.shown], left: pick.left },
+      { shown: [], left: [] },
+    )
+
+// True when there is a picture to draw again or one to name.
+export const hasVisuals = (pick: VisualPick | null | undefined): boolean => Boolean(pick) && (pick?.shown.length ?? 0) + (pick?.left.length ?? 0) > 0
+
+const isVisual = (one: unknown): one is Visual => {
+  const visual = (one ?? {}) as { tool?: unknown; input?: { title?: unknown; widget_code?: unknown; loading_messages?: unknown }; title?: unknown; size?: unknown; at?: unknown }
+
+  return (
+    visual.tool === VISUAL_TOOL &&
+    typeof visual.title === 'string' &&
+    typeof visual.size === 'number' &&
+    typeof visual.at === 'number' &&
+    typeof visual.input?.title === 'string' &&
+    typeof visual.input?.widget_code === 'string' &&
+    visual.input.widget_code !== '' &&
+    Array.isArray(visual.input?.loading_messages) &&
+    visual.input.loading_messages.every(line => typeof line === 'string')
+  )
+}
+
+// Kept pictures read back: null for anything of another shape (a value an older version kept has none), and when
+// nothing is left to draw or to name. One picture of a wrong shape takes the whole value with it — a part of it is
+// not drawn.
+export const parseVisualPick = (kept: unknown): VisualPick | null => {
+  const one = (kept ?? {}) as { shown?: unknown; left?: unknown }
+  if (!Array.isArray(one.shown) || !Array.isArray(one.left)) return null
+  if (!one.shown.every(isVisual) || !one.left.every(title => typeof title === 'string')) return null
+  const pick = { shown: one.shown as Visual[], left: one.left as string[] }
+
+  return hasVisuals(pick) ? pick : null
+}
+
+// The pictures from before a clear, for the model alone: the tool to call and, a line each, the very input to send
+// it — in the order to draw them — then the titles of the ones that were too large to carry. Null with neither.
+export const visualBrief = (pick: VisualPick | null | undefined): string | null => {
+  if (!pick || !hasVisuals(pick)) return null
+  const head =
+    pick.shown.length > 0
+      ? `[SCV 비우기 전 그림] 대화를 비우기 전에 대화창에 그렸던 그림 ${pick.shown.length}개입니다. 대시보드가 곧 "<${REPIN_TAG}>" 로 감싼 글을 보내면, 아래 한 줄마다 ${VISUAL_TOOL} 을 한 번씩, 적힌 차례대로 부르세요 — 줄의 값을 글자 하나 바꾸지 않고 그대로 보냅니다. 새로 그리거나 고쳐 그리지 마세요.`
+      : '[SCV 비우기 전 그림] 대화를 비우기 전에 대화창에 그렸던 그림이 있었지만 다시 그릴 수 있는 것이 없습니다.'
+  const left = pick.left.length > 0 ? [`너무 커서 다시 그리지 못하는 그림(제목): ${pick.left.join(', ')} — 다시 그리지 못했다고 한 줄로 알리세요.`] : []
+
+  return [head, ...pick.shown.map(visual => JSON.stringify(visual.input)), ...left].join('\n')
+}
 
 // What the person reads in the conversation right after a clear, a notice each: a heading, then every remembered
 // exchange whole, oldest first. None when no exchange is remembered.
