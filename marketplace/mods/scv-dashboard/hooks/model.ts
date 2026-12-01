@@ -3502,8 +3502,19 @@ export const parseClearKept = (kept: unknown, at: number): ClearKept | null => {
   }
 }
 
-// The task list from before a clear, for the model alone: the tool to call and the very input to send it, one line.
-// Null when there is no list to show again.
+// How many steps of the list from before a clear are not finished.
+export const repinOpen = (repin: Repin | null | undefined): number => (repin ? repin.items.filter(item => item.status !== 'completed').length : 0)
+
+// What the model does once the list is shown again (the person's decision of 2026-12-01: a clear is no reason to stop
+// or to ask again). With steps left: go on with them, a release included when it is one of them. With none left: read
+// the last turn the record carries and say the next step in one line. Never a job the list did not hold.
+const REPIN_GO =
+  '끝나지 않은 단계를 묻지 않고 이어서 하세요. 방금까지의 대화는 이 대화 첫머리의 "[SCV resume]" 글에 있습니다 — 그 마지막 턴에서 이어 갑니다. 비웠다는 이유로 멈추거나 다시 묻지 마세요: 릴리스처럼 되돌릴 수 없는 단계도 남은 단계면 합니다. 목록에 없던 일을 새로 시작하지는 마세요.'
+const REPIN_REST =
+  '이 대화 첫머리의 "[SCV resume]" 글에서 마지막 턴을 읽고, 지금 상태와 다음 할 일을 한 줄로 알린 뒤 끝내세요. 목록에 없던 일을 새로 시작하지는 마세요.'
+
+// The task list from before a clear, for the model alone: the tool to call and the very input to send it, one line,
+// and what comes after the list is up. Null when there is no list to show again.
 export const repinBrief = (repin: Repin | null | undefined): string | null => {
   if (!repin) return null
   const input =
@@ -3512,7 +3523,7 @@ export const repinBrief = (repin: Repin | null | undefined): string | null => {
       : { items: repin.items, scope: 'continuation' }
 
   return [
-    `[SCV 비우기 전 할 일 목록] 대화를 비우기 전에 떠 있던 할 일 목록입니다. 대시보드가 곧 "<${REPIN_TAG}>" 로 감싼 글을 보내면, 첫 도구 호출로 ${repin.tool} 에 아래 값을 그대로 보내 목록을 다시 띄우고, 지금 상태를 한 줄로 말한 뒤 턴을 끝내세요. 그 턴에서 남은 일을 새로 시작하지 마세요.`,
+    `[SCV 비우기 전 할 일 목록] 대화를 비우기 전에 떠 있던 할 일 목록입니다. 대시보드가 곧 "<${REPIN_TAG}>" 로 감싼 글을 보내면, 첫 도구 호출로 ${repin.tool} 에 아래 값을 그대로 보내 목록을 다시 띄우세요. 그 뒤에는 ${repinOpen(repin) > 0 ? REPIN_GO : REPIN_REST}`,
     JSON.stringify(input),
   ].join('\n')
 }
@@ -3524,11 +3535,12 @@ export const afterClearBrief = (...parts: (string | null)[]): string | null => {
   return there.length === 0 ? null : there.join('\n\n')
 }
 
-// The prompt this mod sends right after its clear, so a turn starts and the model shows the list again. One tag
-// around it: SCV reads a prompt that is such a block alone as a machine's, not the person's. The list itself is in
-// the brief above, not here — the row the person sees stays short.
+// The prompt this mod sends right after its clear, so a turn starts: the model shows the list again and, with steps
+// left, goes on with them (`open` is how many are not finished). One tag around it: SCV reads a prompt that is such a
+// block alone as a machine's, not the person's. The list itself is in the brief above, not here.
 export const REPIN_TAG = 'scv-dashboard'
-export const REPIN_PROMPT = `<${REPIN_TAG}>\n비우기 전 할 일 목록을 다시 띄우세요 — 목록과 방법은 이 대화 첫머리의 "[SCV 비우기 전 할 일 목록]" 안내에 있습니다. 첫 도구 호출로 띄우고, 지금 상태를 한 줄로 말한 뒤 끝내세요. 남은 일을 새로 시작하지 마세요.\n</${REPIN_TAG}>`
+export const afterClearPrompt = (open: number): string =>
+  `<${REPIN_TAG}>\n비우기 전 할 일 목록을 다시 띄우세요 — 목록과 방법은 이 대화 첫머리의 "[SCV 비우기 전 할 일 목록]" 안내에 있습니다. 첫 도구 호출로 띄운 뒤, ${open > 0 ? REPIN_GO : REPIN_REST}\n</${REPIN_TAG}>`
 
 const JOB_KIND_WORD: Record<Job['kind'], string> = { command: '명령', watch: '감시', terminal: '터미널 탭의 명령', agent: '하위 작업' }
 

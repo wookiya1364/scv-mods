@@ -6654,7 +6654,7 @@ test('lang T16 영어로 그려도 느려지지 않는다 — 한국어로 그�
 })
 
 // ── pane: the task list is shown again after a clear ─────────────────────────────
-import { afterClearBrief, isListClosed, listToolOf, repinBrief, repinOf, REPIN_PROMPT, REPIN_TAG, WRAP_TOOL } from './model'
+import { afterClearBrief, afterClearPrompt, isListClosed, listToolOf, repinBrief, repinOf, repinOpen, REPIN_TAG, WRAP_TOOL } from './model'
 import type { Repin } from './model'
 
 const LIST_TOOL = 'mcp__ccd_turn__update_plan'
@@ -6700,7 +6700,19 @@ test('repin T4 · T5 안내 글 — 도구 이름과 그대로 보낼 값이 실
   expect(head).toContain('[SCV 비우기 전 할 일 목록]')
   expect(head).toContain(LIST_TOOL)
   expect(head).toContain(`<${REPIN_TAG}>`)
-  expect(head).toContain('새로 시작하지 마세요')
+  // steps are left: go on with them, a release too — and never stop because of the clear
+  expect(repinOpen({ tool: LIST_TOOL, items: REPIN_ITEMS })).toBe(2)
+  expect(head).toContain('끝나지 않은 단계를 묻지 않고 이어서 하세요')
+  expect(head).toContain('릴리스처럼 되돌릴 수 없는 단계도 남은 단계면 합니다')
+  expect(head).toContain('[SCV resume]')
+  expect(head).not.toContain('남은 일을 새로 시작하지 마세요')
+  // nothing is left: say the next step and end — never a job the list did not hold
+  const doneHead = (repinBrief({ tool: LIST_TOOL, items: REPIN_DONE }) ?? '').split('\n')[0] ?? ''
+  expect(repinOpen({ tool: LIST_TOOL, items: REPIN_DONE })).toBe(0)
+  expect(repinOpen(null)).toBe(0)
+  expect(doneHead).toContain('다음 할 일을 한 줄로 알린 뒤 끝내세요')
+  expect(doneHead).not.toContain('이어서 하세요')
+  expect(doneHead).toContain('목록에 없던 일을 새로 시작하지는 마세요')
   expect(JSON.parse(json ?? '{}')).toEqual({ items: REPIN_ITEMS, scope: 'continuation' })
 
   const todo = repinBrief({ tool: 'TodoWrite', items: REPIN_ITEMS }) ?? ''
@@ -6714,9 +6726,23 @@ test('repin T4 · T5 안내 글 — 도구 이름과 그대로 보낼 값이 실
   expect(afterClearBrief(null, '목록')).toBe('목록')
   expect(afterClearBrief(null, null)).toBeNull()
 
-  expect(REPIN_PROMPT.startsWith(`<${REPIN_TAG}>\n`)).toBe(true)
-  expect(REPIN_PROMPT.endsWith(`\n</${REPIN_TAG}>`)).toBe(true)
-  expect(REPIN_PROMPT.split('\n')).toHaveLength(3)
+  // the prompt after a clear: one tagged block either way, the list first, then by what is left
+  for (const open of [0, 2]) {
+    const prompt = afterClearPrompt(open)
+    expect(prompt.startsWith(`<${REPIN_TAG}>\n`)).toBe(true)
+    expect(prompt.endsWith(`\n</${REPIN_TAG}>`)).toBe(true)
+    expect(prompt.split('\n')).toHaveLength(3)
+    expect(prompt).toContain('비우기 전 할 일 목록을 다시 띄우세요')
+    expect(prompt).not.toContain('남은 일을 새로 시작하지 마세요')
+    expect(prompt).toContain('목록에 없던 일을 새로 시작하지는 마세요')
+  }
+  const go = afterClearPrompt(2)
+  expect(go.indexOf('다시 띄우세요')).toBeLessThan(go.indexOf('끝나지 않은 단계를 묻지 않고 이어서 하세요'))
+  expect(go).toContain('비웠다는 이유로 멈추거나 다시 묻지 마세요')
+  expect(go).toContain('릴리스처럼 되돌릴 수 없는 단계도 남은 단계면 합니다')
+  const rest = afterClearPrompt(0)
+  expect(rest).toContain('지금 상태와 다음 할 일을 한 줄로 알린 뒤 끝내세요')
+  expect(rest).not.toContain('이어서 하세요')
 })
 
 // A turn in which the list tool is called with `items`, ending with the conversation `percent` full.
@@ -6745,7 +6771,7 @@ test('repin T6 · T7 · T10 비운 뒤 직전 대화 줄 다음에 글을 한 �
 
   expect(seen.commands).toEqual(['clear'])
   // one prompt, the tagged line, sent once the clear was seen and the last exchanges were drawn
-  expect(submitted).toEqual([{ text: REPIN_PROMPT, pages: 1, cleared: 1 }])
+  expect(submitted).toEqual([{ text: afterClearPrompt(2), pages: 1, cleared: 1 }])
   // the list itself goes to the model alone, in what the new conversation starts with
   expect(seen.firstText.join('\n')).toContain(repinBrief({ tool: LIST_TOOL, items: REPIN_ITEMS }) ?? 'none')
   // the row of the last exchanges is as before: no list in it
@@ -6772,7 +6798,7 @@ test('repin T8 모두 끝난 목록도 비운 뒤에 다시 띄운다 — 끝난
   // a list all done: cleared, the line is sent once and the list is carried as it stands
   await listedTurn($, opts, REPIN_DONE, 62)
   expect(seen.cleared).toBe(1)
-  expect(submitted).toEqual([REPIN_PROMPT])
+  expect(submitted).toEqual([afterClearPrompt(0)])
   expect(seen.firstText.join('\n')).toContain(repinBrief({ tool: LIST_TOOL, items: REPIN_DONE }) ?? 'none')
 })
 

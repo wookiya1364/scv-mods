@@ -213,12 +213,13 @@ import {
   parseClearKept,
   jobsBrief,
   afterClearBrief,
+  afterClearPrompt,
   listToolOf,
   repinBrief,
   repinOf,
+  repinOpen,
   isListClosed,
   WRAP_TOOL,
-  REPIN_PROMPT,
   keepTalk,
   talkPage,
   storedTalkPage,
@@ -495,9 +496,9 @@ const clearNow = async ($: Api, before: number | null, at: number, recordPath: s
   if (isCleared) await sayCleared($, before, at)
   if (isCleared) await showTalk($, page, stored)
   // The list from before the clear is shown again by the model, in a turn this prompt starts (the app draws the list
-  // only for a call the model makes in a turn). Not awaited: the call resolves when that turn starts, and this runs
+  // only for a call the model makes in a turn). In that turn the model goes on with the steps that were left. Not awaited: the call resolves when that turn starts, and this runs
   // while the turn before it is still ending.
-  if (isCleared && repin) void $.prompt.submit({ text: REPIN_PROMPT }).catch(() => undefined)
+  if (isCleared && repin) void $.prompt.submit({ text: afterClearPrompt(repinOpen(repin)) }).catch(() => undefined)
 
   return isCleared
 }
