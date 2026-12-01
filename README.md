@@ -18,6 +18,7 @@ The project is the nearest folder at or above the session's folder that holds `s
 
 **Always on top**
 
+- the versions of SCV and of the pane, with an [Update] button that lights up when a newer version is out, and a reload button
 - the folder and the branch — press the branch name to switch branch (git refuses a switch that would lose uncommitted work; no switch while Claude is working)
 - context used and the usage limits (5-hour and 7-day windows, and when the 5-hour one resets)
 - the ask mode (ask everywhere, or only at the start and the end) with a button that switches it
@@ -43,7 +44,8 @@ The project is the nearest folder at or above the session's folder that holds `s
 
 **The work**
 
-- what Claude is doing now: the step, the tool and its file or command, elapsed time, the task list, one line per subagent
+- what Claude is doing now: the step, the tool and its file or command, elapsed time, the task list
+- the subagents, as a card over the step flow, one value to a line: name and elapsed time, the plan step it started in (an estimate), type · model · background · resumed, the tool in use; an ended one stays about a minute with how it ended
 - background work, with the last line of its log
 - test results per `TESTS.md` scenario, kept per project so a new session still shows them
 - what happened since your last message
@@ -52,7 +54,7 @@ The project is the nearest folder at or above the session's folder that holds `s
 
 - an open question as a card on top: Claude's reading of the request (goal · not doing · check) or the evidence of the result, with buttons that answer it
 - cards: waiting for your permission, a turn stopped by an error or a refusal, a failed test run
-- alerts for the same, for a turn of 2 minutes or more that finished, and for a usage window past 90%; they also reach your phone while Remote Control is connected
+- alerts for the same, for a turn of 2 minutes or more that finished, for a subagent's start and end, for a newer version, and for a usage window past 90%; they also reach your phone while Remote Control is connected
 
 Sections you do not need now fold under "more"; a blocked card never folds.
 
@@ -72,10 +74,14 @@ Sections you do not need now fold under "more"; a blocked card never folds.
 | an answer on the question card | the open question gets that answer |
 | the motion button | the step pictures stop or move again |
 | a plan's name or a return line of a pause | the pane shows that plan |
+| [Update] | SCV and the pane are brought up to date |
+| the reload button | `/reload-plugins` goes into the prompt box |
 
-**Auto-clear.** When a turn ends with the context past the threshold, the pane clears the conversation instead of summarizing it; the new conversation starts from the end of the SCV record. Right after, it shows the last three exchanges again (`/scv-last-talk`) and has Claude bring the task list back. The settings are `SCV_CLEAR_AUTO` and `SCV_CLEAR_PERCENT` in `scv/scv_settings.json` (default: on, 50%). A project with no SCV record is summarized as before.
+**Auto-clear.** When a turn ends with the context past the threshold, the pane clears the conversation instead of summarizing it; the new conversation starts from the end of the SCV record. Right after, it shows the last three exchanges again (`/scv-last-talk`) and has Claude bring the task list and the two newest pictures back. The settings are `SCV_CLEAR_AUTO` and `SCV_CLEAR_PERCENT` in `scv/scv_settings.json` (default: on, 50%). A project with no SCV record is summarized as before.
 
 **Language.** The choice is `SCV_LANG` in `scv/scv_settings.json`, the same setting that decides the language Claude answers in. For a language other than the three built in, Claude translates the pane's text once and saves it under `scv/dashboard-lang/`.
+
+**State as text.** `/scv-now` answers the versions, the plan, the step, the context and the folder as text in the conversation — for where the pane is not drawn. It answers while Claude is working too.
 
 **Not drawn everywhere.** The pane is drawn only in a session opened in the desktop app. The terminal has no pane, and a Remote Control viewer (the desktop app on another computer, claude.ai, the phone) cannot draw it. To see it on another computer, mirror it — see [Mirror: the pane on another computer](#mirror-the-pane-on-another-computer).
 

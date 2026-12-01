@@ -2,6 +2,7 @@
 // The hooks module reads the files and watches the session; these only shape what it saw.
 
 import type {
+  AgentOutcome,
   AgentState,
   BigProof,
   Block,
@@ -1743,8 +1744,12 @@ export const summarizeAway = (events: AwayEvents, elapsedMs: number, format: (ms
   return lines.length > 0 ? { title: `그 사이 · ${format(elapsedMs)}`, lines } : null
 }
 
+// What a start tells beside the name: the agent's type and model, whether it runs behind the conversation, whether
+// the run resumes an earlier one, and the plan step in progress then.
+export type AgentStartMore = { type?: string; model?: string; isBackground?: boolean; isResumed?: boolean; step?: { number: number; name: string; plan?: string; title?: string } | null }
+
 export type AgentEvent =
-  | { kind: 'start'; id: string; name: string; at: number }
+  | ({ kind: 'start'; id: string; name: string; at: number } & AgentStartMore)
   | { kind: 'tool'; id: string; tool: string; target: string; at: number }
   | { kind: 'end'; id: string }
 
@@ -1756,19 +1761,161 @@ const agentNamed = (agents: readonly AgentState[], id: string, name: string, at:
   at,
 })
 
-// An agent appears when it starts (or first uses a tool), moves with each tool it uses, and leaves when its run ends.
+// What a start adds to an agent's record: only the values the start named.
+const startMore = (event: AgentStartMore): Partial<AgentState> => ({
+  ...(event.type ? { type: event.type } : {}),
+  ...(event.model ? { model: shortModel(event.model) } : {}),
+  ...(event.isBackground ? { isBackground: true } : {}),
+  ...(event.isResumed ? { isResumed: true } : {}),
+})
+
+// A model's id as the card says it: without the family prefix.
+export const shortModel = (model: string): string => model.replace(/^claude-/, '')
+
+// An agent appears when it starts (or first uses a tool) and moves with each tool it uses; 'end' takes it away (the
+// pane itself keeps an ended one for a while: agentEnded). A start under a known id is that run going on again
+// (a resume): it works again, and the step it first started in stays. An agent written down with no step takes the
+// step a later start names: in the app a subagent's own turn starts (and writes it down) before its spawn is told.
 export const applyAgentEvent = (agents: readonly AgentState[], event: AgentEvent): AgentState[] => {
   if (event.kind === 'end') return agents.filter(agent => agent.id !== event.id)
   const known = agents.find(agent => agent.id === event.id)
   if (event.kind === 'start') {
-    if (!known) return [...agents, agentNamed(agents, event.id, event.name, event.at)]
+    if (!known) return [...agents, { ...agentNamed(agents, event.id, event.name, event.at), ...startMore(event), step: event.step ?? null, startedAt: event.at, outcome: null, endedAt: null }]
+    const again = known.outcome ? { outcome: null, endedAt: null, tool: '', target: '', startedAt: event.at, at: event.at } : {}
 
-    return event.name ? agents.map(agent => (agent.id === event.id ? { ...agent, name: shorten(event.name, 24) } : agent)) : [...agents]
+    return agents.map(agent =>
+      agent.id === event.id ? { ...agent, ...(event.name ? { name: shorten(event.name, 24) } : {}), ...startMore(event), ...(agent.step == null && event.step ? { step: event.step } : {}), ...again } : agent,
+    )
   }
-  const moved = { ...(known ?? agentNamed(agents, event.id, '', event.at)), tool: event.tool, target: event.target, at: event.at }
+  const moved = { ...(known ?? agentNamed(agents, event.id, '', event.at)), tool: event.tool, target: event.target, at: event.at, ...(known?.outcome ? { outcome: null, endedAt: null } : {}) }
 
   return known ? agents.map(agent => (agent.id === event.id ? moved : agent)) : [...agents, moved]
 }
+
+// ── the agent card: which step, how it ended, what stays, what is drawn and said ──
+
+// How long an ended agent stays in the card, how many ended ones stay, and how long one that waits between turns does.
+export const AGENT_ENDED_KEEP_MS = 60_000
+export const AGENT_ENDED_KEEP = 3
+export const AGENT_IDLE_KEEP_MS = 600_000
+// The rows the card draws; the rest are counted.
+export const AGENT_ROWS = 5
+// Start (or end) toasts said one by one inside a window; past these the rest of the window is said as one.
+export const AGENT_TOAST_MAX = 3
+export const AGENT_TOAST_WINDOW_MS = 10_000
+
+// The plan step in progress when an agent starts: the one Claude last reported as started when several are, null
+// when none is (the engine ties no agent to a step, so this is the pane's best reading).
+export const stepAtSpawn = (plan: Plan | undefined | null, signals: readonly StepSignal[]): { number: number; name: string } | null => {
+  if (!plan) return null
+  const stages = deriveStages(mergeMarks(plan, signals)).stages
+  const doing = stages.flatMap((stage, i) => (stage.state === 'doing' ? [i] : []))
+  if (doing.length === 0) return null
+  const lastSaid = (i: number) => Math.max(0, ...signals.filter(signal => signal.plan === plan.slug && signal.step === i + 1 && signal.state === 'doing').map(signal => signal.at))
+  const at = doing.reduce((best, i) => (lastSaid(i) > lastSaid(best) ? i : best), doing[0] ?? 0)
+
+  return { number: at + 1, name: stages[at]?.name ?? '' }
+}
+
+// The step an agent starts in, across the plans: the step in progress of the plan being worked on now (the open plan
+// the newest step signal belongs to), else of the plan on screen — with the plan it belongs to, so the card can say
+// so when that plan is not the one on screen. null when neither has a step in progress.
+export const stepAtSpawnIn = (plans: readonly Plan[], chosen: string | null, signals: readonly StepSignal[]): { number: number; name: string; plan: string; title: string } | null => {
+  const current = currentPlanOf(plans, signals)
+  const worked = current ? plans.find(plan => plan.slug === current.slug) : undefined
+  const from = [worked, pickPlan(plans, chosen)].find(plan => plan && stepAtSpawn(plan, signals) !== null)
+  const step = from ? stepAtSpawn(from, signals) : null
+
+  return from && step ? { ...step, plan: from.slug, title: from.title } : null
+}
+
+// The engine's word for where an agent's loop stands, as the card says it: a status it does not give reads as done.
+export const outcomeOf = (status: string | null | undefined): AgentOutcome =>
+  status === 'failed' ? 'failed' : status === 'killed' ? 'stopped' : status === 'idle' || status === 'waiting' ? 'idle' : 'done'
+
+// An agent whose turn ended stays, with how it ended and when; one the pane never saw start is not made up.
+export const agentEnded = (agents: readonly AgentState[], id: string, outcome: AgentOutcome, at: number): AgentState[] =>
+  agents.map(agent => (agent.id === id ? { ...agent, outcome, endedAt: at, tool: '', target: '' } : agent))
+
+const isOver = (agent: AgentState) => agent.outcome === 'done' || agent.outcome === 'failed' || agent.outcome === 'stopped'
+
+// The agents at work now: what counts as running work (whose turn it is, a step's own work, the work a clear carries
+// over). One kept in the card after its turn ended is not among them.
+export const agentsAtWork = (agents: readonly AgentState[]): AgentState[] => agents.filter(agent => !agent.outcome)
+
+// What stays in the card: agents at work, the newest few that ended within the last minute, and waiting ones for
+// ten minutes. The same list comes back when nothing leaves.
+export const pruneAgents = (agents: readonly AgentState[], now: number): readonly AgentState[] => {
+  const fresh = agents.filter(agent => isOver(agent) && now - (agent.endedAt ?? now) <= AGENT_ENDED_KEEP_MS)
+  const kept = new Set([...fresh].sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0)).slice(0, AGENT_ENDED_KEEP).map(agent => agent.id))
+  const next = agents.filter(agent => (isOver(agent) ? kept.has(agent.id) : agent.outcome === 'idle' ? now - (agent.endedAt ?? now) <= AGENT_IDLE_KEEP_MS : true))
+
+  return next.length === agents.length ? agents : next
+}
+
+// A row is drawn one value to a line: name and time, step, plan (only when it is not the one on screen), tags, tool.
+export type AgentRow = { id: string; sign: string; state: 'working' | 'idle' | AgentOutcome; name: string; tags: string[]; time: string; step: string; plan: string | null; tagLine: string | null; tool: string | null }
+export type AgentCard = { title: string; ended: string | null; rows: AgentRow[]; more: string | null }
+
+const AGENT_SIGN: Record<AgentOutcome, string> = { done: '✓', failed: '✗', stopped: '■', idle: '◌' }
+const AGENT_END_WORD: Record<AgentOutcome, string> = { done: '끝', failed: '실패', stopped: '멈춤', idle: '쉬는 중' }
+
+// The characters of a step's (or a plan's) name a row's line holds, so the line stays one line in the pane.
+export const AGENT_LINE_ROOM = 28
+
+// The step line, and the plan line under it: the plan's name, only when that plan is not the one on screen.
+const stepWords = (agent: AgentState): string => (agent.step ? `${agent.step.number}단계 · ${shorten(agent.step.name, AGENT_LINE_ROOM)}` : '단계 밖')
+const planWords = (agent: AgentState, shown: string | null): string | null =>
+  agent.step?.plan && agent.step.title && shown !== null && agent.step.plan !== shown ? `계획: ${shorten(agent.step.title, AGENT_LINE_ROOM)}` : null
+
+// The card over the step flow: its title, and a row for each agent — those at work first, then the waiting, then the
+// ended — with its sign (the working one's blinks with the beat), tags, time, step and tool. null: no agent to show.
+export const agentCard = (agents: readonly AgentState[], now: number, format: (ms: number) => string, beat = 0, shown: string | null = null): AgentCard | null => {
+  if (agents.length === 0) return null
+  const working = agents.filter(agent => !agent.outcome)
+  const idle = agents.filter(agent => agent.outcome === 'idle')
+  const over = agents.filter(isOver)
+  const rows = [...working, ...idle, ...over].slice(0, AGENT_ROWS).map((agent): AgentRow => {
+    const started = agent.startedAt ?? agent.at
+    const tags = [agent.type, agent.model, agent.isBackground ? '뒤에서' : null, agent.isResumed ? '재개' : null].filter((one): one is string => Boolean(one))
+    const tool = agent.outcome ? null : agent.tool ? `${agent.tool}${agent.target ? `: ${agent.target}` : ''}` : '준비 중'
+
+    return {
+      id: agent.id,
+      sign: agent.outcome ? AGENT_SIGN[agent.outcome] : beat % 2 === 0 ? '●' : '○',
+      state: agent.outcome ? agent.outcome : 'working',
+      name: agent.name,
+      tags,
+      time: !agent.outcome ? format(now - started) : agent.outcome === 'idle' ? AGENT_END_WORD.idle : `${AGENT_END_WORD[agent.outcome]} · ${format((agent.endedAt ?? now) - started)}`,
+      step: stepWords(agent),
+      plan: planWords(agent, shown),
+      tagLine: tags.map(tag => `[${tag}]`).join(' ') || null,
+      tool,
+    }
+  })
+
+  return {
+    title: working.length > 0 ? `서브에이전트 ${working.length}개 일하는 중` : idle.length > 0 ? `서브에이전트 ${idle.length}개 쉬는 중` : '서브에이전트 일 끝',
+    ended: over.length > 0 ? `끝 ${over.length}` : null,
+    rows,
+    more: agents.length > AGENT_ROWS ? `+${agents.length - AGENT_ROWS}개 더` : null,
+  }
+}
+
+// The toast for an agent's start: its name, type, model and step — never its prompt.
+export const agentStartToast = (agent: AgentState): string =>
+  `SCV: 서브에이전트 ${agent.isResumed ? '재개' : '시작'} — ${[agent.name, agent.type, agent.model, agent.step ? `${agent.step.number}단계` : null].filter(Boolean).join(' · ')}`
+
+// The toast for an agent's end: how it ended and how long it ran; null for one that only waits between turns.
+export const agentEndToast = (agent: AgentState, format: (ms: number) => string): string | null =>
+  !agent.outcome || agent.outcome === 'idle' ? null : `SCV: 서브에이전트 ${AGENT_END_WORD[agent.outcome]} — ${agent.name} · ${format((agent.endedAt ?? 0) - (agent.startedAt ?? agent.at))}`
+
+// Several starts (or ends) held back inside one window, said as one.
+export const agentBatchToast = (kind: 'start' | 'end', count: number): string => `SCV: 서브에이전트 ${count}개 ${kind === 'start' ? '시작' : '끝'}`
+
+// Whether a toast is said now or held for the window's one line: the first few inside a window go one by one.
+export const toastGate = (saidAts: readonly number[], now: number, max = AGENT_TOAST_MAX, windowMs = AGENT_TOAST_WINDOW_MS): 'single' | 'hold' =>
+  saidAts.filter(at => now - at < windowMs).length < max ? 'single' : 'hold'
 
 // One line per agent, five at most, the rest counted.
 export const agentLines = (agents: readonly AgentState[], now: number, format: (ms: number) => string, max = 5): string[] => {

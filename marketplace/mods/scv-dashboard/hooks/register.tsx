@@ -69,7 +69,17 @@ import {
   sessionName,
   mirrorText,
   parseMirror,
-  agentLines,
+  agentCard,
+  agentsAtWork,
+  agentEnded,
+  agentStartToast,
+  agentEndToast,
+  agentBatchToast,
+  toastGate,
+  outcomeOf,
+  pruneAgents,
+  stepAtSpawnIn,
+  AGENT_TOAST_WINDOW_MS,
   ancestorsOf,
   applyAgentEvent,
   applyBlocks,
@@ -363,6 +373,8 @@ const gearsView = atom({ plugin: 'scv-dashboard', key: 'gearsView' } as const, N
 // (and the moving flow is switched on), and stands still otherwise — so a pane with nothing running redraws no more.
 const flowTick = atom({ plugin: 'scv-dashboard', key: 'flowTick' } as const, 0)
 const FLOW_TICK_MS = 500
+// The agent card's signs: at work and finished well, waiting, failed, stopped.
+const AGENT_COLOR = { working: '#3fb950', done: '#3fb950', idle: '#8b949e', failed: '#f85149', stopped: '#d29922' } as const
 const flowTimer = { cancel: null as (() => void) | null }
 // Each gear's `flow:` line as last read, kept while the gear index reads the same (the open gear's is read anew
 // each time), and the sub-commands of the installed SCV's gear script, read once per install folder.
@@ -496,7 +508,7 @@ const readTabs = async ($: Api) => {
 const runningBoard = async ($: Api): Promise<JobBoard> => {
   const board = await read($, jobs)
 
-  return stillRunning({ jobs: [...board.jobs, ...agentJobs(await read($, agents))], extra: board.extra }, { flight: flightRun.seen, tabs: tabsRun.seen })
+  return stillRunning({ jobs: [...board.jobs, ...agentJobs(agentsAtWork(await read($, agents)))], extra: board.extra }, { flight: flightRun.seen, tabs: tabsRun.seen })
 }
 
 // Shows the last exchanges in the emptied conversation, for the person to read: the mod runs its own command, whose
@@ -956,7 +968,7 @@ const staleTextOf = async ($: Api, shot: Snapshot, plans: readonly Plan[]) => {
   const reported = await read($, signals)
   if (reported.length === 0) return null
   const at = await $.clock.now()
-  const owners = ownersOf(reported, await read($, jobs), (await read($, agents)).length, (await read($, live)).background === true)
+  const owners = ownersOf(reported, await read($, jobs), agentsAtWork(await read($, agents)).length, (await read($, live)).background === true)
 
   return staleNoticeText(
     plans
@@ -1084,6 +1096,46 @@ const pressUpdate = async ($: Api) => {
   }
 }
 
+// ── the agent card's toasts ───────────────────────────────────────────────────
+
+// The module's own: when the last start (and end) toasts were said one by one, how many are held for the window's
+// one line, and the timer that says it. A reload starts both over.
+type ToastLane = { saidAts: number[]; held: number; cancel: (() => void) | null }
+const agentToasts: Record<'start' | 'end', ToastLane> = { start: { saidAts: [], held: 0, cancel: null }, end: { saidAts: [], held: 0, cancel: null } }
+
+// Says a subagent's start or end: the first few inside a window one by one, the rest of that window as one line
+// when it closes. A viewer session says none.
+const sayAgent = async ($: Api, kind: 'start' | 'end', line: string, at: number) => {
+  if (await read($, mirror)) return
+  const lane = agentToasts[kind]
+  lane.saidAts = lane.saidAts.filter(one => at - one < AGENT_TOAST_WINDOW_MS)
+  if (toastGate(lane.saidAts, at) === 'single') {
+    lane.saidAts.push(at)
+    $.ui.toast((await sayOf($))(line))
+
+    return
+  }
+  lane.held += 1
+  if (lane.cancel) return
+  const timer = $.clock.every(AGENT_TOAST_WINDOW_MS, () => {
+    lane.cancel?.()
+    lane.cancel = null
+    const count = lane.held
+    lane.held = 0
+    if (count > 0) void sayOf($).then(say => $.ui.toast(say(agentBatchToast(kind, count)))).catch(() => undefined)
+  })
+  lane.cancel = () => timer?.cancel?.()
+}
+
+// Where the engine says a subagent's loop stands; undefined where it lists none (or cannot be asked).
+const agentStatus = async ($: Api, id: string): Promise<string | undefined> => {
+  try {
+    return (await $.agent.list()).find(one => one.id === id)?.status
+  } catch {
+    return undefined
+  }
+}
+
 // The pane's state as text: what the text-state command answers, and what a prompt that is only that command gets.
 const nowAnswer = async ($: Api) => {
   const shot = await read($, snapshot)
@@ -1102,6 +1154,10 @@ const nowAnswer = async ($: Api) => {
 
 const refresh = async ($: Api) => {
   const at = await $.clock.now()
+  // The agent card lets go of the agents that ended a while ago (only when one leaves is the list written).
+  const team = await read($, agents)
+  const staying = pruneAgents(team, at)
+  if (staying !== team) await update($, agents, () => [...staying])
   // A viewer session draws the working session's state, so its own files are not read; only its clock moves.
   const mirrored = await read($, mirror)
   if (mirrored) {
@@ -2384,6 +2440,10 @@ export const register: Register = on => {
     // half hour after. An update or a reload cut short by the reload itself leaves no state behind.
     updateBusy.isOn = false
     reloadSeen.isRefused = false
+    for (const lane of [agentToasts.start, agentToasts.end]) {
+      lane.cancel?.()
+      Object.assign(lane, { saidAts: [], held: 0, cancel: null })
+    }
     await update($, updateRun, () => NO_UPDATE_RUN)
     await readVersionsNow($).catch(() => undefined)
     void checkLatest($).catch(() => undefined)
@@ -2584,8 +2644,18 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     const ended = await next(e)
+    // A subagent's turn ended: it stays in the agent card for a while with how it ended (as the engine lists it),
+    // and its end is said — one that only waits between turns says nothing.
     if (!isMainLoop(e)) {
-      await update($, agents, list => applyAgentEvent(list, { kind: 'end', id: e.agentId ?? '' }))
+      const id = e.agentId ?? ''
+      await (async () => {
+        const at = await $.clock.now()
+        const outcome = outcomeOf(await agentStatus($, id))
+        const list = await update($, agents, was => agentEnded(was, id, outcome, at))
+        const mine = list.find(agent => agent.id === id)
+        const line = mine ? agentEndToast(mine, formatDuration) : null
+        if (line) await sayAgent($, 'end', line, at)
+      })().catch(() => undefined)
 
       return ended
     }
@@ -2667,10 +2737,20 @@ export const register: Register = on => {
   // A subagent that started: named by the task it was given.
   on('agent.spawn', async ($, e, next) => {
     const started = await next(e)
+    // The subagent has started by now: writing it down (and saying so) never holds it back, and a failure here is
+    // the pane's own. The step is the plan's step in progress at this moment — the engine ties no agent to a step.
     if (!started.deny && started.agentId) {
       const id = started.agentId
-      const at = await $.clock.now()
-      await update($, agents, list => applyAgentEvent(list, { kind: 'start', id, name: e.description || e.subagentType, at }))
+      await (async () => {
+        const at = await $.clock.now()
+        const more = e as { background?: boolean; resume?: unknown; model?: string }
+        const step = stepAtSpawnIn(parsePlans((await read($, snapshot)).plans), await chosenSlug($), await read($, signals))
+        const list = await update($, agents, was =>
+          applyAgentEvent(was, { kind: 'start', id, name: e.description || e.subagentType, at, type: e.subagentType, model: more.model ?? started.model, isBackground: more.background === true, isResumed: Boolean(more.resume), step }),
+        )
+        const mine = list.find(agent => agent.id === id)
+        if (mine) await sayAgent($, 'start', agentStartToast(mine), at)
+      })().catch(() => undefined)
     }
 
     return started
@@ -3046,6 +3126,40 @@ export const register: Register = on => {
         {children}
       </Box>
     )
+
+    // The agent card, in the working session's own pane: over the step flow, or under the top cards where no plan
+    // is on screen. The working one's sign blinks as the pane redraws. A row is one value to a line — name and time,
+    // step, plan (when not the one on screen), tags, tool — so each reads at a glance in a narrow pane.
+    const agentBox = mirrored ? null : agentCard(team, at, formatDuration, Math.floor(at / REFRESH_MS), pickPlan(parsePlans(shot.plans), await chosenSlug($))?.slug ?? null)
+    const agentCardEl = agentBox
+          ? card(
+              <Box key="agent-card" flexDirection="column">
+                <Box flexDirection="row" justifyContent="space-between">
+                  <Text bold color="#4f8cff">
+                    {agentBox.title}
+                  </Text>
+                  {agentBox.ended ? <Text dimColor>{agentBox.ended}</Text> : null}
+                </Box>
+                {agentBox.rows.map(row => (
+                  <Box key={`agent-${row.id}`} flexDirection="column">
+                    <Box flexDirection="row" justifyContent="space-between">
+                      <Box flexDirection="row" gap={1}>
+                        <Text color={AGENT_COLOR[row.state]}>{row.sign}</Text>
+                        <Text bold>{row.name}</Text>
+                      </Box>
+                      <Text dimColor>{row.time}</Text>
+                    </Box>
+                    <Text color="#4f8cff">{`  ${row.step}`}</Text>
+                    {row.plan ? <Text color="#4f8cff">{`  ${row.plan}`}</Text> : null}
+                    {row.tagLine ? <Text dimColor>{`  ${row.tagLine}`}</Text> : null}
+                    {row.tool ? <Text dimColor>{`  ${row.tool}`}</Text> : null}
+                  </Box>
+                ))}
+                {agentBox.more ? <Text dimColor>{agentBox.more}</Text> : null}
+              </Box>,
+              '#4f8cff',
+            )
+          : null
 
     // The jobs still running (with their progress) and what finished lately; a step's own live view is in its detail.
     const nowCard = (step: { number: number; name: string } | null) => {
@@ -4007,6 +4121,7 @@ export const register: Register = on => {
           {turnCardEl}
           <Text bold>SCV 대시보드</Text>
           {topCards(sections)}
+          {agentCardEl}
           <Text dimColor>이 폴더에 진행 중인 SCV 계획이 없습니다. /scv:promote 로 계획을 만들면 여기에 보입니다.</Text>
           <Text dimColor>{`확인한 곳: ${shot.cwd || '(작업 폴더 모름)'}/scv/promote`}</Text>
           {sections.includes('words') ? wordsCard() : null}
@@ -4018,7 +4133,8 @@ export const register: Register = on => {
     // The steps running behind the conversation: such a step stays in progress when the turn ends, and says so.
     // A step that said so counts as running there only while work that is its own still runs.
     // Each job still running is given to one such step, of whichever plan: the others do not run there.
-    const owners = ownersOf(reported, board, team.length, state.background === true)
+    const atWork = agentsAtWork(team).length
+    const owners = ownersOf(reported, board, atWork, state.background === true)
     const behind = liveBehind(owners, plan.slug)
     // The steps to confirm: reported as started or blocked, then quiet while a later step moved on.
     const zone = offsetAt(at)
@@ -4029,7 +4145,7 @@ export const register: Register = on => {
     const run = runFor(plan, allRuns)
     const rows = mergeTests(plan, run)
     const blocks = findBlocks(derived.stages, run, asked, asking, halted)
-    const turn = turnStateOf({ isWorking: state.isWorking, hasEnded: state.hasEnded === true, blocks, agents: team.length, background: state.background === true, jobs: board.jobs.length + board.extra })
+    const turn = turnStateOf({ isWorking: state.isWorking, hasEnded: state.hasEnded === true, blocks, agents: atWork, background: state.background === true, jobs: board.jobs.length + board.extra })
     const stages = applyTurn(applyBlocks(derived.stages, blocks), turn, behind)
     const wordOf = (state: StageState, i: number) => (state === 'doing' ? doingWord(behind.includes(i + 1)) : STATE_LABEL[state])
     // Under a step in progress: when its last signal came and what it said. Under a step to confirm: since when.
@@ -4314,7 +4430,6 @@ export const register: Register = on => {
           formatDuration,
         )
       : null
-    const agentRows = agentLines(team, at, formatDuration)
 
     if (Svg && proof && bigFile && bigPicture && bigAt !== null && focusedStage && focused !== null) {
       const shown = proof.files.filter(isDrawable)
@@ -4482,6 +4597,7 @@ export const register: Register = on => {
           : null}
 
         {isNowFirst ? nowEl : null}
+        {agentCardEl}
         {card(
           <>
             <Box flexDirection="row" justifyContent="space-between">
@@ -4727,9 +4843,6 @@ export const register: Register = on => {
             {todo.length > 0 ? (
               <Text dimColor>{`할 일 ${doneTasks}/${todo.length}${doingTask ? ` · ${doingTask.subject}` : ''}`}</Text>
             ) : null}
-            {agentRows.map(line => (
-              <Text dimColor>{`└ ${line}`}</Text>
-            ))}
           </>,
           '#4f8cff',
         )}
