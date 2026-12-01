@@ -1295,8 +1295,10 @@ test('work-view T6 에이전트 2개가 동시에 도구를 쓰면 메인 줄과
   const drawn = await drawnText($)
 
   expect(drawn).toContain('단계: a')
-  expect(drawn).toContain('A · Grep: alert')
-  expect(drawn).toContain('B · Bash: 시험 돌리기')
+  // since the agent card (0.13.0) an agent's name and its tool are lines of the card's row
+  expect(drawn).toContain('서브에이전트 2개 일하는 중')
+  expect(drawn).toContain('  Grep: alert')
+  expect(drawn).toContain('  Bash: 시험 돌리기')
 })
 
 test('work-view T7 에이전트가 끝나면 그 줄이 사라진다', async ($, on) => {
@@ -1311,8 +1313,10 @@ test('work-view T7 에이전트가 끝나면 그 줄이 사라진다', async ($,
   await $.turn.complete({ turnId: 'a1', answer: '', durationMs: 1, isAborted: false, reason: 'answer', agentId: 'ag-A' } as never)
   const drawn = await drawnText($)
 
-  expect(drawn).not.toContain('A · Grep')
-  expect(drawn).toContain('B · 준비 중')
+  // since the agent card (0.13.0) the ended agent's tool line goes, and its row stays a while with how it ended
+  expect(drawn).not.toContain('Grep: alert')
+  expect(drawn).toContain('서브에이전트 1개 일하는 중')
+  expect(drawn).toContain('  준비 중')
 })
 
 test('work-view T8 에이전트가 6개면 5줄과 +1개 더', async ($, on) => {
@@ -1345,11 +1349,12 @@ test('work-view T9 에이전트 안 도구가 메인 줄을 덮어쓰지 않는�
   await $.tool.call({ tool: 'Edit', file_path: '/work/view.tsx', old_string: 'a', new_string: 'b' })
 
   expect(seen[0]).toContain('Edit: view.tsx')
-  expect(seen[0]).toContain('A · Read: notes.md')
+  // since the agent card (0.13.0) the agent's tool is a line of its row in the card
+  expect(seen[0]).toContain('  Read: notes.md')
 
   await agentTool($, 'ag-A', 'Grep', { pattern: 'x' })
   const after = await drawnText($)
-  expect(after).toContain('A · Grep: x')
+  expect(after).toContain('  Grep: x')
   // the 'now' line reads '<tool>: <target> · <time>'; the agent's Grep must not become it
   expect(after).not.toContain('"Grep: x ·')
 })
@@ -10768,4 +10773,223 @@ test('version T11 진행 중인 계획이 없는 세션의 글 상태', async ($
   await settle()
 
   expect((await $.command.run({ command: 'scv-now', args: '' } as never)).text).toContain('계획  진행 중인 계획 없음')
+})
+
+// ── agent card · start and end toasts ─────────────────────────────────────────
+
+import { AGENT_LINE_ROOM, AGENT_ROWS, agentBatchToast, agentCard, agentEndToast, agentEnded, agentStartToast, agentsAtWork, outcomeOf, pruneAgents, shortModel, stepAtSpawn, stepAtSpawnIn, toastGate } from './model'
+
+const CARD_STEPS = ['[x] a', '[x] b', '[~] c', 'd']
+const cardPlan = (steps = CARD_STEPS, status = 'in_progress') => parsePlans([{ slug: 'a', ...plan({ title: 'p', status, steps }) }] as never)[0]
+// A subagent as the Agent tool starts it: its task's short name, its type and model, behind the conversation; the
+// prompt is one the pane must never show.
+const SECRET = '비밀 프롬프트'
+const spawnMore = ($: Engine, description: string, more: Record<string, unknown> = {}) =>
+  $.agent.spawn({ tool_use_id: `u-${description}`, prompt: SECRET, description, subagentType: 'Explore', model: 'haiku', parentModel: 'm', background: true, fork: false, ...more } as never)
+const agentTurnEnd = ($: Engine, agentId: string) => $.turn.complete({ turnId: `t-${agentId}`, answer: '', durationMs: 1, isAborted: false, reason: 'answer', agentId } as never)
+const agentToasts = (kit: { toasts: string[] }) => kit.toasts.filter(one => one.includes('서브에이전트'))
+
+test('agent-card T1 시작될 때 진행 중이던 단계를 고른다', () => {
+  const said = (step: number, at: number) => ({ plan: 'a', step, state: 'doing' as const, note: '', at })
+  expect(stepAtSpawn(cardPlan(), [])).toEqual({ number: 3, name: 'c' })
+  // two in progress: the one Claude last reported as started
+  expect(stepAtSpawn(cardPlan(['[x] a', '[~] b', '[~] c', 'd']), [said(2, 5), said(3, 9)])).toEqual({ number: 3, name: 'c' })
+  expect(stepAtSpawn(cardPlan(['[x] a', '[~] b', '[~] c', 'd']), [said(2, 9), said(3, 5)])).toEqual({ number: 2, name: 'b' })
+  // a step only a signal started counts; a plan not being worked on has none, and no plan has none
+  expect(stepAtSpawn(cardPlan(['[x] a', 'b', 'c', 'd']), [said(3, 7)])?.number).toBe(3)
+  expect(stepAtSpawn(cardPlan(['a', 'b'], 'planned'), [])).toBe(null)
+  expect(stepAtSpawn(undefined, [])).toBe(null)
+
+  // across the plans: the step of the plan being worked on now (the newest signal's), not of the plan on screen —
+  // seen in the real pane 2026-12-01, where the plan on screen had no step in progress and the row said 단계 밖
+  const two = parsePlans([
+    { slug: 'a', ...plan({ title: '화면의 계획', status: 'in_progress', steps: ['[x] a', '[x] b'] }) },
+    { slug: 'b', ...plan({ title: '일하는 계획', status: 'in_progress', steps: ['[x] a', 'b', 'c'] }) },
+  ] as never)
+  const saidIn = { plan: 'b', step: 2, state: 'doing' as const, note: '', at: 9 }
+  expect(stepAtSpawnIn(two, 'a', [saidIn])).toEqual({ number: 2, name: 'b', plan: 'b', title: '일하는 계획' })
+  // no signal anywhere: the plan on screen's own step in progress, and none when it has none
+  expect(stepAtSpawnIn([cardPlan()].filter(Boolean) as never, 'a', [])).toEqual({ number: 3, name: 'c', plan: 'a', title: 'p' })
+  expect(stepAtSpawnIn(two, 'a', [])).toBe(null)
+  // the row names the plan, on a line of its own, only when it is not the one on screen
+  const inB = applyAgentEvent([], { kind: 'start', id: 'x', name: 'A', at: 1, type: 'Explore', step: { number: 2, name: 'b', plan: 'b', title: '일하는 계획' } })
+  const lines = (shown?: string) => {
+    const row = agentCard(inB, 2, formatDuration, 0, shown)?.rows[0]
+
+    return [row?.step, row?.plan, row?.tagLine, row?.tool]
+  }
+  expect(lines('a')).toEqual(['2단계 · b', '계획: 일하는 계획', '[Explore]', '준비 중'])
+  expect(lines('b')).toEqual(['2단계 · b', null, '[Explore]', '준비 중'])
+  expect(lines()).toEqual(['2단계 · b', null, '[Explore]', '준비 중'])
+  // a long step name (or plan name) is cut so its line stays one line
+  const long = applyAgentEvent([], { kind: 'start', id: 'y', name: 'B', at: 1, step: { number: 6, name: '가'.repeat(40), plan: 'b', title: '나'.repeat(40) } })
+  const longRow = agentCard(long, 2, formatDuration, 0, 'a')?.rows[0]
+  expect(longRow?.step).toBe(`6단계 · ${'가'.repeat(AGENT_LINE_ROOM - 1)}…`)
+  expect(longRow?.plan).toBe(`계획: ${'나'.repeat(AGENT_LINE_ROOM - 1)}…`)
+  expect(longRow?.tagLine).toBe(null)
+})
+
+test('agent-card T2 시작한 에이전트를 종류 · 모델 · 뒤에서 · 재개 · 단계와 함께 적는다', () => {
+  const step = { number: 3, name: 'c' }
+  const one = applyAgentEvent([], { kind: 'start', id: 'x', name: '테스트 조사', at: 100, type: 'Explore', model: 'claude-haiku-5-5', isBackground: true, isResumed: false, step })
+  expect(one).toEqual([{ id: 'x', name: '테스트 조사', tool: '', target: '', at: 100, type: 'Explore', model: 'haiku-5-5', isBackground: true, step, startedAt: 100, outcome: null, endedAt: null }])
+  expect(shortModel('haiku')).toBe('haiku')
+  // the run goes on again under its id: it works again and says so; the step it first started in stays
+  const ended = agentEnded(one, 'x', 'done', 148)
+  const again = applyAgentEvent(ended, { kind: 'start', id: 'x', name: '', at: 300, isResumed: true, step: { number: 4, name: 'd' } })
+  expect(again).toHaveLength(1)
+  expect([again[0]?.isResumed, again[0]?.outcome, again[0]?.step, again[0]?.startedAt, again[0]?.name]).toEqual([true, null, step, 300, '테스트 조사'])
+  // in the app the subagent's own turn starts before its spawn is told: the record made then (no name, no step)
+  // takes the name and the step the spawn names, and keeps when it started — seen in the real pane 2026-12-01
+  const early = applyAgentEvent([], { kind: 'start', id: 'z', name: '', at: 5 })
+  const told = applyAgentEvent(early, { kind: 'start', id: 'z', name: '조사', at: 9, type: 'Explore', step })
+  expect([told[0]?.name, told[0]?.type, told[0]?.step, told[0]?.startedAt]).toEqual(['조사', 'Explore', step, 5])
+  // a start with nothing beside the name is what it always was, plus when it started and no step
+  expect(applyAgentEvent([], { kind: 'start', id: 'y', name: 'B', at: 7 })).toEqual([{ id: 'y', name: 'B', tool: '', target: '', at: 7, step: null, startedAt: 7, outcome: null, endedAt: null }])
+})
+
+test('agent-card T3 끝난 에이전트는 지우지 않고 결과와 걸린 시간으로 남는다', () => {
+  expect(['completed', 'failed', 'killed', 'idle', 'waiting', 'running', undefined].map(outcomeOf)).toEqual(['done', 'failed', 'stopped', 'idle', 'idle', 'done', 'done'])
+  const one = applyAgentEvent(applyAgentEvent([], { kind: 'start', id: 'x', name: 'A', at: 1_000_000 }), { kind: 'tool', id: 'x', tool: 'Grep', target: 'alert', at: 1_010_000 })
+  const signs = (['done', 'failed', 'stopped', 'idle'] as const).map(outcome => agentCard(agentEnded(one, 'x', outcome, 1_048_000), 1_050_000, formatDuration)?.rows[0])
+  expect(signs.map(row => row?.sign)).toEqual(['✓', '✗', '■', '◌'])
+  expect(signs.map(row => row?.time)).toEqual(['끝 · 48초', '실패 · 48초', '멈춤 · 48초', '쉬는 중'])
+  expect(signs.map(row => row?.tool)).toEqual([null, null, null, null])
+  // an agent the pane never saw start is not made up; a tool used after an end is that agent at work again
+  expect(agentEnded(one, 'nobody', 'done', 5)).toEqual(one)
+  expect(applyAgentEvent(agentEnded(one, 'x', 'idle', 1_048_000), { kind: 'tool', id: 'x', tool: 'Read', target: 'a.md', at: 1_060_000 })[0]?.outcome).toBe(null)
+  // one kept in the card after its turn ended is not running work: whose turn it is and what a clear carries over count only those at work
+  expect(agentsAtWork(one).map(agent => agent.id)).toEqual(['x'])
+  expect((['done', 'failed', 'stopped', 'idle'] as const).map(outcome => agentsAtWork(agentEnded(one, 'x', outcome, 1_048_000)).length)).toEqual([0, 0, 0, 0])
+})
+
+test('agent-card T4 오래된 줄을 지운다', () => {
+  const now = 10_000_000
+  const made = (id: string, outcome: 'done' | 'idle' | null, ago: number) => ({ id, name: id, tool: '', target: '', at: 0, startedAt: 0, outcome, endedAt: outcome ? now - ago : null })
+  const list = [made('e10', 'done', 10_000), made('e20', 'done', 20_000), made('e30', 'done', 30_000), made('e70', 'done', 70_000), made('i5', 'idle', 300_000), made('i11', 'idle', 660_000), made('w', null, 0)]
+  expect(pruneAgents(list, now).map(one => one.id)).toEqual(['e10', 'e20', 'e30', 'i5', 'w'])
+  // the newest three ended ones stay, and nothing leaving gives the same list back
+  expect(pruneAgents([made('e40', 'done', 40_000), ...list], now).map(one => one.id)).toEqual(['e10', 'e20', 'e30', 'i5', 'w'])
+  const calm = [made('w', null, 0), made('e10', 'done', 10_000)]
+  expect(pruneAgents(calm, now)).toBe(calm)
+  // the card draws five rows and counts the rest
+  const many = Array.from({ length: AGENT_ROWS + 2 }, (_, i) => made(`w${i}`, null, 0))
+  expect([agentCard(many, now, formatDuration)?.rows.length, agentCard(many, now, formatDuration)?.more]).toEqual([AGENT_ROWS, '+2개 더'])
+  expect(agentCard([], now, formatDuration)).toBe(null)
+})
+
+test('agent-card T5 에이전트 칸이 단계 흐름 위에 그려지고 줄마다 값이 보인다', async ($, on) => {
+  engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: CARD_STEPS }) })
+  agentEngine(on)
+  on('tool.call', () => ({ result: {} }))
+  await start($)
+  await spawnMore($, '테스트 조사')
+  await agentTool($, 'ag-테스트 조사', 'Grep', { pattern: 'alert' })
+  const drawn = await drawnText($)
+  const at = (word: string) => drawn.indexOf(word)
+
+  expect(at('서브에이전트 1개 일하는 중')).toBeGreaterThan(-1)
+  expect(at('서브에이전트 1개 일하는 중')).toBeLessThan(at('단계 흐름'))
+  // a row is one value to a line — name and time, step, tags, tool (the user, on the real pane: 개행 해라)
+  for (const word of ['"테스트 조사"', '"  3단계 · c"', '"  [Explore] [haiku] [뒤에서]"', '"  Grep: alert"']) expect(drawn).toContain(word)
+  expect(at('"테스트 조사"')).toBeLessThan(at('"  3단계 · c"'))
+  expect(at('"  3단계 · c"')).toBeLessThan(at('"  [Explore] [haiku] [뒤에서]"'))
+  expect(at('"  [Explore] [haiku] [뒤에서]"')).toBeLessThan(at('"  Grep: alert"'))
+  // the plan on screen is the step's own plan: no plan line
+  expect(drawn).not.toContain('계획: p')
+  // the dim agent line of the top card is gone, a first start is not marked as a resume, and the prompt is nowhere
+  expect(drawn).not.toContain('└ 테스트 조사')
+  expect(drawn).not.toContain('[재개]')
+  expect(drawn).not.toContain(SECRET)
+})
+
+test('agent-card T5b 서브에이전트의 차례가 에이전트 시작보다 먼저 와도 단계 줄과 알림에 단계가 나온다', async ($, on) => {
+  mock.clock(on, { now: 1_000_000 })
+  const kit = engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: CARD_STEPS }) }, { at: 1_000_000 }, {}, true)
+  turnEngine(on)
+  // the engine as the app runs it: the subagent's first turn starts while the spawn is still being answered
+  on('agent.spawn', async (_, e) => {
+    const agentId = `ag-${(e as { description: string }).description}`
+    await $.turn.start({ text: 'look', turnId: `t-${agentId}`, agentId } as never)
+
+    return { model: 'm', agentId }
+  })
+  await start($)
+  await spawnMore($, '테스트 조사')
+  const drawn = await drawnText($)
+
+  expect(drawn).toContain('"테스트 조사"')
+  expect(drawn).toContain('  3단계 · c')
+  expect(drawn).not.toContain('단계 밖')
+  expect(agentToasts(kit)).toEqual(['SCV: 서브에이전트 시작 — 테스트 조사 · Explore · haiku · 3단계'])
+})
+
+test('agent-card T6 진행 중인 단계가 없으면 단계 밖, 서브에이전트가 없으면 칸이 없다', async ($, on) => {
+  engine(on, {})
+  agentEngine(on)
+  await start($)
+  expect(await drawnText($)).not.toContain('서브에이전트')
+  await spawnMore($, 'A', { resume: { agentId: 'ag-A' } })
+  const drawn = await drawnText($)
+
+  expect(drawn).toContain('서브에이전트 1개 일하는 중')
+  expect(drawn).toContain('  단계 밖')
+  expect(drawn).toContain('[재개]')
+})
+
+test('agent-card T7 · T8 끝난 에이전트가 끝 표시로 남았다가 1분 뒤 사라지고, 시작 · 끝 알림이 한 번씩 뜬다', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_000_000 })
+  const kit = engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: CARD_STEPS }) }, { at: 1_000_000 }, {}, true)
+  agentEngine(on)
+  turnEngine(on)
+  on('agent.list', () => ({ value: [{ id: 'ag-테스트 조사', description: '테스트 조사', type: 'Explore', status: 'completed' }] }) as never)
+  await start($)
+  await spawnMore($, '테스트 조사')
+  await clock.advance(48_000)
+  await agentTurnEnd($, 'ag-테스트 조사')
+  const ended = await drawnText($)
+
+  expect(ended).toContain('서브에이전트 일 끝')
+  expect(ended).toContain('끝 1')
+  expect(ended).toContain('끝 · 48초')
+  expect(ended).toContain('✓')
+  expect(agentToasts(kit)).toEqual(['SCV: 서브에이전트 시작 — 테스트 조사 · Explore · haiku · 3단계', 'SCV: 서브에이전트 끝 — 테스트 조사 · 48초'])
+  expect(kit.toasts.join('\n')).not.toContain(SECRET)
+  // the pane lets go of ended agents as it reads the project again (every 3 seconds): gone within 60 to 63 seconds
+  await clock.advance(57_000)
+  expect(await drawnText($)).toContain('끝 · 48초')
+  await clock.advance(7_000)
+  await settle()
+  expect(await drawnText($)).not.toContain('서브에이전트')
+  // a failed run says so; one that only waits between turns says nothing
+  const failed = agentEnded(applyAgentEvent([], { kind: 'start', id: 'x', name: 'B', at: 0 }), 'x', 'failed', 5_000)[0]
+  const waiting = agentEnded(applyAgentEvent([], { kind: 'start', id: 'x', name: 'B', at: 0 }), 'x', 'idle', 5_000)[0]
+  expect(failed && agentEndToast(failed, formatDuration)).toBe('SCV: 서브에이전트 실패 — B · 5초')
+  expect(waiting && agentEndToast(waiting, formatDuration)).toBe(null)
+  expect(failed && agentStartToast({ ...failed, isResumed: true })).toBe('SCV: 서브에이전트 재개 — B')
+})
+
+test('agent-card T9 알림이 몰리면 하나로 묶는다', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_000_000 })
+  const kit = engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: CARD_STEPS }) }, { at: 1_000_000 }, {}, true)
+  agentEngine(on)
+  await start($)
+  for (const name of ['1', '2', '3', '4', '5']) await spawnMore($, name)
+  expect(agentToasts(kit)).toHaveLength(3)
+  await clock.advance(10_000)
+  await settle()
+
+  expect(agentToasts(kit)).toHaveLength(4)
+  expect(agentToasts(kit).at(-1)).toBe('SCV: 서브에이전트 2개 시작')
+  expect([toastGate([], 100), toastGate([1, 2], 100), toastGate([1, 2, 3], 100), toastGate([1, 2, 3], 20_000)]).toEqual(['single', 'single', 'hold', 'single'])
+  expect(agentBatchToast('end', 4)).toBe('SCV: 서브에이전트 4개 끝')
+})
+
+test('agent-card T10 거울 세션에는 칸도 알림도 없다', async ($, on) => {
+  agentEngine(on)
+  const kit = await startViewer($, on)
+  await spawnMore($, 'A')
+
+  expect(await drawnText($)).not.toContain('서브에이전트')
+  expect(agentToasts(kit as never)).toEqual([])
 })

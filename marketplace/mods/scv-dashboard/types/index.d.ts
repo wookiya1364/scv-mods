@@ -114,7 +114,28 @@ export type Permit = { tool: string; target: string; at: number }
 export type Stopped = { why: 'error' | 'refusal'; at: number }
 
 // A subagent at work: its name and the last tool it used, since when.
-export type AgentState = { id: string; name: string; tool: string; target: string; at: number }
+// How a subagent's run stands once its turn ended: finished, failed, stopped, or between turns (a teammate that waits).
+export type AgentOutcome = 'done' | 'failed' | 'stopped' | 'idle'
+
+// One subagent as the pane keeps it: what it is called and the tool it last used (at: when), and — since the agent
+// card — its type and model, whether it runs behind the conversation, whether it was resumed, the plan step in
+// progress when it started (null: none was), when it started, and how and when its run ended.
+export type AgentState = {
+  id: string
+  name: string
+  tool: string
+  target: string
+  at: number
+  type?: string
+  model?: string
+  isBackground?: boolean
+  isResumed?: boolean
+  // plan · title: the plan the step belongs to (absent where the start named none).
+  step?: { number: number; name: string; plan?: string; title?: string } | null
+  startedAt?: number
+  outcome?: AgentOutcome | null
+  endedAt?: number | null
+}
 
 // The moment the person last sent a message, and which steps of the plan on screen were done then.
 export type Since = { at: number; slug: string; doneSteps: number[] }
