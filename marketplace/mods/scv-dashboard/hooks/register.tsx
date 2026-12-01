@@ -2180,7 +2180,7 @@ const pressGear = async ($: Api, name: string, from: GearFrom, canType: boolean)
   if (gear.mark === 'judge') return 'chat'
   const asked = await readGearAsk($, shot, name)
   if (!asked) return 'chat'
-  const plan = runPlan({ mark: gear.mark, args: asked.args, hasInput: asked.hasInput, chosen: null, canType })
+  const plan = runPlan({ mark: gear.mark, isConfirmOff: gear.isConfirmOff, args: asked.args, hasInput: asked.hasInput, chosen: null, canType })
   if (plan === 'chat') return plan
   await update($, paneNote, () => null)
   // used: it moves to the front of the list, so its line (and the block opened under it) is among those shown
@@ -2212,7 +2212,7 @@ const submitValues = async ($: Api, name: string, given?: { values: Record<strin
   const typed = given ? given.values : (typedValues.get(name) ?? {})
   const chosen = Object.fromEntries(asked.args.filter(arg => arg.isOpen).map(arg => [arg.name, typed[arg.name] ?? form.picked[arg.name] ?? arg.value]))
   const input = asked.hasInput ? (given ? given.input : (typed[DATA_FIELD] ?? '')) : ''
-  const plan = runPlan({ mark: gear.mark, args: asked.args, hasInput: asked.hasInput, chosen, canType: true })
+  const plan = runPlan({ mark: gear.mark, isConfirmOff: gear.isConfirmOff, args: asked.args, hasInput: asked.hasInput, chosen, canType: true })
   if (plan === 'confirm') return openConfirm($, shot, name, form.from, chosen, input)
   const argv = plan === 'run' ? gearRunArgv(shot.core, name, chosen, asked.args) : null
   if (argv) await beginRun($, { name, from: form.from, first: { argv, input }, wait: null, teeth: [] })
@@ -3783,6 +3783,7 @@ export const register: Register = on => {
                     <Button key={`gear-open-${row.name}`} plain onPress={() => void openGearLine(row.name).catch(() => undefined)}>
                       {`${isOpen ? '▾' : '▸'} ${row.title}${isRunningSomewhere ? ' · 돌리는 중' : ''}`}
                     </Button>
+                    {row.tag ? [<Text key={`gear-tag-${row.name}`} color="#d29922">{` · ${row.tag}`}</Text>] : []}
                   </Box>
                   <Box flexDirection="row">
                     {!hasControls

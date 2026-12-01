@@ -3360,7 +3360,7 @@ test('a dictionary that is the source: the functions a step writes are the dicti
 })
 
 // ── pane 0.3.0: cards on top · the fold · ask mode · gears ──────────────────────
-import { askModeView, gearCommand, gearLaunchArgv, gearRows, gearRunArgv, paneSections, parseAskMode, parseGears, pluginRoot } from './model'
+import { askModeView, gearCommand, gearConfirmOff, gearLaunchArgv, gearRows, gearRunArgv, paneSections, parseAskMode, parseGears, pluginRoot } from './model'
 
 const CORE_DIR = '/home/u/.claude/plugins/cache/scv-claude-code/scv/0.102.0'
 const INSTALLED = JSON.stringify({ plugins: { 'scv@scv-claude-code': [{ scope: 'user', installPath: CORE_DIR }], 'other@x': [{ scope: 'user', installPath: '/x' }] } })
@@ -3477,7 +3477,7 @@ test('pane T18b 본체 설치를 못 찾으면 명령을 돌리지 않고 입력
 
 test('pane T19 기어 목록 — 기어만(톱니 제외), 접힌 줄은 역할 문장, 펼치면 이름 · 값 · 정할 값', async ($, on) => {
   expect(parseGears(GEAR_INDEX).map(one => one.name)).toEqual(['group-subjects', 'make-list', 'release-ci'])
-  expect(parseGears(GEAR_INDEX)[2]).toEqual({ name: 'release-ci', mark: 'effect', takes: 'none', gives: 'verdict', does: '릴리스 전 CI 를 다 돌림', args: ['repo=core', 'os=mac', 'jobs=4'], words: ['릴리스'] })
+  expect(parseGears(GEAR_INDEX)[2]).toEqual({ name: 'release-ci', mark: 'effect', takes: 'none', gives: 'verdict', does: '릴리스 전 CI 를 다 돌림', args: ['repo=core', 'os=mac', 'jobs=4'], words: ['릴리스'], isConfirmOff: false })
   expect(parseGears(null)).toEqual([])
   const kit = engine(on, {})
   withProject(kit)
@@ -3538,6 +3538,37 @@ test('pane T20 기어 줄의 버튼 — 창이 돌릴 수 있으면 [실행], �
   expect(kit.runs.filter(one => one.argv[1]?.endsWith('/gear.sh'))).toHaveLength(0)
   expect(kit.spawns).toHaveLength(0)
   await ui.unmount()
+})
+
+test('pane T19c 확인 없이 도는 기어는 접힌 줄에 꼬리표가, 펼친 칸에 설명 줄이 보인다', async ($, on) => {
+  const kit = engine(on, {})
+  withProject(kit, { index: ['deploy\tgear\toutward\ttext\ttext\t시험 서버에 배포\t배포\t\tconfirm=none', 'push-it\tgear\toutward\ttext\ttext\t저장소에 올림\t'].join('\n') })
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const folded = await drawnText($)
+
+  // the tag is its own piece of text beside the gear's line: one gear has it, so it is drawn once
+  expect(folded).toContain('시험 서버에 배포')
+  expect(folded.split(' · 확인 없이').length - 1).toBe(1)
+  await ui.press({ key: 'gear-open-deploy' })
+  expect(await drawnText($)).toContain('밖으로 나감 — 확인 없이 돎(기어 글의 confirm: none)')
+  await ui.press({ key: 'gear-open-deploy' })
+  await ui.press({ key: 'gear-open-push-it' })
+  expect(await drawnText($)).toContain('밖으로 나감 — 돌리기 전에 확인')
+  await ui.unmount()
+})
+
+test('pane T20b 확인 없이 도는 기어 — 사전 줄의 끝 칸(confirm=none)을 읽어 꼬리표와 설명 줄에 보인다', () => {
+  // core 0.113.0+: a gear whose own file carries `confirm: none` gets a ninth column; the eighth (arguments) may be empty
+  const index = ['deploy\tgear\toutward\ttext\ttext\t시험 서버에 배포\t배포\t\tconfirm=none', 'push\tgear\toutward\ttext\ttext\t올린다\t', 'calm\tgear\teffect\ttext\ttext\t파일만\t\t\tconfirm=none'].join('\n')
+  expect(gearConfirmOff('deploy\tgear\toutward\ttext\ttext\t시험 서버에 배포\t배포\t\tconfirm=none'.split('\t'))).toBe(true)
+  expect(gearConfirmOff('push\tgear\toutward\ttext\ttext\t올린다\t'.split('\t'))).toBe(false)
+  expect(gearConfirmOff('x\tgear\toutward\ttext\ttext\t올린다\t\tconfirm=none'.split('\t'))).toBe(false)
+  expect(parseGears(index).map(one => one.isConfirmOff)).toEqual([true, false, true])
+  const rows = gearRows(parseGears(index), true)
+  expect(rows.map(one => one.tag)).toEqual(['확인 없이', null, null])
+  expect(rows.map(one => one.markLine)).toEqual(['밖으로 나감 — 확인 없이 돎(기어 글의 confirm: none)', '밖으로 나감 — 돌리기 전에 확인', '이 컴퓨터에 영향 있음'])
+  expect(rows.map(one => one.direct)).toEqual(['run', 'run', 'run'])
 })
 
 // 0.4.0: a run from the pane is read as it runs (no 30-second limit), under the fixed launcher
@@ -4146,6 +4177,11 @@ test('direct T8 누른 뒤 할 일을 정한다 — 바로 실행 · 값 칸 · 
   expect(runPlan({ mark: 'effect', ...none })).toBe('run')
   expect(runPlan({ mark: 'effect', ...none, args: pick })).toBe('values')
   expect(runPlan({ mark: 'outward', ...none })).toBe('confirm')
+  // the gear's own file carries `confirm: none`: no question, the run starts — a judgment step still goes to the conversation
+  expect(runPlan({ mark: 'outward', ...none, isConfirmOff: true })).toBe('run')
+  expect(runPlan({ mark: 'outward', ...none, isConfirmOff: true, args: pick })).toBe('values')
+  expect(runPlan({ mark: 'outward', ...none, isConfirmOff: true, args: pick, chosen: { os: 'mac' } })).toBe('run')
+  expect(runPlan({ mark: 'judge', ...none, isConfirmOff: true })).toBe('chat')
   expect(runPlan({ mark: 'judge', ...none })).toBe('chat')
   // a surface with no field: buttons still work there, a value to type (or data to put in) goes to the conversation
   expect(runPlan({ mark: 'effect', ...none, args: pick, canType: false })).toBe('values')
