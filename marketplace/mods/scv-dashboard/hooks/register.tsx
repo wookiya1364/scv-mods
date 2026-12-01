@@ -2,9 +2,31 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderChildren } from 'claude-code'
 
 import type { ActNote, AgentState, BigProof, CardExtra, DoneEntry, Evidence, Expanded, GearAsks, GearForm, GearRun, GearRunFile, GearWait, GearsView, JobBoard, Live, Mirror, Permit, Plan, PlanFile, Since, Snapshot, StageState, StepFunctions, StepSignal, Stopped, TestRun, UsageLimit, ViewPicks, Viewers, WordsView, WorkEntry, OpenQuestion } from '../types'
-import type { FileFact, MirrorAct } from './model'
+import type { FileFact, MirrorAct, UpdateRun, Versions } from './model'
 import { LANG_OPTIONS, cleanLang, langChoice, langFromSettings, langSaveArgv, packFile, packFor, packRequest, parsePack, sayElements, toLang } from './lang'
 import {
+  NO_VERSIONS,
+  NO_UPDATE_RUN,
+  VERSION_CHECK_MS,
+  UPDATE_TIMEOUT_MS,
+  VERSION_READ_TIMEOUT_MS,
+  RELOAD_COMMAND,
+  RELOAD_FILL,
+  manifestVersion,
+  parseUpdateCheck,
+  latestTagVersion,
+  versionsOf,
+  versionRow,
+  versionText,
+  newVersionNotice,
+  updateCheckArgv,
+  updateArgv,
+  panelTagsArgv,
+  parseUpdateResult,
+  reloadOutcome,
+  reloadFallback,
+  nowPlanOf,
+  nowText,
   STEP_TOOL,
   CARD_TOOL,
   joinViewOf,
@@ -390,6 +412,12 @@ const place = atom({ plugin: 'scv-dashboard', key: 'place' } as const, NO_PLACE 
 // The branches to pick from, while the person has the branch line open; and what the last change came to.
 const branchPick = atom({ plugin: 'scv-dashboard', key: 'branchPick' } as const, null as string[] | null)
 const placeNote = atom({ plugin: 'scv-dashboard', key: 'placeNote' } as const, null as string | null)
+
+// SCV's and the pane's versions (the ones running, and the newest released), and what the update button is doing.
+const versions = atom({ plugin: 'scv-dashboard', key: 'versions' } as const, NO_VERSIONS as Versions)
+const updateRun = atom({ plugin: 'scv-dashboard', key: 'updateRun' } as const, NO_UPDATE_RUN as UpdateRun)
+// The mark of the newer release the person was last told of, kept across sessions: a release is announced once.
+const NOTICE_KEY = 'scv-dashboard:versionNotice'
 const lightRun = { pending: false, kind: 'summary' as 'records' | 'summary', lastAt: 0, isClearing: false, isCleared: false }
 // The background work the engine named as in flight at the main conversation's stops, as this copy of the module
 // heard it: what tells an end nobody heard, before a clear.
@@ -944,6 +972,115 @@ const staleTextOf = async ($: Api, shot: Snapshot, plans: readonly Plan[]) => {
         }),
       })),
   )
+}
+
+// ── version row · update · reload ────────────────────────────────────────────
+
+// The module's own: an update running (a second press starts none), and the engine's refusal of the reload command
+// run by a mod, seen once in this load (the next press goes straight to the prompt box, with no second refusal line
+// in the conversation). A reload starts both over.
+const updateBusy = { isOn: false }
+const reloadSeen = { isRefused: false }
+
+// The versions running now, from the two manifests on disk (no command runs): SCV's where it is installed, the
+// pane's own. A newest version looked up before is kept while the running one is the same.
+const readVersionsNow = async ($: Api) => {
+  const core = (await read($, snapshot)).core
+  const scvNow = core ? manifestVersion(await readText($, `${core}/.claude-plugin/plugin.json`)) : null
+  const panelNow = manifestVersion(await readText($, `${$.plugin.root}/.claude-plugin/plugin.json`))
+  await update($, versions, was => ({
+    scv: { now: scvNow, latest: was.scv.now === scvNow ? was.scv.latest : null },
+    panel: { now: panelNow, latest: was.panel.now === panelNow ? was.panel.latest : null },
+    checkedAt: was.checkedAt,
+  }))
+}
+
+// The newest released versions: SCV's from its update engine's diagnosis, the pane's from its release tags. Only in
+// a session that read a running version — else there is no row to show them in, and no command runs. One that
+// could not be read (no network) keeps what was read before. A newer release not said yet is announced once.
+const checkLatest = async ($: Api) => {
+  const was = await read($, versions)
+  if (!was.scv.now && !was.panel.now) return was
+  const core = (await read($, snapshot)).core
+  const [scvRan, panelRan] = await Promise.all([
+    was.scv.now && core ? $.process.run(updateCheckArgv(core), { timeoutMs: VERSION_READ_TIMEOUT_MS }).catch(() => undefined) : undefined,
+    was.panel.now ? $.process.run(panelTagsArgv(), { timeoutMs: VERSION_READ_TIMEOUT_MS }).catch(() => undefined) : undefined,
+  ])
+  const scvLatest = scvRan?.exitCode === 0 ? (parseUpdateCheck(scvRan.stdout)?.latest ?? null) : null
+  const panelLatest = panelRan?.exitCode === 0 ? latestTagVersion(panelRan.stdout) : null
+  const at = await $.clock.now()
+  const next = await update($, versions, one => versionsOf({ now: one.scv.now, latest: scvLatest ?? one.scv.latest }, { now: one.panel.now, latest: panelLatest ?? one.panel.latest }, at))
+  const kept = await $.store.get(NOTICE_KEY).catch(() => undefined)
+  const notice = newVersionNotice(next, typeof kept === 'string' ? kept : null)
+  if (notice) {
+    await $.store.set(NOTICE_KEY, notice.key).catch(() => undefined)
+    $.ui.toast((await sayOf($))(notice.text))
+  }
+
+  return next
+}
+
+// The dimmed update button: looks the newest versions up now, and says what it found.
+const pressCheck = async ($: Api) => {
+  if (updateBusy.isOn) return
+  updateBusy.isOn = true
+  try {
+    await update($, updateRun, () => ({ state: 'checking' as const, note: null }))
+    const next = await checkLatest($)
+    const isRead = Boolean((next.scv.now && next.scv.latest) || (next.panel.now && next.panel.latest))
+    await update($, updateRun, () => ({ state: 'idle' as const, note: versionRow(next, NO_UPDATE_RUN)?.isOn ? null : isRead ? '최신 판입니다 — 방금 확인함' : '새 판을 확인하지 못함 — 네트워크를 확인하세요' }))
+  } finally {
+    updateBusy.isOn = false
+  }
+}
+
+// Reads the installed plugins again. The engine runs the reload command for a person, and may refuse it to a mod:
+// the command is run first, and only where its answer does not say it reloaded does the command go into an empty
+// prompt box for the person's Enter (a draft there is left alone). lead: what an update just did, said first.
+// After an update the row stays 'updated' until the reload happens: the update button does not light again for the
+// version already installed.
+const reloadNow = async ($: Api, lead: string | null = null) => {
+  const said = (line: string) => (lead ? `${lead} · ${line}` : line)
+  const rest = lead !== null || (await read($, updateRun)).state === 'updated' ? ('updated' as const) : ('idle' as const)
+  await update($, updateRun, one => ({ ...one, state: 'reloading' as const }))
+  const ran = reloadSeen.isRefused ? undefined : await $.command.run({ command: RELOAD_COMMAND }).catch(() => undefined)
+  if (reloadOutcome(ran?.text) === 'reloaded') return void (await update($, updateRun, () => ({ state: 'idle' as const, note: lead })))
+  reloadSeen.isRefused = true
+  const box = await $.prompt.read().catch(() => ({ text: '', cursor: 0 }))
+  const how = reloadFallback(box.text)
+  const filled = how.isFill ? await $.prompt.fill({ text: RELOAD_FILL, mode: 'replace' }).catch(() => ({ isFilled: false })) : { isFilled: false }
+  const line = how.isFill && !filled.isFilled ? `입력 칸에 넣지 못함 — ${RELOAD_FILL} 를 직접 치세요` : how.line
+  await update($, updateRun, () => ({ state: rest, note: said(line) }))
+  $.ui.toast((await sayOf($))(`SCV: ${line}`))
+}
+
+// The reload button.
+const pressReload = async ($: Api) => {
+  if (updateBusy.isOn) return
+  updateBusy.isOn = true
+  try {
+    await reloadNow($)
+  } finally {
+    updateBusy.isOn = false
+  }
+}
+
+// The update button: SCV's own update engine brings SCV and every installed mod up to date (what /scv:update runs);
+// when something moved to a newer version, the reload follows. A second press while it runs starts nothing.
+const pressUpdate = async ($: Api) => {
+  if (updateBusy.isOn) return
+  updateBusy.isOn = true
+  try {
+    const core = (await read($, snapshot)).core
+    if (!core) return void (await update($, updateRun, () => ({ state: 'idle' as const, note: 'SCV 가 설치된 곳을 찾지 못해 올리지 못함 — /scv:update 를 치세요' })))
+    await update($, updateRun, () => ({ state: 'updating' as const, note: null }))
+    const ran = await $.process.run(updateArgv(core), { timeoutMs: UPDATE_TIMEOUT_MS }).catch(() => undefined)
+    const result = parseUpdateResult(ran)
+    await update($, updateRun, () => ({ state: 'idle' as const, note: result.line }))
+    if (result.isChanged) await reloadNow($, result.line)
+  } finally {
+    updateBusy.isOn = false
+  }
 }
 
 const refresh = async ($: Api) => {
@@ -2202,6 +2339,7 @@ export const register: Register = on => {
     await $.command.register({ name: 'scv-panel', description: 'Open the SCV dashboard pane' })
     await $.command.register({ name: TALK_COMMAND, description: 'Show the last exchanges from before the conversation was cleared' })
     await $.command.register({ name: 'scv-mirror', description: "Draw another session's SCV pane here: /scv-mirror <address>, or /scv-mirror stop", argumentHint: '<address> | stop' })
+    await $.command.register({ name: 'scv-now', description: "Answer the SCV pane's state as text: versions, plan, context, folder", immediate: true })
     await $.tool.register(STEP_TOOL_SPEC).catch(() => undefined)
     await $.tool.register(CARD_TOOL_SPEC).catch(() => undefined)
     const more = await $.store.get(MORE_KEY).catch(() => undefined)
@@ -2225,6 +2363,14 @@ export const register: Register = on => {
       await $.process.run(['bash', `${first.core}/scripts/gear.sh`, 'index'], { ...(first.cwd ? { cwd: first.cwd } : {}), timeoutMs: 15_000 }).catch(() => undefined)
       await refresh($)
     }
+    // The version row: the running versions from disk now, the newest ones looked up behind the start and every
+    // half hour after. An update or a reload cut short by the reload itself leaves no state behind.
+    updateBusy.isOn = false
+    reloadSeen.isRefused = false
+    await update($, updateRun, () => NO_UPDATE_RUN)
+    await readVersionsNow($).catch(() => undefined)
+    void checkLatest($).catch(() => undefined)
+    $.clock.every(VERSION_CHECK_MS, () => void checkLatest($).catch(() => undefined))
     $.clock.every(REFRESH_MS, () => void refresh($).then(() => readJobTails($)).then(() => flushRuns($)).then(() => pushMirror($)).catch(() => undefined))
     void openPane($).catch(() => undefined)
 
@@ -2295,6 +2441,24 @@ export const register: Register = on => {
 
   on('command.run', { command: 'scv-dashboard' }, openByCommand)
   on('command.run', { command: 'scv-panel' }, openByCommand)
+
+  // The pane's state as text, for where the pane is not drawn (a phone on Remote Control); it answers mid-turn too.
+  on('command.run', { command: 'scv-now' }, async $ => {
+    const shot = await read($, snapshot)
+    const where = await read($, place)
+    const context = contextLine((await read($, contextFill)) ?? null)
+
+    return {
+      text: nowText({
+        version: versionText(await read($, versions)),
+        plan: nowPlanOf(parsePlans(shot.plans), await read($, chosen)),
+        context,
+        light: context ? lightLabel(await read($, light)) : null,
+        folder: shot.root ? shortPath(shot.root, where.home) : null,
+        branch: where.branch?.name ?? null,
+      }),
+    }
+  })
 
   on('command.run', { command: 'scv-mirror' }, async ($, e) => {
     const asked = e.args.trim().split(/\s+/)[0] ?? ''
@@ -3213,6 +3377,8 @@ export const register: Register = on => {
       if (to !== where.branch?.name) await pressAct('limits', { do: 'branchPick', to })
     }
     const whereNote = await read($, placeNote)
+    // The version row, in the working session's own pane only (a viewer's pane has no row and no buttons).
+    const verRow = mirrored ? null : versionRow(await read($, versions), await read($, updateRun))
     const folder = shot.root ? shortPath(shot.root, where.home) : null
     const branchLabel = where.branch ? (where.branch.isBranch ? where.branch.name : `${where.branch.name} (브랜치 없음)`) : null
     // The language row (after 0.6.2), last in the card: the project's SCV language, picked from the languages the
@@ -3288,9 +3454,27 @@ export const register: Register = on => {
 
     // The folder and branch the session works in, then context · usage; a row only for a value this session has.
     const limitsCard = () =>
-      usage || context || folder || langView
+      usage || context || folder || langView || verRow
         ? card(
             <Box flexDirection="column">
+              {verRow ? (
+                <Box flexDirection="row" gap={1} alignItems="center">
+                  <Text bold>버전</Text>
+                  <Text dimColor>{verRow.text}</Text>
+                  {hasControls
+                    ? [
+                        <Button
+                          key="version-update"
+                          label={verRow.label}
+                          {...(verRow.isOn ? { variant: 'primary' as const } : { dimColor: true })}
+                          onPress={() => void (verRow.isOn ? pressUpdate($) : verRow.isUpdated ? pressReload($) : verRow.isBusy ? Promise.resolve() : pressCheck($)).catch(() => undefined)}
+                        />,
+                        <Button key="version-reload" label="↻" onPress={() => void pressReload($).catch(() => undefined)} />,
+                      ]
+                    : []}
+                </Box>
+              ) : null}
+              {verRow?.note ? <Text dimColor>{verRow.note}</Text> : null}
               {folder ? (
                 <Box flexDirection="row" gap={1}>
                   <Text bold>폴더</Text>

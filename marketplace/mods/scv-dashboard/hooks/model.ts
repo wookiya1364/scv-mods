@@ -4015,3 +4015,183 @@ export const wordsSaid = (ran: { exitCode: number | null; stdout: string; stderr
 
   return { kind: 'done', line: `${done[1] === 'SAVED' ? '저장함' : '지움'}: ${done[2]?.trim()}` }
 }
+
+// ── version row · update · reload ─────────────────────────────────────────────
+
+// One installed part's version: the one running now and the newest released one; null where it was not read.
+export type VersionPair = { now: string | null; latest: string | null }
+
+// SCV's and the pane's versions, and when the newest ones were last looked up (0: never).
+export type Versions = { scv: VersionPair; panel: VersionPair; checkedAt: number }
+
+// What the update button is doing, and the one line under the version row (null: none). updated: a newer version
+// was installed and the reload that starts it has not happened yet (the engine left it to the person's Enter).
+export type UpdateRun = { state: 'idle' | 'checking' | 'updating' | 'reloading' | 'updated'; note: string | null }
+
+export const NO_VERSIONS: Versions = { scv: { now: null, latest: null }, panel: { now: null, latest: null }, checkedAt: 0 }
+export const NO_UPDATE_RUN: UpdateRun = { state: 'idle', note: null }
+
+// How often the newest versions are looked up, and how long SCV's update may run before it is given up.
+export const VERSION_CHECK_MS = 30 * 60 * 1000
+export const UPDATE_TIMEOUT_MS = 180_000
+export const VERSION_READ_TIMEOUT_MS = 15_000
+
+// Where the pane's releases are tagged, and how its tags are named.
+export const PANEL_REPO = 'https://github.com/wookiya1364/scv-mods.git'
+export const PANEL_TAG_PREFIX = 'scv-dashboard--v'
+
+// The built-in command that reads the installed plugins again, and what goes into the prompt box where the engine
+// does not let a mod run it.
+export const RELOAD_COMMAND = 'reload-plugins'
+export const RELOAD_FILL = '/reload-plugins'
+
+// The command that answers the pane's state as text (the pane is not drawn on a phone).
+export const NOW_COMMAND = 'scv-now'
+
+const VERSION_SHAPE = /^\d+\.\d+\.\d+$/
+
+// A version of the shape x.y.z, else null.
+export const cleanVersion = (value: unknown): string | null => (typeof value === 'string' && VERSION_SHAPE.test(value.trim()) ? value.trim() : null)
+
+// Which of two versions is higher, by number (0.9.2 is below 0.10.0): negative, zero or positive.
+export const compareVersions = (a: string, b: string): number => {
+  const [x, y] = [a, b].map(one => one.split('.').map(Number))
+  const at = [0, 1, 2].find(i => (x?.[i] ?? 0) !== (y?.[i] ?? 0))
+
+  return at === undefined ? 0 : (x?.[at] ?? 0) - (y?.[at] ?? 0)
+}
+
+// The version a plugin's manifest (plugin.json) names; null for a text that is no manifest or names none.
+export const manifestVersion = (text: string | null | undefined): string | null => {
+  try {
+    return cleanVersion((JSON.parse(text ?? '') as { version?: unknown } | null)?.version)
+  } catch {
+    return null
+  }
+}
+
+// What SCV's update engine printed as its diagnosis: the installed version and the newest one (null where it
+// could not read it). null: the text carries no installed version.
+export const parseUpdateCheck = (text: string): VersionPair | null => {
+  const now = cleanVersion(/^INSTALLED_VERSION:[ \t]*(\S+)/m.exec(text)?.[1])
+
+  return now ? { now, latest: cleanVersion(/^LATEST_VERSION:[ \t]*(\S+)/m.exec(text)?.[1]) } : null
+}
+
+// The highest version among the pane's release tags, from `git ls-remote --tags` lines (or bare tag names); null
+// when none of the lines is one of its tags.
+export const latestTagVersion = (lines: string, prefix = PANEL_TAG_PREFIX): string | null =>
+  lines.split('\n').reduce<string | null>((best, line) => {
+    const tag = line.trim().split(/\s+/).at(-1)?.replace(/^refs\/tags\//, '') ?? ''
+    const found = tag.startsWith(prefix) ? cleanVersion(tag.slice(prefix.length)) : null
+
+    return found && (!best || compareVersions(found, best) > 0) ? found : best
+  }, null)
+
+// Both parts as one value.
+export const versionsOf = (scv: VersionPair | null, panel: VersionPair | null, checkedAt: number): Versions => ({
+  scv: scv ?? NO_VERSIONS.scv,
+  panel: panel ?? NO_VERSIONS.panel,
+  checkedAt,
+})
+
+// A part has a newer release than the one running.
+export const isNewer = (pair: VersionPair): boolean => Boolean(pair.now && pair.latest && compareVersions(pair.latest, pair.now) > 0)
+
+// Either part has a newer release: the update button is on.
+export const hasNewer = (versions: Versions): boolean => isNewer(versions.scv) || isNewer(versions.panel)
+
+const pairWords = (name: string, pair: VersionPair): string | null => (pair.now ? `${name} ${pair.now}${isNewer(pair) ? ` → ${pair.latest}` : ''}` : null)
+
+// The version row's text — 'scv 0.112.0 · panel 0.12.0', a newer release after an arrow — with only the parts that
+// were read; null when neither was.
+export const versionText = (versions: Versions): string | null => {
+  const parts = [pairWords('scv', versions.scv), pairWords('panel', versions.panel)].filter((one): one is string => one !== null)
+
+  return parts.length > 0 ? parts.join(' · ') : null
+}
+
+export type VersionRow = { text: string; isOn: boolean; isBusy: boolean; isUpdated: boolean; label: string; note: string | null }
+
+// The version row as the pane draws it: its text, whether the update button is on (a newer release, nothing
+// running, and not one already installed that only waits for the reload), the button's word, and the line under
+// it. null: no version was read — no row.
+export const versionRow = (versions: Versions, run: UpdateRun): VersionRow | null => {
+  const text = versionText(versions)
+  if (!text) return null
+  const isUpdated = run.state === 'updated'
+  const isBusy = run.state !== 'idle' && !isUpdated
+
+  return { text, isOn: hasNewer(versions) && run.state === 'idle', isBusy, isUpdated, label: run.state === 'updating' ? '올리는 중…' : run.state === 'checking' ? '확인 중…' : '업데이트', note: run.note }
+}
+
+// The newer releases as one mark, so a release is announced once: '' when there is none.
+export const noticeKey = (versions: Versions): string =>
+  [isNewer(versions.scv) ? `scv@${versions.scv.latest}` : null, isNewer(versions.panel) ? `panel@${versions.panel.latest}` : null].filter(Boolean).join('|')
+
+// The toast for a newer release not announced yet, with its mark to keep; null when there is none, or it was said.
+export const newVersionNotice = (versions: Versions, saidKey: string | null | undefined): { text: string; key: string } | null => {
+  const key = noticeKey(versions)
+  if (!key || key === saidKey) return null
+  const parts = [isNewer(versions.scv) ? pairWords('scv', versions.scv) : null, isNewer(versions.panel) ? pairWords('panel', versions.panel) : null].filter(Boolean)
+
+  return { key, text: `SCV: 새 판이 나왔습니다 — ${parts.join(' · ')} · SCV 창의 업데이트 버튼을 누르세요` }
+}
+
+// SCV's update engine: its diagnosis (changes nothing), and the update itself (SCV, then every installed mod).
+export const updateCheckArgv = (core: string) => ['bash', `${core}/scripts/update.sh`]
+export const updateArgv = (core: string) => ['bash', `${core}/scripts/update.sh`, 'apply']
+
+// The pane's release tags, read with git.
+export const panelTagsArgv = (repo = PANEL_REPO) => ['git', 'ls-remote', '--tags', '--refs', repo]
+
+export type UpdateResult = { isChanged: boolean; isFailed: boolean; line: string }
+
+// What SCV's update engine did, from its RESULT lines and how it ended: whether anything moved to a newer version,
+// whether a part failed, and the one line the pane shows.
+export const parseUpdateResult = (ran: { exitCode: number | null; stdout: string; stderr: string } | undefined): UpdateResult => {
+  if (!ran) return { isChanged: false, isFailed: true, line: '업데이트 실패 — 명령이 돌지 않았거나 3분 안에 끝나지 않음' }
+  const results = ran.stdout.split('\n').flatMap(line => /^RESULT:[ \t]*(.+)$/.exec(line)?.[1]?.trim() ?? [])
+  const moved = results.flatMap(one => {
+    const found = /^(\S+) updated (\S+) -> (\S+)/.exec(one)
+
+    return found ? [`${found[1]} ${found[2]} → ${found[3]}`] : []
+  })
+  const failed = results.find(one => /^\S+ failed\b/.test(one))
+  const isFailed = ran.exitCode !== 0 || failed !== undefined
+  const detail = /^DETAIL:[ \t]*(.+)$/m.exec(ran.stdout)?.[1]?.trim()
+  if (isFailed) return { isChanged: moved.length > 0, isFailed, line: `업데이트 실패 — ${failed ?? detail ?? (ran.stderr.trim().split('\n')[0] || '이유를 읽지 못함')}${moved.length > 0 ? ` (올린 것: ${moved.join(' · ')})` : ''}` }
+
+  return moved.length > 0 ? { isChanged: true, isFailed: false, line: `올림: ${moved.join(' · ')}` } : { isChanged: false, isFailed: false, line: '이미 최신 — 올릴 것이 없음' }
+}
+
+// What the engine answered to the reload command run by the pane: it reloaded only when it says so; any other
+// answer (its refusal to a mod, in whatever words) is a refusal.
+export const reloadOutcome = (text: string | null | undefined): 'reloaded' | 'refused' => (/^\s*Reloaded\b/.test(text ?? '') ? 'reloaded' : 'refused')
+
+// Where the engine refused: the command goes into an empty prompt box for the person's Enter; a draft is left alone.
+export const reloadFallback = (draft: string): { isFill: boolean; line: string } =>
+  draft.trim() === ''
+    ? { isFill: true, line: `입력 칸에 ${RELOAD_FILL} 를 넣었습니다 — Enter 를 누르면 갱신됩니다` }
+    : { isFill: false, line: `입력 칸에 쓰던 글이 있어 넣지 않았습니다 — 비운 뒤 ↻ 를 다시 누르거나 ${RELOAD_FILL} 를 치세요` }
+
+// The plan the text state names: the one picked in the pane, else the first being worked on, else the first open.
+export const nowPlanOf = (plans: readonly Plan[], chosen: string | null): { title: string; done: number; total: number } | null => {
+  const open = plans.filter(one => !one.isArchived)
+  const plan = open.find(one => one.slug === chosen) ?? open.find(one => one.status === 'in_progress' || one.status === 'testing') ?? open[0]
+
+  return plan ? { title: plan.title || plan.slug, done: plan.steps.filter(step => step.mark === 'done').length, total: plan.steps.length } : null
+}
+
+export type NowView = { version: string | null; plan: { title: string; done: number; total: number } | null; context: string | null; light: string | null; folder: string | null; branch: string | null }
+
+// The pane's state as text, for where the pane is not drawn (a phone): one line for each value it has.
+export const nowText = (view: NowView): string =>
+  [
+    view.version ? `버전  ${view.version}` : null,
+    view.plan ? `계획  ${view.plan.title} — ${view.plan.done}/${view.plan.total} 단계` : '계획  진행 중인 계획 없음',
+    view.context ? `컨텍스트  ${view.context}${view.light ? ` · 자동 비우기 ${view.light}` : ''}` : null,
+    view.folder ? `폴더  ${view.folder}${view.branch ? ` · 브랜치 ${view.branch}` : ''}` : null,
+  ]
+    .filter((one): one is string => one !== null)
+    .join('\n')
