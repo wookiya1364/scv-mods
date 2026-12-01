@@ -2698,7 +2698,11 @@ export const askModeView = (mode: AskMode) => {
   return { ...ASK_MODE_TEXT[mode], next, nextLabel: `${ASK_MODE_TEXT[next].name}로 바꾸기` }
 }
 
-export type Gear = { name: string; mark: string; takes: string; gives: string; does: string; args: string[]; words: string[] }
+export type Gear = { name: string; mark: string; takes: string; gives: string; does: string; args: string[]; words: string[]; isConfirmOff: boolean }
+
+// Whether a gear's index line says its confirmation is switched off: the gear's own file carries `confirm: none`,
+// and core (0.113.0+) then ends that line with a ninth column, `confirm=none`. Any other line: false.
+export const gearConfirmOff = (cols: readonly string[]) => cols[8] === 'confirm=none'
 
 // The gears of a project's gear index (a tab-separated line each: name · kind · mark · in · out · does · words · arguments).
 // Teeth are left out. The mark is the strongest one in the gear's whole flow (core 0.102.0+; '-' in an older index).
@@ -2718,6 +2722,7 @@ export const parseGears = (indexText: string | null | undefined): Gear[] =>
         .map(one => one.trim())
         .filter(Boolean),
       words: (cols[6] ?? '').split(/\s+/).filter(Boolean),
+      isConfirmOff: gearConfirmOff(cols),
     }))
 
 const GEAR_TITLE_MAX = 34
@@ -2743,10 +2748,15 @@ export type GearRow = {
   does: string
   argsLine: string | null
   markLine: string | null
+  // 확인 없이: the gear reaches outside and its confirmation is switched off — said on the folded line too
+  tag: string | null
   // run: the pane handles the gear itself — its line's button runs it (at once, or after its values or its
   // question: runPlan's to say); null: the gear goes to the conversation, and its line's button says so
   direct: 'run' | null
 }
+
+const NO_CONFIRM_TAG = '확인 없이'
+const NO_CONFIRM_LINE = '밖으로 나감 — 확인 없이 돎(기어 글의 confirm: none)'
 
 const RUN_MARKS = new Set(['pure', 'effect', 'outward'])
 
@@ -2760,7 +2770,8 @@ export const gearRows = (gears: readonly Gear[], hasCore: boolean): GearRow[] =>
     flow: `${VALUE_WORD[gear.takes] ?? gear.takes} → ${VALUE_WORD[gear.gives] ?? gear.gives}`,
     does: gear.does,
     argsLine: gear.args.length > 0 ? `인자 ${gear.args.join(' · ')}` : null,
-    markLine: MARK_WORD[gear.mark] ?? null,
+    markLine: gear.mark === 'outward' && gear.isConfirmOff ? NO_CONFIRM_LINE : (MARK_WORD[gear.mark] ?? null),
+    tag: gear.mark === 'outward' && gear.isConfirmOff ? NO_CONFIRM_TAG : null,
     direct: hasCore && RUN_MARKS.has(gear.mark) ? 'run' : null,
   }))
 
@@ -2815,9 +2826,11 @@ export type RunPlan = 'run' | 'values' | 'confirm' | 'chat'
 
 // What a press on a gear leads to. A gear with a judgment step (or a mark this pane does not know) goes to the
 // conversation. Values still to set (chosen: null) open the values block — or go to the conversation when one must
-// be typed and this surface draws no field. With the values set: a gear that reaches outside asks first, else it runs.
+// be typed and this surface draws no field. With the values set: a gear that reaches outside asks first — unless its
+// confirmation is switched off (isConfirmOff) — else it runs.
 export const runPlan = (input: {
   mark: string
+  isConfirmOff?: boolean
   args: readonly AskArg[]
   hasInput: boolean
   chosen: Readonly<Record<string, string>> | null
@@ -2831,7 +2844,7 @@ export const runPlan = (input: {
     return isTyped && !input.canType ? 'chat' : 'values'
   }
 
-  return input.mark === 'outward' ? 'confirm' : 'run'
+  return input.mark === 'outward' && !input.isConfirmOff ? 'confirm' : 'run'
 }
 
 const ARG_NAME = /^[a-z][0-9a-z_]{0,31}$/

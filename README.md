@@ -65,6 +65,7 @@ Sections you do not need now fold under "more"; a blocked card never folds.
 | [Run] on a gear | the pane runs it — no model call |
 | [Run] on a gear that takes values | value fields open first |
 | [Run] on a gear that reaches outside | it shows the step and waits for [Run] · [Cancel] |
+| [Run] on a gear whose file says `confirm: none` | it runs with no question — its line says 확인 없이 |
 | [Stop] | the running gear stops |
 | the ask-mode button | the mode switches from the next message |
 | the auto-clear switch · slider | saved in the project's settings |
