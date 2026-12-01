@@ -6,6 +6,7 @@ import type { FileFact, KnownSession, MirrorAct, UpdateRun, Versions } from './m
 import { LANG_OPTIONS, cleanLang, langChoice, langFromSettings, langSaveArgv, packFile, packFor, packRequest, parsePack, sayElements, toLang } from './lang'
 import {
   NO_VERSIONS,
+  isUnread,
   NO_UPDATE_RUN,
   VERSION_CHECK_MS,
   UPDATE_TIMEOUT_MS,
@@ -1027,7 +1028,7 @@ const readVersionsNow = async ($: Api) => {
 // could not be read (no network) keeps what was read before. A newer release not said yet is announced once.
 const checkLatest = async ($: Api) => {
   const was = await read($, versions)
-  if (!was.scv.now && !was.panel.now) return was
+  if (isUnread(was)) return was
   const core = (await read($, snapshot)).core
   const [scvRan, panelRan] = await Promise.all([
     was.scv.now && core ? $.process.run(updateCheckArgv(core), { timeoutMs: VERSION_READ_TIMEOUT_MS }).catch(() => undefined) : undefined,
@@ -1045,6 +1046,15 @@ const checkLatest = async ($: Api) => {
   }
 
   return next
+}
+
+// A session that read no running version — its start could not read the manifests, or its values started over with
+// no start after (a cleared conversation fires none) — reads them again at the next refresh: two files, no command.
+// Once one is read, the newest versions are looked up as a start does.
+const rereadVersions = async ($: Api) => {
+  if (!isUnread(await read($, versions))) return
+  await readVersionsNow($)
+  if (!isUnread(await read($, versions))) await checkLatest($)
 }
 
 // The dimmed update button: looks the newest versions up now, and says what it found.
@@ -2438,7 +2448,10 @@ export const register: Register = on => {
     const started = await next(e)
     const root = await sessionRoot($, e.cwd)
     const project = await projectOf($, root)
-    await update($, snapshot, value => ({ ...value, cwd: project, root }))
+    // Where SCV is installed is found anew at every start: a reload after an update keeps this session's values,
+    // and the folder kept from before the update would go on naming the old version. Not found: the kept one stays.
+    const installed = await findCore($, project).catch(() => null)
+    await update($, snapshot, value => ({ ...value, cwd: project, root, core: installed ?? value.core }))
     const kept = await $.store.get(runsKey(project)).catch(() => undefined)
     if (Array.isArray(kept)) await update($, runs, () => kept as TestRun[])
     await loadSignals($, project)
@@ -2482,7 +2495,10 @@ export const register: Register = on => {
     await readVersionsNow($).catch(() => undefined)
     void checkLatest($).catch(() => undefined)
     $.clock.every(VERSION_CHECK_MS, () => void checkLatest($).catch(() => undefined))
-    $.clock.every(REFRESH_MS, () => void refresh($).then(() => readJobTails($)).then(() => flushRuns($)).then(() => pushMirror($)).catch(() => undefined))
+    $.clock.every(REFRESH_MS, () => {
+      void refresh($).then(() => readJobTails($)).then(() => flushRuns($)).then(() => pushMirror($)).catch(() => undefined)
+      void rereadVersions($).catch(() => undefined)
+    })
     void openPane($).catch(() => undefined)
 
     return started

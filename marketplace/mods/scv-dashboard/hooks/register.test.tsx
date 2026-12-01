@@ -91,6 +91,7 @@ import {
   stepPictureOf,
   MOTION_WIDTH,
   NO_VERSIONS,
+  isUnread,
   NO_UPDATE_RUN,
   compareVersions,
   manifestVersion,
@@ -10816,6 +10817,57 @@ test('version T11 진행 중인 계획이 없는 세션의 글 상태', async ($
   await settle()
 
   expect((await $.command.run({ command: 'scv-now', args: '' } as never)).text).toContain('계획  진행 중인 계획 없음')
+})
+
+test('version T13 업데이트 뒤 다시 시작하면 SCV 의 판을 새 설치 폴더에서 읽는다 — 옛 폴더가 남아 있어도', async ($, on) => {
+  const kit = versionKit(on)
+  await start($)
+  await settle()
+  expect(await drawnText($)).toContain('scv 0.112.0 · panel 0.12.0')
+
+  // the update: the list of installed plugins names a new folder; the old one stays on disk with its old manifest
+  const newDir = CORE_DIR.replace('0.102.0', '0.113.0')
+  const panelKey = '.claude-plugin/plugin.json'
+  const panel = kit.extra[panelKey]!
+  delete kit.extra[panelKey]
+  kit.extra[`${newDir}/.claude-plugin/plugin.json`] = JSON.stringify({ name: 'scv', version: '0.113.0' })
+  kit.extra[panelKey] = panel
+  kit.extra['.claude/plugins/installed_plugins.json'] = JSON.stringify({ plugins: { 'scv@scv-claude-code': [{ scope: 'user', installPath: newDir }] } })
+  kit.proc.stdout = checkOut('0.113.0', '0.12.0')
+  // the reload: the session starts again over the values it kept
+  await start($)
+  await settle()
+  const drawn = await drawnText($)
+
+  expect(drawn).toContain('scv 0.113.0 · panel 0.12.0')
+  expect(drawn).not.toContain('scv 0.112.0')
+  expect(kit.runs.filter(one => one.argv[1]?.endsWith('/scripts/update.sh')).at(-1)?.argv[1]).toBe(`${newDir}/scripts/update.sh`)
+})
+
+test('version T14 버전을 읽지 못한 세션은 다음 새로 고침에서 다시 읽는다 — 읽히면 버전 줄이 생기고 새 판도 한 번 확인한다', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_000_000 })
+  const kit = versionKit(on, { isRead: false, isClockMocked: true })
+  await start($)
+  await settle()
+  expect(await drawnText($)).not.toContain(VERSION_LABEL)
+  // still unreadable: a refresh reads the two files again and runs no command
+  await clock.advance(3000)
+  await settle()
+  expect(await drawnText($)).not.toContain(VERSION_LABEL)
+  expect(kit.checks()).toEqual([])
+
+  kit.extra[`${CORE_DIR}/.claude-plugin/plugin.json`] = JSON.stringify({ name: 'scv', version: '0.112.0' })
+  kit.extra['.claude-plugin/plugin.json'] = JSON.stringify({ name: 'scv-dashboard', version: '0.12.0' })
+  await clock.advance(3000)
+  await settle()
+  expect(await drawnText($)).toContain('scv 0.112.0 · panel 0.12.0')
+  expect(kit.checks()).toHaveLength(2)
+  // read once: later refreshes look nothing up again
+  await clock.advance(3000)
+  await settle()
+  expect(kit.checks()).toHaveLength(2)
+  expect(isUnread(NO_VERSIONS)).toBe(true)
+  expect(isUnread(versionsOf(null, { now: '0.12.0', latest: null }, 0))).toBe(false)
 })
 
 // ── agent card · start and end toasts ─────────────────────────────────────────
