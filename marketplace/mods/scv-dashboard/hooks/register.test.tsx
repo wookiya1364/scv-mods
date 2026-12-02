@@ -11204,7 +11204,6 @@ import {
   SEND_TOOL,
   GALLERY_SETTLE_MS,
   artifactUrlOf,
-  galleryAnchor,
   galleryItemsOf,
   galleryLink,
   galleryMarked,
@@ -11212,7 +11211,6 @@ import {
   galleryPublishFiles,
   galleryPublishInput,
   galleryPublishOutcome,
-  galleryRows,
   galleryStale,
   galleryWithUrl,
   keepGallery,
@@ -11293,7 +11291,8 @@ test('gallery T1 그린 그림이 갤러리에 쌓이고 창에 칸이 생긴다
   await $.tool.call({ tool: VISUAL_TOOL, ...widget('plan_flow_compare') } as never)
   const drawnNow = await drawnText($)
   expect(drawnNow).toContain('갤러리 · 1')
-  expect(drawnNow).toContain('plan flow compare')
+  // the card names no single thing: the page shows them
+  expect(drawnNow).not.toContain('plan flow compare')
   expect(drawnNow).toContain('크게 보기')
   expect(galleryIn(kit).items.map(one => one.kind)).toEqual(['picture'])
 })
@@ -11361,23 +11360,34 @@ test('gallery T5 저장의 값이 틀린 모양이면 빈 갤러리다 — 바�
   expect(parseGallery({ items: [good], url: 'https://claude.ai/artifact/a' }).url).toBe('https://claude.ai/artifact/a')
 })
 
-test('gallery T6 창의 줄은 가장 새 다섯 개다 — 오늘 것은 시각, 지난 것은 날', () => {
-  const kept = galleryOf(
-    galPicture('older', GALLERY_NOW - 3 * DAY),
-    galPicture('y1', GALLERY_NOW - DAY),
-    sentFile('y2.mp4', GALLERY_NOW - DAY + GAL_HOUR),
-    galPicture('t1', GALLERY_NOW - 2 * GAL_HOUR),
-    sentFile('t2.wav', GALLERY_NOW - GAL_HOUR),
-    galPicture('t3', GALLERY_NOW - 60_000),
-    galPicture('t4', GALLERY_NOW),
-  )
-  const rows = galleryRows(kept, GALLERY_NOW, 0)
-  expect(rows.map(one => one.title)).toEqual(['t4', 't3', 't2.wav', 't1', 'y2.mp4'])
-  expect(rows.map(one => one.when)).toEqual(['10:02', '10:01', '09:02', '08:02', '어제'])
-  expect(galleryRows(kept, GALLERY_NOW, 0, 7)[6]?.when).toBe('11월 29일')
-  // the person's own clock: nine hours ahead, the newest is 19:02
-  expect(galleryRows(kept, GALLERY_NOW, 540)[0]?.when).toBe('19:02')
-  expect(galleryRows(NO_GALLERY, GALLERY_NOW, 0)).toEqual([])
+test('gallery T6 칸에는 자료 줄이 없다 — 모인 수와 페이지를 여는 것 하나뿐이다', async ($, on) => {
+  const kit = nowEngine(on)
+  withProject(kit)
+  writesBy(on)
+  aftersBy(on)
+  artifactBy(on, true)
+  await start($)
+  await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
+  await $.tool.call({ tool: VISUAL_TOOL, ...widget('b_chart') } as never)
+  await settle()
+  // no page up: the count and one button — no row, no button, no title of any one thing
+  const before = await drawnText($)
+  expect(before).toContain('갤러리 · 2')
+  expect(before).toContain('gallery-open')
+  expect(before).not.toContain('gallery-show')
+  expect(before).not.toContain('a chart')
+  expect(before).not.toContain('b chart')
+
+  await $.command.run({ command: 'scv-gallery', args: '' } as never)
+  await settle()
+  // page up: the count and one link to the page — still no row
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ type: 'Link', text: '크게 보기' }))?.props.href).toBe(GAL_URL)
+  expect(await ui.find({ type: 'Link', text: 'a chart' })).toBeFalsy()
+  expect(await ui.find({ type: 'Link', text: 'b chart' })).toBeFalsy()
+  const after = await drawnText($)
+  expect(after).not.toContain('gallery-show')
+  expect(after).not.toContain('a chart')
 })
 
 test('gallery T7 올릴 파일 표는 못 올리는 파일을 빼고 까닭을 단다', () => {
@@ -11588,7 +11598,7 @@ test('gallery T13 링크가 없을 때 "크게 보기"는 명령과 같다 — �
   expect(submitted).toEqual([])
 })
 
-test('gallery T21 링크가 없을 때 줄을 눌러도 같은 올리기가 돈다 — 올리는 중에 또 누르면 겹쳐 올리지 않고 알림만 뜬다', async ($, on) => {
+test('gallery T21 링크가 없을 때 올리는 중에 또 누르면 겹쳐 올리지 않고 알림만 뜬다', async ($, on) => {
   const kit = nowEngine(on)
   withProject(kit)
   const submitted = submittedBy(on)
@@ -11601,16 +11611,16 @@ test('gallery T21 링크가 없을 때 줄을 눌러도 같은 올리기가 돈�
   })
   await start($)
   await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
-  expect(await drawnText($)).toContain('gallery-show-0')
+  expect(await drawnText($)).toContain('gallery-open')
 
   // The presses are not awaited one by one: in the kit a press answers only once the tool call its handler left open
   // has ended, though the handler itself has run — so each is sent, and all are awaited after the publish is let go.
-  const presses = [pressHere($, 'gallery-show-0')]
+  const presses = [pressHere($, 'gallery-open')]
   await settle()
-  // the first is still going up: the button and the row again
+  // the first is still going up: the button twice more
   presses.push(pressHere($, 'gallery-open'))
   await settle()
-  presses.push(pressHere($, 'gallery-show-0'))
+  presses.push(pressHere($, 'gallery-open'))
   await settle()
   expect(kit.toasts.filter(one => one.includes('이미 올리는 중입니다.'))).toHaveLength(2)
   expect(tool.publishes()).toHaveLength(1)
@@ -11623,7 +11633,7 @@ test('gallery T21 링크가 없을 때 줄을 눌러도 같은 올리기가 돈�
   expect(submitted).toEqual([])
 })
 
-test('gallery T22 링크가 있으면 "크게 보기"와 줄은 링크다 — 올린 페이지가 바로 열리고 누를 버튼이 없다', async ($, on) => {
+test('gallery T22 링크가 있으면 "크게 보기"는 링크다 — 올린 페이지가 바로 열리고 누를 버튼이 없다', async ($, on) => {
   const kit = engine(on, {})
   const submitted = submittedBy(on)
   writesBy(on)
@@ -11635,25 +11645,19 @@ test('gallery T22 링크가 있으면 "크게 보기"와 줄은 링크다 — �
   await settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
 
-  const item = galleryIn(kit).items[0] as GalleryItem
+  expect(galleryIn(kit).url).toBe(GAL_URL)
   expect((await ui.find({ type: 'Link', text: '크게 보기' }))?.props.href).toBe(GAL_URL)
-  expect((await ui.find({ type: 'Link', text: 'a chart' }))?.props.href).toBe(`${GAL_URL}#${galleryAnchor(item.key)}`)
   // no button is left to press: nothing can pile up while Claude works
   expect(await ui.find({ type: 'Button', key: 'gallery-open' })).toBeFalsy()
   expect(await ui.find({ type: 'Button', key: 'gallery-show-0' })).toBeFalsy()
   expect(submitted).toEqual([])
 })
 
-test('gallery T23 줄의 주소 · 자료의 자리 이름 · 올리기의 결과 읽기 — 순수 부분', () => {
+test('gallery T23 여는 주소 · 올리기의 결과 읽기 — 순수 부분', () => {
   expect(galleryLink(undefined)).toBeNull()
   // a remote surface opens an https address only
   expect(galleryLink('http://claude.ai/artifact/x')).toBeNull()
   expect(galleryLink('https://claude.ai/artifact/x')).toBe('https://claude.ai/artifact/x')
-  const anchor = galleryAnchor('p:a_chart:abc')
-  expect(anchor).toMatch(/^g-[a-z0-9]+$/)
-  expect(galleryAnchor('p:a_chart:abc')).toBe(anchor)
-  expect(galleryAnchor('f:/work/out/a.mp4')).not.toBe(anchor)
-  expect(galleryLink('https://claude.ai/artifact/x', 'p:a_chart:abc')).toBe(`https://claude.ai/artifact/x#${anchor}`)
 
   // the tool's answer: up with its address, read first, or failed with the reason's first line
   expect(galleryPublishOutcome({ result: {}, text: 'Published /w/scv/.gallery/index.html at https://claude.ai/artifact/abc (Version 4, version id 1-2)' })).toEqual({ kind: 'up', url: 'https://claude.ai/artifact/abc' })
@@ -11664,12 +11668,12 @@ test('gallery T23 줄의 주소 · 자료의 자리 이름 · 올리기의 결�
   expect(galleryPublishOutcome(null).kind).toBe('failed')
   expect(galleryPublishOutcome({ deny: 'x'.repeat(200) })).toEqual({ kind: 'failed', why: 'x'.repeat(80) })
 
-  // the page opens at the thing its address names
+  // the page
   const gallery = galleryOf(galPicture('a_chart', GALLERY_NOW))
   const page = galleryPage(gallery, galleryPublishFiles(gallery, {}), GALLERY_NOW, 0)
-  expect(page).toContain(`"h":"${galleryAnchor((gallery.items[0] as GalleryItem).key)}"`)
-  expect(page).toContain('location.hash')
-  expect(page).toContain('hashchange')
+  // nothing links to one thing's place any more: the page carries no place names
+  expect(page).not.toContain('location.hash')
+  expect(page).not.toContain('hashchange')
 })
 
 test('gallery T14 /scv-panel 은 없고 /scv-gallery 가 있다 — /scv-dashboard 는 그대로 창을 연다', async ($, on) => {
@@ -11699,7 +11703,7 @@ test('gallery T17 영어 · 일본어를 고르면 갤러리 칸과 명령의 �
   await $.tool.call({ tool: SEND_TOOL, files: ['out/a.mp4'] } as never)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   const drawn = await drawnText($)
-  for (const text of ['Gallery · 2', 'View large', 'Picture', 'Video']) expect(drawn).toContain(`"${text}"`)
+  for (const text of ['Gallery · 2', 'View large']) expect(drawn).toContain(`"${text}"`)
   expect(koreanLeft(drawn).filter(one => /갤러리|크게 보기|그림|영상|소리/.test(one))).toEqual([])
   await ui.unmount()
   const ran = await $.command.run({ command: 'scv-gallery', args: '' } as never)

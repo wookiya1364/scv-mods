@@ -270,14 +270,12 @@ import {
   NO_GALLERY,
   GALLERY_COMMAND,
   GALLERY_DIR,
-  GALLERY_KIND_WORD,
   galleryKey,
   galleryItemsOf,
   galleryMarked,
   galleryStale,
   keepGallery,
   parseGallery,
-  galleryRows,
   galleryPublishFiles,
   galleryPage,
   ARTIFACT_TOOL,
@@ -678,8 +676,7 @@ const refreshGallery = async ($: Api) => {
   if (galleryStale(await syncGallery($))) await runGallery($)
 }
 
-// A press in the gallery card while no page is up — its button or one of its rows: the same as the command, with its
-// line as a toast.
+// A press of the gallery card's button while no page is up: the same as the command, with its line as a toast.
 const pressGallery = async ($: Api) => {
   await Promise.resolve($.ui.toast((await sayOf($))(await openGallery($)))).catch(() => undefined)
 }
@@ -3715,9 +3712,8 @@ export const register: Register = on => {
     // The version row, in the working session's own pane only (a viewer's pane has no row and no buttons).
     const verRow = mirrored ? null : versionRow(await read($, versions), await read($, updateRun))
     const shelf = mirrored ? NO_GALLERY : await read($, gallery)
-    const shelfRows = galleryRows(shelf, at, offsetAt(at))
-    // With a page up, the card's button and rows are links to it: the surface opens them, on the device they are
-    // pressed on, and Claude is asked nothing. A surface with no Link draws buttons as before.
+    // With a page up, the card's one control is a link to it: the surface opens it, on the device it is pressed on,
+    // and Claude is asked nothing. A surface with no Link draws the button as before.
     const shelfLink = Link ? galleryLink(shelf.url) : null
     const shelfFail = mirrored ? null : await read($, galleryFail)
     const folder = shot.root ? shortPath(shot.root, where.home) : null
@@ -3793,29 +3789,16 @@ export const register: Register = on => {
           ]
         : []
 
-    // The gallery: how many things are gathered, a button that opens its page, and the newest few — a pressed row
-    // shows that one thing in the conversation again. No card with nothing gathered.
+    // The gallery: how many things are gathered and the one control that opens its page — a link once the page is up,
+    // before that a button that publishes it. No row per thing: the page shows them. No card with nothing gathered.
     const galleryCard = () =>
-      shelfRows.length > 0
+      shelf.items.length > 0
         ? card(
             <Box flexDirection="column">
               <Box flexDirection="row" gap={1} alignItems="center">
                 <Text bold>{`갤러리 · ${shelf.items.length}`}</Text>
                 {shelfLink ? <Link href={shelfLink} label="크게 보기" /> : hasControls ? <Button key="gallery-open" label="크게 보기" onPress={() => void pressGallery($).catch(() => undefined)} /> : null}
               </Box>
-              {shelfRows.map((row, index) => (
-                <Box key={`gallery-row-${index}`} flexDirection="row" gap={1} alignItems="center">
-                  <Text dimColor>{GALLERY_KIND_WORD[row.kind]}</Text>
-                  {shelfLink ? (
-                    <Link href={galleryLink(shelf.url, row.key) ?? shelfLink}>{row.title}</Link>
-                  ) : hasControls ? (
-                    <Button key={`gallery-show-${index}`} label={row.title} onPress={() => void pressGallery($).catch(() => undefined)} />
-                  ) : (
-                    <Text>{row.title}</Text>
-                  )}
-                  <Text dimColor>{row.when}</Text>
-                </Box>
-              ))}
               {shelfFail ? <Text dimColor>{`올리지 못함 — ${shelfFail}`}</Text> : null}
             </Box>,
           )

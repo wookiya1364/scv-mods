@@ -4449,7 +4449,6 @@ export type Gallery = { items: GalleryItem[]; url?: string; up?: string }
 export const NO_GALLERY: Gallery = { items: [] }
 export const GALLERY_ROOM = 60
 export const GALLERY_CODE_ROOM = 1_500_000
-export const GALLERY_ROWS = 5
 export const GALLERY_FILE_LIMIT = 15 * 1024 * 1024
 export const GALLERY_TOTAL_LIMIT = 60 * 1024 * 1024
 export const GALLERY_COMMAND = 'scv-gallery'
@@ -4575,18 +4574,6 @@ const galleryDate = (at: number, offsetMinutes: number, now = at) => {
 const galleryDayWord = (at: number, now: number, offsetMinutes: number): string =>
   galleryDay(at, offsetMinutes) === galleryDay(now, offsetMinutes) ? '오늘' : galleryDay(at, offsetMinutes) === galleryDay(now - 86_400_000, offsetMinutes) ? '어제' : galleryDate(at, offsetMinutes, now)
 const newestFirst = (gallery: Gallery): GalleryItem[] => [...gallery.items].reverse().sort((a, b) => b.at - a.at)
-
-// The pane's rows: the newest items first, each with its kind, its title and when — the time for today's, the day for
-// an older one.
-export type GalleryRow = { key: string; kind: GalleryKind; title: string; when: string }
-export const galleryRows = (gallery: Gallery, now: number, offsetMinutes: number, room = GALLERY_ROWS): GalleryRow[] =>
-  newestFirst(gallery)
-    .slice(0, room)
-    .map(one => {
-      const day = galleryDayWord(one.at, now, offsetMinutes)
-
-      return { key: one.key, kind: one.kind, title: one.title, when: day === '오늘' ? galleryClock(one.at, offsetMinutes) : day }
-    })
 
 // What goes up beside the page: for each file that can go, the path it is served at → where it is. A file that is not
 // there, one over the size for one file, and one that would take the whole past its room are left out, each with the
@@ -4735,8 +4722,6 @@ const GALLERY_SCRIPT = [
   'window.addEventListener("message",function(e){var f=body.querySelector("iframe");if(f&&e.source===f.contentWindow&&e.data&&typeof e.data.scvHeight==="number"){tall=Math.min(Math.max(e.data.scvHeight,120),6000);f.style.height=tall+"px";fit()}});',
   'window.addEventListener("resize",fit);',
   'document.addEventListener("click",function(e){var t=e.target;if(!t||!t.closest)return;var card=t.closest(".card");if(card){show(Number(card.getAttribute("data-i")));return}var chip=t.closest(".chip");if(chip){filter(chip.getAttribute("data-filter"));return}if(t.closest("#v-zoom")){full=!full;fit();return}if(t.closest(".back"))back()});',
-  'function byHash(){var h=location.hash.slice(1);if(!h)return;for(var i=0;i<data.length;i++)if(data[i].h===h){show(i);return}}',
-  'window.addEventListener("hashchange",byHash);byHash();',
   '})();',
 ].join('\n')
 
@@ -4749,7 +4734,6 @@ export const galleryPage = (gallery: Gallery, publish: GalleryPublish, now: numb
   const metaOf = (one: GalleryItem) => `${GALLERY_KIND_WORD[one.kind]} · ${galleryDayWord(one.at, now, offsetMinutes) === '오늘' ? '' : `${galleryDate(one.at, offsetMinutes, now)} `}${galleryClock(one.at, offsetMinutes)}`
   const data = items.map(one => ({
     k: one.kind,
-    h: galleryAnchor(one.key),
     t: one.title,
     m: metaOf(one),
     ...(one.kind === 'picture' ? { c: one.code } : publish.served[one.key] ? { s: publish.served[one.key] } : { x: publish.skipped[one.key] ?? '파일 없음 — 지워졌거나 옮겨졌습니다' }),
@@ -4837,11 +4821,6 @@ export const artifactUrlOf = (tool: string, input: Record<string, unknown>, answ
 // The gallery with the address its page went up at.
 export const galleryWithUrl = (gallery: Gallery, url: string): Gallery => ({ ...gallery, url })
 
-// The name of one thing's place on the gallery's page: letters, digits and a hyphen only — the only kind of name an
-// artifact's address carries after its #.
-export const galleryAnchor = (key: string): string => `g-${markOf(key)}`
-
-// The address a press in the gallery card opens: the page that is up, at one thing's place when a key is given. Null
-// with no page up, and for an address that is not https — a remote surface opens nothing else.
-export const galleryLink = (url: string | undefined, key?: string): string | null =>
-  url && url.startsWith('https://') ? (key ? `${url}#${galleryAnchor(key)}` : url) : null
+// The address a press in the gallery card opens: the page that is up. Null with no page up, and for an address that
+// is not https — a remote surface opens nothing else.
+export const galleryLink = (url: string | undefined): string | null => (url && url.startsWith('https://') ? url : null)
