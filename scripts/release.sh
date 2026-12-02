@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# release.sh — scv-mods 의 모드 릴리스: 확인 · 시험 · 버전 적기 · 검사 · 커밋 · 태그 · main 앞당기기 · (고르면) 올리기를 한 번에.
+# release.sh — scv-mods 의 모드 릴리스: 확인 · 시험 · 버전 적기 · 검사 · 커밋 · 태그 · (고르면) 올리기를 한 번에.
 #
 # SCV 의 릴리스(버전 스크립트 + 승격 workflow)를 이 저장소 크기로 옮긴 것이다.
 # - 버전은 모드의 .claude-plugin/plugin.json 한 곳에만 적는다. 마켓 목록(marketplace.json)에는 적지 않는다 — 두 곳에
 #   적지 말라는 공식 권고이고, 둘 다 있으면 plugin.json 이 이긴다. 버전을 바꾸는 것은 이 스크립트뿐이다.
-# - 일은 develop 에 쌓고, main 은 릴리스 때만 develop 으로 앞당긴다(fast-forward 만). 마켓은 main 을 읽는다.
+# - 일은 기능 갈래에서 하고 PR 로 main 에 합친다. 릴리스는 main 에서만 낸다. 마켓은 main 을 읽는다.
 # - 태그는 Claude Code 의 공식 형식 <mod>--v<version> 이고 `claude plugin tag` 가 만든다.
 # - 올리기(push)는 --push 를 줄 때만 한다. 그 앞 단계는 틀리면 이번 실행이 바꾼 것을 모두 되돌린다.
 #
@@ -12,9 +12,9 @@
 #   사실 읽기(부수, main) → release_state(순수) → release_checks(순수) → release_steps(순수) → run_steps(부수)
 #
 # Usage:
-#   release.sh <mod> <version>             # 확인 → 시험 → 버전 적기 → 검사 → 커밋 → 태그 → main 앞당기기 (올리지 않음)
+#   release.sh <mod> <version>             # 확인 → 시험 → 버전 적기 → 검사 → 커밋 → 태그 (올리지 않음)
 #   release.sh <mod> <version> --dry-run   # 확인과 할 일만 보이고 아무것도 바꾸지 않는다
-#   release.sh <mod> <version> --push      # 위와 같고, 끝에 develop · main · 태그를 한 번에(atomic) 올린다
+#   release.sh <mod> <version> --push      # 위와 같고, 끝에 main · 태그를 한 번에(atomic) 올린다
 #   release.sh tag-info <tag>              # GitHub 자동 작업용: 태그에서 모드 · 번호 · 노트 · 제목을 뽑는다
 #
 # Env:
@@ -35,7 +35,6 @@ set -uo pipefail
 
 CLAUDE_BIN="${SCV_CLAUDE_BIN:-claude}"
 REMOTE="${SCV_RELEASE_REMOTE:-origin}"
-WORK_BRANCH=develop
 RELEASE_BRANCH=main
 
 usage() { echo 'usage: release.sh <mod> <version> [--dry-run | --push]  |  release.sh tag-info <tag>' >&2; exit 2; }
@@ -96,22 +95,22 @@ tag_info() {
   if [[ "$ver" == *-* ]]; then echo "PRERELEASE: yes"; else echo "PRERELEASE: no"; fi
 }
 
-# release_state <current> <version> <tag_at_head:0|1> <main_at_head:0|1> → released | new
-#   released: 이 번호로 로컬 릴리스를 이미 마쳤다(버전 · 태그 · main 이 모두 HEAD) — 올리기만 남는다.
+# release_state <current> <version> <tag_at_head:0|1> → released | new
+#   released: 이 번호로 로컬 릴리스를 이미 마쳤다(버전이 같고 태그가 HEAD) — 올리기만 남는다.
 release_state() {
-  if [[ "$1" == "$2" && $3 -eq 1 && $4 -eq 1 ]]; then echo released; else echo new; fi
+  if [[ "$1" == "$2" && $3 -eq 1 ]]; then echo released; else echo new; fi
 }
 
 # release_checks — 사실을 받아 규칙마다 CHECK 줄 하나. 틀린 것을 한꺼번에 보인다.
-#   args: <mod> <version> <mod_dir|""> <mods> <branch> <dirty:0|1> <current|""> <notes:ok|empty|missing>
-#         <main:ok|missing|diverged> <tag_exists:0|1> <state:new|released> <remote:ok|missing|na>
+#   args: <mod> <version> <mod_dir|""> <mods> <branch|""> <dirty:0|1> <current|""> <notes:ok|empty|missing>
+#         <tag_exists:0|1> <state:new|released> <remote:ok|missing|na>
 release_checks() {
-  local mod=$1 ver=$2 dir=$3 mods=$4 branch=$5 dirty=$6 cur=$7 notes=$8 main=$9 tagx=${10} state=${11} remote=${12}
+  local mod=$1 ver=$2 dir=$3 mods=$4 branch=$5 dirty=$6 cur=$7 notes=$8 tagx=$9 state=${10} remote=${11}
   local np; np="$(notes_path "$mod" "$ver")"
   if [[ -n "$dir" ]]; then echo "CHECK: mod ok"
   else echo "CHECK: mod fail 그런 모드가 없습니다: $mod — 있는 모드: ${mods:-없음}"; fi
-  if [[ "$branch" == "$WORK_BRANCH" ]]; then echo "CHECK: branch ok"
-  else echo "CHECK: branch fail $WORK_BRANCH 갈래에서만 릴리스합니다 (지금: ${branch:-갈래 없음})"; fi
+  if [[ "$branch" == "$RELEASE_BRANCH" ]]; then echo "CHECK: branch ok"
+  else echo "CHECK: branch fail $RELEASE_BRANCH 갈래에서만 릴리스합니다 (지금: ${branch:-갈래 없음})"; fi
   if [[ $dirty -eq 0 ]]; then echo "CHECK: clean ok"
   else echo "CHECK: clean fail 커밋하지 않은 변경이 있습니다 — 커밋하거나 치운 뒤 다시"; fi
   if [[ "$state" == released ]]; then echo "CHECK: version ok (이미 로컬에 낸 $ver — 올리기만 남음)"
@@ -123,11 +122,6 @@ release_checks() {
     ok) echo "CHECK: notes ok" ;;
     empty) echo "CHECK: notes fail 노트가 비어 있습니다: $np" ;;
     *) echo "CHECK: notes fail 노트가 없습니다: $np — 무엇이 들었는지 적어 커밋한 뒤 다시" ;;
-  esac
-  case "$main" in
-    ok) echo "CHECK: main ok" ;;
-    missing) echo "CHECK: main fail $RELEASE_BRANCH 갈래가 없습니다 — git fetch $REMOTE $RELEASE_BRANCH:$RELEASE_BRANCH" ;;
-    *) echo "CHECK: main fail $RELEASE_BRANCH 에 $WORK_BRANCH 에 없는 커밋이 있어 앞당길 수 없습니다 — $RELEASE_BRANCH 를 $WORK_BRANCH 에 합친 뒤 다시" ;;
   esac
   if [[ "$state" == released || $tagx -eq 0 ]]; then echo "CHECK: tag ok"
   else echo "CHECK: tag fail 태그가 이미 있습니다: $(release_tag "$mod" "$ver")"; fi
@@ -142,7 +136,7 @@ checks_failed() { grep -q '^CHECK: [a-z-]* fail ' <<<"$1"; }
 
 # release_steps <state> <push:0|1> → 할 일 이름들, 차례대로
 release_steps() {
-  if [[ "$1" == new ]]; then printf '%s\n' test write-version validate commit tag advance-main; fi
+  if [[ "$1" == new ]]; then printf '%s\n' test write-version validate commit tag; fi
   if [[ $2 -eq 1 ]]; then echo push; fi
   return 0
 }
@@ -193,9 +187,8 @@ run_steps() {
                      [[ $rc -eq 0 ]] && committed=1 ;;
       tag)           out="$("$CLAUDE_BIN" plugin tag "$dir" 2>&1)"; rc=$?
                      [[ $rc -eq 0 ]] && { tagged=1; detail="$tag"; } ;;
-      advance-main)  out="$(git fetch -q . "HEAD:refs/heads/$RELEASE_BRANCH" 2>&1)"; rc=$? ;;
-      push)          out="$(git push -q --atomic -u "$REMOTE" "refs/heads/$WORK_BRANCH:refs/heads/$WORK_BRANCH" \
-                       "refs/heads/$RELEASE_BRANCH:refs/heads/$RELEASE_BRANCH" "refs/tags/$tag:refs/tags/$tag" 2>&1)"; rc=$?
+      push)          out="$(git push -q --atomic -u "$REMOTE" "refs/heads/$RELEASE_BRANCH:refs/heads/$RELEASE_BRANCH" \
+                       "refs/tags/$tag:refs/tags/$tag" 2>&1)"; rc=$?
                      [[ $rc -eq 0 ]] && pushed=1 ;;
       *)             out="모르는 단계: $step"; rc=1 ;;
     esac
@@ -247,7 +240,7 @@ main() {
   command -v jq >/dev/null 2>&1 || { echo "RESULT: failed jq-missing"; echo "NEXT: jq 를 설치한다"; return 1; }
 
   # 사실 읽기 (입구)
-  local dir mods branch dirty=0 cur="" np notes head mainst tag tagx=0 tag_at_head=0 main_at_head=0 remote=na
+  local dir mods branch dirty=0 cur="" np notes head tag tagx=0 tag_at_head=0 remote=na
   dir="$(mod_dir "$mod")"; [[ -n "$dir" && -f "$dir/.claude-plugin/plugin.json" ]] || dir=""
   mods="$(mod_names)"
   branch="$(git symbolic-ref -q --short HEAD 2>/dev/null)"
@@ -256,23 +249,19 @@ main() {
   np="$(notes_path "$mod" "$ver")"
   if [[ -s "$np" ]]; then notes=ok; elif [[ -e "$np" ]]; then notes=empty; else notes=missing; fi
   head="$(git rev-parse -q --verify HEAD 2>/dev/null)"
-  if ! git rev-parse -q --verify "refs/heads/$RELEASE_BRANCH" >/dev/null; then mainst=missing
-  elif git merge-base --is-ancestor "refs/heads/$RELEASE_BRANCH" HEAD 2>/dev/null; then mainst=ok
-  else mainst=diverged; fi
   tag="$(release_tag "$mod" "$ver")"
   if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
     tagx=1
     [[ "$(git rev-parse -q --verify "refs/tags/$tag^{commit}")" == "$head" ]] && tag_at_head=1
   fi
-  [[ "$(git rev-parse -q --verify "refs/heads/$RELEASE_BRANCH")" == "$head" ]] && main_at_head=1
   if [[ $push -eq 1 ]]; then
     if git remote get-url "$REMOTE" >/dev/null 2>&1; then remote=ok; else remote=missing; fi
   fi
 
   # 판단 (순수)
   local state checks steps
-  state="$(release_state "$cur" "$ver" "$tag_at_head" "$main_at_head")"
-  checks="$(release_checks "$mod" "$ver" "$dir" "$mods" "$branch" "$dirty" "$cur" "$notes" "$mainst" "$tagx" "$state" "$remote")"
+  state="$(release_state "$cur" "$ver" "$tag_at_head")"
+  checks="$(release_checks "$mod" "$ver" "$dir" "$mods" "$branch" "$dirty" "$cur" "$notes" "$tagx" "$state" "$remote")"
   steps="$(release_steps "$state" "$push")"
 
   echo "RELEASE: $mod ${cur:-none} -> $ver (tag $tag)"

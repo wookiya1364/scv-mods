@@ -5,6 +5,8 @@ name: release
 # A version with a "-" (such as 1.0.0-rc.1) is published as a prerelease.
 # Run it by hand from the Actions tab with a tag when a push did not start it, or to refresh a
 # page from its notes: an existing page is updated, not duplicated.
+# The release button (cut-release.yml) calls it with the tag it pushed, because a tag pushed with
+# the workflow's own token does not start this workflow.
 on:
   push:
     tags: ['*--v*']
@@ -13,6 +15,12 @@ on:
       tag:
         description: 'Release tag, such as scv-dashboard--v0.1.0'
         required: true
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Release tag, such as scv-dashboard--v0.1.0'
+        required: true
+        type: string
 
 permissions:
   contents: write

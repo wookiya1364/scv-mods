@@ -170,4 +170,4 @@ With SCV 0.70.0, `/scv:mods-install` lists only what the machine's copy of the m
 
 ## Releasing
 
-Work goes on `develop`; `main`, which the marketplace serves, moves only with a release. A release is one command, `scripts/release.sh <mod> <version> --push`, and [docs/RELEASING.md](docs/RELEASING.md) has the steps.
+Work goes on a feature branch and reaches `main`, which the marketplace serves, through a pull request. A release is cut on `main` with one command, `scripts/release.sh <mod> <version> --push`, and [docs/RELEASING.md](docs/RELEASING.md) has the steps.
