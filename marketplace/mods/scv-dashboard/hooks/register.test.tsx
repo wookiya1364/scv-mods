@@ -10752,7 +10752,9 @@ test('version T9 꺼진 업데이트 버튼을 누르면 올리지 않고 새 �
   await ui.unmount()
 })
 
-test('version T10 새 판 알림은 같은 판으로 한 번만 뜨고, 버전 줄에는 새 번호가 남는다', async ($, on) => {
+// Two tests, one half-hour of mocked clock each: a half-hour is 600 of the pane's 3 s refreshes, and both in one test
+// ran past the kit's 5 s limit on a slow runner (4.4 s on one Linux run, over 5 s on the next two).
+test('version T10 새 판 알림이 뜨고, 버전 줄에는 새 번호가 남는다', async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
   const kit = versionKit(on, { isClockMocked: true })
   await start($)
@@ -10764,10 +10766,22 @@ test('version T10 새 판 알림은 같은 판으로 한 번만 뜨고, 버전 �
 
   expect(kit.toasts).toEqual(['SCV: 새 판이 나왔습니다 — scv 0.112.0 → 0.113.0 · SCV 창의 업데이트 버튼을 누르세요'])
   expect(await drawnText($)).toContain('scv 0.112.0 → 0.113.0 · panel 0.12.0')
-  // the same release, half an hour later and in a session started anew over the same store: not said again
-  await clock.advance(30 * 60_000)
-  await settle()
+  // a session started anew over the same store: not said again
   await start($)
+  await settle()
+  expect(kit.toasts).toHaveLength(1)
+})
+
+test('version T10 같은 판의 알림은 다음 확인에서 다시 뜨지 않는다', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_000_000 })
+  const kit = versionKit(on, { isClockMocked: true })
+  kit.proc.stdout = checkOut('0.113.0', '0.12.0')
+  await start($)
+  await settle()
+  // the check at the start already saw the release: said once
+  expect(kit.toasts).toHaveLength(1)
+  // the same release at the next check, half an hour later: not said again
+  await clock.advance(30 * 60_000)
   await settle()
   expect(kit.toasts).toHaveLength(1)
   const said = versionsOf({ now: '0.112.0', latest: '0.113.0' }, { now: '0.12.0', latest: '0.12.0' }, 1)
