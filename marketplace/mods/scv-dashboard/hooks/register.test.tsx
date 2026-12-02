@@ -2438,7 +2438,10 @@ const NOTICE = (id: string, status: string, summary: string) =>
   `<task-notification>\n<task-id>${id}</task-id>\n<output-file>/tmp/tasks/${id}.output</output-file>\n<status>${status}</status>\n<summary>${summary}</summary>\n</task-notification>`
 
 // A plan with a step in progress, a turn engine, and tool calls that answer like a command sent to the background.
+// The publishing tool's answer for a test under nowEngine, which answers every tool call itself (set by artifactBy).
+const ARTIFACT_ANSWER: { by: null | ((input: Record<string, unknown>) => Promise<unknown>) } = { by: null }
 const nowEngine = (on: On, isClockMocked = false) => {
+  ARTIFACT_ANSWER.by = null
   JOB_OUTPUTS.files = {}
   JOB_OUTPUTS.reads = []
   const outputs = JOB_OUTPUTS.files
@@ -2453,6 +2456,7 @@ const nowEngine = (on: On, isClockMocked = false) => {
   })
   let serial = 0
   on('tool.call', (_, e) => {
+    if (e.tool === 'Artifact' && ARTIFACT_ANSWER.by) return ARTIFACT_ANSWER.by(e as never) as never
     const input = e as unknown as Record<string, unknown>
     if (e.tool === 'Bash' && input.run_in_background === true) {
       serial += 1
@@ -11198,14 +11202,17 @@ import {
   GALLERY_ROOM,
   NO_GALLERY,
   SEND_TOOL,
+  GALLERY_SETTLE_MS,
   artifactUrlOf,
+  galleryAnchor,
   galleryItemsOf,
+  galleryLink,
   galleryMarked,
   galleryPage,
-  galleryPrompt,
   galleryPublishFiles,
+  galleryPublishInput,
+  galleryPublishOutcome,
   galleryRows,
-  galleryShowPrompt,
   galleryStale,
   galleryWithUrl,
   keepGallery,
@@ -11235,6 +11242,34 @@ const writesBy = (on: On) => {
   })
 
   return writes
+}
+
+// The publishing tool as the mod's own calls meet it: a publish goes up at the address — unless a refusal is left
+// (the tool's own "read the version that is up first"), a failure is set, or the call is held until released.
+const GAL_URL = 'https://claude.ai/artifact/abc-123'
+const artifactBy = (on: On, isUnderNow = false) => {
+  const calls: Record<string, unknown>[] = []
+  const state: { readFirst: number; fail: string | null; held: Promise<void> | null } = { readFirst: 0, fail: null, held: null }
+  const answer = async (input: Record<string, unknown>) => {
+    calls.push({ ...input })
+    if (state.held) await state.held
+    if (input.action === 'read') return { result: {}, text: '[Artifact read]' }
+    if (typeof input.file_path === 'string' && !input.file_path.endsWith('/scv/.gallery/index.html')) return { result: {}, text: 'Published at https://claude.ai/artifact/other-9' }
+    if (state.fail) return { deny: state.fail }
+    if (state.readFirst > 0) {
+      state.readFirst -= 1
+
+      return { deny: "You haven't viewed the latest version of this artifact, so nothing was published. Re-read it (read it with the Artifact tool), then publish." }
+    }
+
+    return { result: { url: GAL_URL }, text: `Published /work/scv/.gallery/index.html at ${GAL_URL} (Version 2)` }
+  }
+  // nowEngine answers tool calls itself: there the answer is handed to it, since an event takes one answer only
+  if (isUnderNow) ARTIFACT_ANSWER.by = answer
+  else on('tool.call', async (_, e) => (e.tool === ARTIFACT_TOOL ? ((await answer(e as unknown as Record<string, unknown>)) as never) : ({ result: {} } as never)))
+  const publishes = () => calls.filter(one => one.action === 'publish' && String(one.file_path).endsWith('/scv/.gallery/index.html'))
+
+  return { calls, state, publishes }
 }
 
 // The waits the mod asked the clock for, each run as soon as it is asked — a prompt the gallery sends goes out from one.
@@ -11413,127 +11448,228 @@ test('gallery T9 페이지의 자료는 그림 코드 속의 글자에 깨지지
   expect(page.match(/<\/script>/g)).toHaveLength(3)
 })
 
-test('gallery T10 · T12 /scv-gallery 가 페이지를 쓰고 Claude 에게 올리기를 맡긴다 — 자료가 없으면 아무것도 하지 않는다', async ($, on) => {
+test('gallery T10 · T12 /scv-gallery 가 페이지를 쓰고 스스로 올린다 — Claude 에게는 아무것도 묻지 않고, 자료가 없으면 아무것도 하지 않는다', async ($, on) => {
   const kit = nowEngine(on)
   withProject(kit)
   const submitted = submittedBy(on)
   const writes = writesBy(on)
-  const afters = aftersBy(on)
+  aftersBy(on)
+  const tool = artifactBy(on, true)
   await start($)
 
   const empty = await $.command.run({ command: 'scv-gallery', args: '' } as never)
   expect(JSON.stringify(empty)).toContain('아직 모인 자료가 없습니다')
   expect(Object.keys(writes)).toEqual([])
-  expect(submitted).toEqual([])
+  expect(tool.calls).toEqual([])
 
   kit.outputs['/work/out/a.mp4'] = { text: 'x', size: 1000, mtimeMs: 1 }
   await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
   await $.tool.call({ tool: SEND_TOOL, files: ['out/a.mp4'], caption: '영상' } as never)
+  await settle()
+  // with no page up nothing goes up by itself: the first publish is the person's own
+  expect(tool.calls).toEqual([])
   const ran = await $.command.run({ command: 'scv-gallery', args: '' } as never)
   await settle()
 
-  expect(JSON.stringify(ran)).toContain('갤러리 페이지를 만들었습니다(자료 2개)')
+  expect(JSON.stringify(ran)).toContain(`갤러리 페이지를 올렸습니다(자료 2개) — ${GAL_URL}`)
   expect(Object.keys(writes).sort()).toEqual(['/work/scv/.gallery/.gitignore', '/work/scv/.gallery/index.html'])
   expect(writes['/work/scv/.gallery/.gitignore']).toBe('*\n')
   expect(writes['/work/scv/.gallery/index.html']).toContain('자료 2개')
-  expect(submitted).toHaveLength(1)
-  expect(submitted[0]).toContain('file_path: /work/scv/.gallery/index.html')
-  expect(submitted[0]).toContain('files: {"media/1-a.mp4":"/work/out/a.mp4"}')
-  expect(submitted[0]).toContain('처음 올리는 페이지입니다')
-  expect(submitted[0]).not.toContain('url:')
-  // the ask goes out from a timer, after the command's hook has ended — inside the hook the engine refuses it
-  expect(afters).toEqual([0])
+  // the mod itself called the publishing tool, once: the page, the file beside it, the icon of a first publish
+  expect(tool.calls).toHaveLength(1)
+  expect(tool.calls[0]?.tool).toBe(ARTIFACT_TOOL)
+  expect(tool.calls[0]?.action).toBe('publish')
+  expect(tool.calls[0]?.file_path).toBe('/work/scv/.gallery/index.html')
+  expect(tool.calls[0]?.files).toEqual({ 'media/1-a.mp4': '/work/out/a.mp4' })
+  expect(tool.calls[0]?.icon).toBe('gallery')
+  expect(tool.calls[0]?.url).toBeUndefined()
+  expect(galleryIn(kit).url).toBe(GAL_URL)
+  expect(galleryStale(galleryIn(kit))).toBe(false)
+  // no prompt went to Claude
+  expect(submitted).toEqual([])
 })
 
-test('gallery T11 올린 주소를 기억해 다음에는 같은 주소로 올리라고 한다', async ($, on) => {
+test('gallery T11 올린 주소를 기억해 다음에는 같은 주소로 올린다 — 비운 뒤에도', async ($, on) => {
   const kit = engine(on, {})
   on('session.end', (_, e) => ({ sessionId: e.sessionId }))
   const submitted = submittedBy(on)
   writesBy(on)
   aftersBy(on)
-  on('tool.call', (_, e) => (e.tool === ARTIFACT_TOOL ? ({ result: {}, text: 'Published. url: https://claude.ai/artifact/abc-123 (private)' } as never) : ({ result: {} } as never)))
+  const tool = artifactBy(on)
   await start($)
   await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
-  await $.command.run({ command: 'scv-gallery', args: '' } as never)
-  await settle()
-  // a publish of another page leaves no address
+  // a publish of another page — one Claude made — leaves no address
   await $.tool.call({ tool: ARTIFACT_TOOL, file_path: '/work/report.html' } as never)
   expect(galleryIn(kit).url).toBeUndefined()
-  await $.tool.call({ tool: ARTIFACT_TOOL, file_path: '/work/scv/.gallery/index.html', icon: 'gallery' } as never)
-  expect(galleryIn(kit).url).toBe('https://claude.ai/artifact/abc-123')
+  await $.command.run({ command: 'scv-gallery', args: '' } as never)
+  await settle()
+  expect(galleryIn(kit).url).toBe(GAL_URL)
 
   await $.session.end({ reason: 'clear', sessionId: 'local-id' } as never)
   await $.command.run({ command: 'scv-gallery', args: '' } as never)
   await settle()
-  expect(submitted).toHaveLength(2)
-  expect(submitted[1]).toContain('url: https://claude.ai/artifact/abc-123')
-  expect(submitted[1]).not.toContain('처음 올리는 페이지')
+  expect(tool.publishes()).toHaveLength(2)
+  expect(tool.publishes()[1]?.url).toBe(GAL_URL)
+  expect(tool.publishes()[1]?.icon).toBeUndefined()
+  expect(submitted).toEqual([])
   // pure parts
   expect(artifactUrlOf(ARTIFACT_TOOL, { file_path: '/work/scv/.gallery/index.html', action: 'read' }, 'https://claude.ai/artifact/x')).toBeNull()
   expect(artifactUrlOf(ARTIFACT_TOOL, { file_path: '/work/scv/.gallery/index.html' }, '올리지 못함')).toBeNull()
-  expect(galleryPrompt('/p/index.html', {}, null).split('\n')).toHaveLength(5)
+  expect(galleryPublishInput('/p/index.html', {}, null)).toEqual({ tool: ARTIFACT_TOOL, action: 'publish', file_path: '/p/index.html', icon: 'gallery' })
+  expect(galleryPublishInput('/p/index.html', { 'media/1-a.mp4': '/w/a.mp4' }, 'https://claude.ai/artifact/x')).toEqual({
+    tool: ARTIFACT_TOOL,
+    action: 'publish',
+    file_path: '/p/index.html',
+    files: { 'media/1-a.mp4': '/w/a.mp4' },
+    url: 'https://claude.ai/artifact/x',
+  })
 })
 
-test('gallery T16 거절된 올리기 요청은 더 늦게 다시 보내고, 세 번 거절되면 그만둔다', async ($, on) => {
+test('gallery T16 올린 판을 먼저 읽으라고 거절되면 읽고 다시 올린다 — 올리지 못하면 까닭을 알리고 칸에 남긴다', async ($, on) => {
   const kit = nowEngine(on)
   withProject(kit)
   writesBy(on)
-  const afters = aftersBy(on)
-  const tries: string[] = []
-  const refusals = { left: 1 }
-  on('prompt.submit', (_, e) => {
-    tries.push(e.text)
-    if (refusals.left > 0) {
-      refusals.left -= 1
-
-      throw new Error('called from a command.run hook')
-    }
-
-    return { text: e.text } as never
-  })
+  aftersBy(on)
+  const submitted = submittedBy(on)
+  const tool = artifactBy(on, true)
   await start($)
   await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
   await $.command.run({ command: 'scv-gallery', args: '' } as never)
   await settle()
-  expect(afters).toEqual([0, 300])
-  expect(tries).toHaveLength(2)
+  expect(tool.calls.map(one => one.action)).toEqual(['publish'])
 
-  refusals.left = 9
-  afters.length = 0
+  // another session published meanwhile: the tool wants the version that is up read first
+  tool.state.readFirst = 1
+  await $.tool.call({ tool: VISUAL_TOOL, ...widget('b_chart') } as never)
+  await settle()
+  expect(tool.calls.map(one => one.action)).toEqual(['publish', 'publish', 'read', 'publish'])
+  expect(tool.calls[2]?.url).toBe(GAL_URL)
+  expect(galleryStale(galleryIn(kit))).toBe(false)
+
+  // the tool refuses for another reason: tried once, not in a loop — the reason stays in the card and the command says it
+  tool.state.fail = 'Artifact publishing is not available in this session\nsecond line'
+  await $.tool.call({ tool: VISUAL_TOOL, ...widget('c_chart') } as never)
+  await settle()
+  expect(tool.publishes()).toHaveLength(4)
+  expect(galleryStale(galleryIn(kit))).toBe(true)
+  expect(await drawnText($)).toContain('올리지 못함 — Artifact publishing is not available in this session')
+  const ran = await $.command.run({ command: 'scv-gallery', args: '' } as never)
+  expect(JSON.stringify(ran)).toContain('갤러리 페이지를 올리지 못했습니다 — Artifact publishing is not available in this session')
+  expect(JSON.stringify(ran)).not.toContain('second line')
+
+  // it works again: the page goes up and the line leaves the card
+  tool.state.fail = null
   await $.command.run({ command: 'scv-gallery', args: '' } as never)
   await settle()
-  expect(afters).toEqual([0, 300, 1500])
-  expect(tries).toHaveLength(5)
+  expect(galleryStale(galleryIn(kit))).toBe(false)
+  expect(await drawnText($)).not.toContain('올리지 못함')
+  expect(submitted).toEqual([])
 })
 
-test('gallery T13 창의 "크게 보기"는 명령과 같고, 줄을 누르면 그 자료를 대화창에 다시 보이게 한다', async ($, on) => {
+test('gallery T13 링크가 없을 때 "크게 보기"는 명령과 같다 — 창이 스스로 올리고, 올라가면 칸은 링크가 된다', async ($, on) => {
   const kit = nowEngine(on)
   withProject(kit)
   const submitted = submittedBy(on)
   const writes = writesBy(on)
   aftersBy(on)
+  const tool = artifactBy(on, true)
   await start($)
   await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
-  await $.tool.call({ tool: SEND_TOOL, files: ['out/a.mp4'] } as never)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
 
   await ui.press({ key: 'gallery-open' })
   await settle()
   expect(Object.keys(writes)).toContain('/work/scv/.gallery/index.html')
-  expect(submitted).toHaveLength(1)
-  expect(submitted[0]).toContain('[SCV 갤러리] 사용자가 갤러리를 열었습니다')
+  expect(tool.publishes()).toHaveLength(1)
+  expect(kit.toasts.some(one => one.includes(`갤러리 페이지를 올렸습니다(자료 1개) — ${GAL_URL}`))).toBe(true)
+  expect((await ui.find({ type: 'Link', text: '크게 보기' }))?.props.href).toBe(GAL_URL)
+  expect(await ui.find({ type: 'Button', key: 'gallery-open' })).toBeFalsy()
+  // nothing was asked of Claude: no prompt, and a row never asks for the thing to be drawn or sent again
+  expect(submitted).toEqual([])
+})
 
-  // the newest row is the file: it is sent again; the row under it is the picture: it is drawn again
-  await ui.press({ key: 'gallery-show-0' })
-  await ui.press({ key: 'gallery-show-1' })
+test('gallery T21 링크가 없을 때 줄을 눌러도 같은 올리기가 돈다 — 올리는 중에 또 누르면 겹쳐 올리지 않고 알림만 뜬다', async ($, on) => {
+  const kit = nowEngine(on)
+  withProject(kit)
+  const submitted = submittedBy(on)
+  writesBy(on)
+  aftersBy(on)
+  const tool = artifactBy(on, true)
+  const gate: { open: () => void } = { open: () => undefined }
+  tool.state.held = new Promise<void>(done => {
+    gate.open = done
+  })
+  await start($)
+  await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
+  expect(await drawnText($)).toContain('gallery-show-0')
+
+  // The presses are not awaited one by one: in the kit a press answers only once the tool call its handler left open
+  // has ended, though the handler itself has run — so each is sent, and all are awaited after the publish is let go.
+  const presses = [pressHere($, 'gallery-show-0')]
   await settle()
-  expect(submitted).toHaveLength(3)
-  expect(submitted[1]).toContain(SEND_TOOL)
-  expect(submitted[1]).toContain('file: /work/out/a.mp4')
-  expect(submitted[2]).toContain(VISUAL_TOOL)
-  expect(submitted[2]).toContain(JSON.stringify(widget('a_chart').widget_code))
-  // a galPicture too big for a prompt opens the page instead
-  expect(galleryShowPrompt(galPicture('big', 1, BIG))).toBeNull()
+  // the first is still going up: the button and the row again
+  presses.push(pressHere($, 'gallery-open'))
+  await settle()
+  presses.push(pressHere($, 'gallery-show-0'))
+  await settle()
+  expect(kit.toasts.filter(one => one.includes('이미 올리는 중입니다.'))).toHaveLength(2)
+  expect(tool.publishes()).toHaveLength(1)
+  tool.state.held = null
+  gate.open()
+  await Promise.all(presses)
+  await settle()
+  expect(tool.publishes()).toHaveLength(1)
+  expect(kit.toasts.some(one => one.includes('갤러리 페이지를 올렸습니다(자료 1개)'))).toBe(true)
+  expect(submitted).toEqual([])
+})
+
+test('gallery T22 링크가 있으면 "크게 보기"와 줄은 링크다 — 올린 페이지가 바로 열리고 누를 버튼이 없다', async ($, on) => {
+  const kit = engine(on, {})
+  const submitted = submittedBy(on)
+  writesBy(on)
+  aftersBy(on)
+  artifactBy(on)
+  await start($)
+  await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
+  await $.command.run({ command: 'scv-gallery', args: '' } as never)
+  await settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+
+  const item = galleryIn(kit).items[0] as GalleryItem
+  expect((await ui.find({ type: 'Link', text: '크게 보기' }))?.props.href).toBe(GAL_URL)
+  expect((await ui.find({ type: 'Link', text: 'a chart' }))?.props.href).toBe(`${GAL_URL}#${galleryAnchor(item.key)}`)
+  // no button is left to press: nothing can pile up while Claude works
+  expect(await ui.find({ type: 'Button', key: 'gallery-open' })).toBeFalsy()
+  expect(await ui.find({ type: 'Button', key: 'gallery-show-0' })).toBeFalsy()
+  expect(submitted).toEqual([])
+})
+
+test('gallery T23 줄의 주소 · 자료의 자리 이름 · 올리기의 결과 읽기 — 순수 부분', () => {
+  expect(galleryLink(undefined)).toBeNull()
+  // a remote surface opens an https address only
+  expect(galleryLink('http://claude.ai/artifact/x')).toBeNull()
+  expect(galleryLink('https://claude.ai/artifact/x')).toBe('https://claude.ai/artifact/x')
+  const anchor = galleryAnchor('p:a_chart:abc')
+  expect(anchor).toMatch(/^g-[a-z0-9]+$/)
+  expect(galleryAnchor('p:a_chart:abc')).toBe(anchor)
+  expect(galleryAnchor('f:/work/out/a.mp4')).not.toBe(anchor)
+  expect(galleryLink('https://claude.ai/artifact/x', 'p:a_chart:abc')).toBe(`https://claude.ai/artifact/x#${anchor}`)
+
+  // the tool's answer: up with its address, read first, or failed with the reason's first line
+  expect(galleryPublishOutcome({ result: {}, text: 'Published /w/scv/.gallery/index.html at https://claude.ai/artifact/abc (Version 4, version id 1-2)' })).toEqual({ kind: 'up', url: 'https://claude.ai/artifact/abc' })
+  expect(galleryPublishOutcome({ result: { url: 'https://claude.ai/artifact/abc', seq: 4 } })).toEqual({ kind: 'up', url: 'https://claude.ai/artifact/abc' })
+  expect(galleryPublishOutcome({ deny: "You haven't viewed the latest version of this artifact, so nothing was published. Re-read it" })).toEqual({ kind: 'read-first' })
+  expect(galleryPublishOutcome({ deny: 'No such tool\nmore' })).toEqual({ kind: 'failed', why: 'No such tool' })
+  expect(galleryPublishOutcome({ isError: true, result: {}, text: 'Could not publish to https://claude.ai/artifact/abc' })).toEqual({ kind: 'failed', why: 'Could not publish to https://claude.ai/artifact/abc' })
+  expect(galleryPublishOutcome(null).kind).toBe('failed')
+  expect(galleryPublishOutcome({ deny: 'x'.repeat(200) })).toEqual({ kind: 'failed', why: 'x'.repeat(80) })
+
+  // the page opens at the thing its address names
+  const gallery = galleryOf(galPicture('a_chart', GALLERY_NOW))
+  const page = galleryPage(gallery, galleryPublishFiles(gallery, {}), GALLERY_NOW, 0)
+  expect(page).toContain(`"h":"${galleryAnchor((gallery.items[0] as GalleryItem).key)}"`)
+  expect(page).toContain('location.hash')
+  expect(page).toContain('hashchange')
 })
 
 test('gallery T14 /scv-panel 은 없고 /scv-gallery 가 있다 — /scv-dashboard 는 그대로 창을 연다', async ($, on) => {
@@ -11556,6 +11692,7 @@ test('gallery T17 영어 · 일본어를 고르면 갤러리 칸과 명령의 �
   writesBy(on)
   aftersBy(on)
   submittedBy(on)
+  artifactBy(on, true)
   await start($)
   kit.outputs['/work/out/a.mp4'] = { text: 'x', size: 1000, mtimeMs: 1 }
   await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
@@ -11567,7 +11704,7 @@ test('gallery T17 영어 · 일본어를 고르면 갤러리 칸과 명령의 �
   await ui.unmount()
   const ran = await $.command.run({ command: 'scv-gallery', args: '' } as never)
   await settle()
-  expect(JSON.stringify(ran)).toContain('Gallery page made (2 items)')
+  expect(JSON.stringify(ran)).toContain(`Gallery page is up (2 items) — ${GAL_URL}`)
   // the day words and the lines of both languages
   const en = toLang(PACKS.english ?? null)
   const ja = toLang(PACKS.japanese ?? null)
@@ -11576,51 +11713,61 @@ test('gallery T17 영어 · 일본어를 고르면 갤러리 칸과 명령의 �
   expect(en('아직 모인 자료가 없습니다 — Claude 가 그림을 그리거나 영상 · 소리 · 그림 파일을 보내면 여기에 모입니다.')).toContain('Nothing gathered yet')
 })
 
-test('gallery T19 링크가 생긴 뒤 새 자료가 쌓인 턴이 끝나면 스스로 다시 올리라고 한다 — 새 자료가 없으면 조용하다', async ($, on) => {
+test('gallery T19 링크가 생긴 뒤에는 새 자료가 쌓이면 창이 스스로 다시 올린다 — Claude 에게 묻지 않고, 새 자료가 없으면 조용하다', async ($, on) => {
   const kit = engine(on, {})
   turnEngine(on)
   const submitted = submittedBy(on)
   const writes = writesBy(on)
-  aftersBy(on)
-  on('tool.call', (_, e) => (e.tool === ARTIFACT_TOOL ? ({ result: {}, text: 'Published. url: https://claude.ai/artifact/abc-123 (private)' } as never) : ({ result: {} } as never)))
+  const afters = aftersBy(on)
+  const tool = artifactBy(on)
   await start($)
   // no link yet: a turn that drew a picture ends, and nothing goes up by itself
   await $.turn.start({ text: 'go', turnId: 't1' })
   await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
   await endTurn($)
   await settle()
-  expect(submitted).toEqual([])
+  expect(tool.calls).toEqual([])
   expect(Object.keys(writes)).toEqual([])
+  expect(afters).toEqual([])
 
-  // the person opens the gallery once, and Claude publishes it: the link is known
+  // the person opens the gallery once: the page is up and its link is known
   await $.command.run({ command: 'scv-gallery', args: '' } as never)
   await settle()
-  await $.tool.call({ tool: ARTIFACT_TOOL, file_path: '/work/scv/.gallery/index.html', icon: 'gallery' } as never)
-  await endTurn($)
-  await settle()
-  expect(submitted).toHaveLength(1)
+  expect(tool.publishes()).toHaveLength(1)
   expect(galleryStale(galleryIn(kit))).toBe(false)
 
-  // a later turn draws another picture: when it ends the page is written again and Claude is asked to publish it to the same link
+  // another picture is drawn: a moment later the page goes up again by itself, to the same link — the turn still runs
   await $.turn.start({ text: 'more', turnId: 't1' })
   await $.tool.call({ tool: VISUAL_TOOL, ...widget('b_chart') } as never)
-  expect(galleryStale(galleryIn(kit))).toBe(true)
-  await endTurn($)
   await settle()
-  expect(submitted).toHaveLength(2)
-  expect(submitted[1]).toContain('[SCV 갤러리] 새 자료가 쌓였습니다')
-  expect(submitted[1]).toContain('url: https://claude.ai/artifact/abc-123')
-  expect(submitted[1]).toContain('file_path: /work/scv/.gallery/index.html')
+  expect(afters).toEqual([GALLERY_SETTLE_MS])
+  expect(tool.publishes()).toHaveLength(2)
+  expect(tool.publishes()[1]?.url).toBe(GAL_URL)
   expect(writes['/work/scv/.gallery/index.html']).toContain('자료 2개')
   expect(galleryStale(galleryIn(kit))).toBe(false)
 
-  // the turn that published it ends, then a turn with nothing new: no more asks
-  await $.tool.call({ tool: ARTIFACT_TOOL, file_path: '/work/scv/.gallery/index.html', url: 'https://claude.ai/artifact/abc-123' } as never)
+  // the turn ends, then a turn with nothing new: nothing more goes up
   await endTurn($)
   await $.turn.start({ text: 'talk', turnId: 't1' })
   await endTurn($)
   await settle()
-  expect(submitted).toHaveLength(2)
+  expect(tool.publishes()).toHaveLength(2)
+
+  // a publish that failed is tried once more when the turn ends — the net
+  tool.state.fail = 'offline'
+  await $.turn.start({ text: 'again', turnId: 't1' })
+  await $.tool.call({ tool: VISUAL_TOOL, ...widget('c_chart') } as never)
+  await settle()
+  expect(tool.publishes()).toHaveLength(3)
+  expect(galleryStale(galleryIn(kit))).toBe(true)
+  tool.state.fail = null
+  await endTurn($)
+  await settle()
+  expect(tool.publishes()).toHaveLength(4)
+  expect(galleryStale(galleryIn(kit))).toBe(false)
+  expect(writes['/work/scv/.gallery/index.html']).toContain('자료 3개')
+  // not one prompt went to Claude
+  expect(submitted).toEqual([])
 })
 
 test('gallery T20 새 자료가 있는지는 올린 때의 가장 새 자료와 견준다 — 링크가 없으면 언제나 아님', () => {
@@ -11643,11 +11790,6 @@ test('gallery T20 새 자료가 있는지는 올린 때의 가장 새 자료와 
   // the store's value keeps the mark; a wrong one is dropped
   expect(parseGallery(JSON.parse(JSON.stringify(marked))).up).toBe(marked.up)
   expect(parseGallery({ ...marked, up: 3 }).up).toBeUndefined()
-  // the ask that goes out by itself says so, and names the link
-  const auto = galleryPrompt('/p/index.html', {}, 'https://claude.ai/artifact/x', true)
-  expect(auto).toContain('[SCV 갤러리] 새 자료가 쌓였습니다')
-  expect(auto).toContain('url: https://claude.ai/artifact/x')
-  expect(galleryPrompt('/p/index.html', {}, 'https://claude.ai/artifact/x')).toContain('사용자가 갤러리를 열었습니다')
 })
 
 test('gallery T18 자리 — 계획이 있으면 단계 흐름과 낱말 사전 사이', async ($, on) => {

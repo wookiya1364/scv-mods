@@ -307,6 +307,7 @@ declare module 'claude-code' {
       talks: { user: string; answer: string; visuals?: { tool: string; input: { title: string; widget_code: string; loading_messages: string[] }; title: string; size: number; at: number }[] }[]
       turnVisuals: { tool: string; input: { title: string; widget_code: string; loading_messages: string[] }; title: string; size: number; at: number }[]
       gallery: { items: ({ kind: 'picture'; key: string; title: string; at: number; code: string } | { kind: 'image' | 'video' | 'audio'; key: string; title: string; at: number; path: string })[]; url?: string; up?: string }
+      galleryFail: string | null
       versions: { scv: { now: string | null; latest: string | null }; panel: { now: string | null; latest: string | null }; checkedAt: number }
       updateRun: { state: 'idle' | 'checking' | 'updating' | 'reloading' | 'updated'; note: string | null }
       shownTalk: string
