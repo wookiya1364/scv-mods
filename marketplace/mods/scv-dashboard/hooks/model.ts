@@ -2760,6 +2760,79 @@ export const askModeView = (mode: AskMode) => {
   return { ...ASK_MODE_TEXT[mode], next, nextLabel: `${ASK_MODE_TEXT[next].name}로 바꾸기` }
 }
 
+// The ask-mode card as a switch sentence: 'ends' (ask only at the start and the end) reads as off, 'all' as on.
+// What a press does is the same as before: it switches to `next`.
+export const askSwitchView = (mode: AskMode) => ({
+  line: `결정마다 물어보기  ${mode === 'all' ? '켬' : '끔'}`,
+  label: mode === 'all' ? '끄기' : '켜기',
+  next: (mode === 'all' ? 'ends' : 'all') as AskMode,
+})
+
+// ── variants (시안 N개 만들어 고르기) ─────────────────────────────────────────
+
+export const VARIANT_MIN = 2
+export const VARIANT_MAX = 10
+export const VARIANT_DEFAULT = 3
+
+// The project's variants switch and count from its settings text: SCV_VARIANTS is on only when it says "on";
+// SCV_VARIANT_COUNT is a whole number 2–10 (above 10 reads as 10; missing or anything else reads as 3).
+export const parseVariants = (settingsText: string | null | undefined): { isOn: boolean; count: number } => {
+  const none = { isOn: false, count: VARIANT_DEFAULT }
+  if (!settingsText) return none
+  try {
+    const file = JSON.parse(settingsText) as Record<string, unknown> | null
+    const on = file?.SCV_VARIANTS
+    const raw = file?.SCV_VARIANT_COUNT
+    const n = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\s*[0-9]+\s*$/.test(raw) ? Number(raw) : Number.NaN
+    const count = Number.isInteger(n) && n >= VARIANT_MIN ? Math.min(n, VARIANT_MAX) : VARIANT_DEFAULT
+
+    return { isOn: typeof on === 'string' && on.trim().toLowerCase() === 'on', count }
+  } catch {
+    return none
+  }
+}
+
+export type VariantsButton = { key: string; label: string; isDisabled: boolean; args: string[] }
+
+// The variants card: its one line and its buttons. Each button carries the arguments of `variants.sh` it runs.
+// canPress false (an older SCV with no variants.sh, or a viewer): the line alone.
+export const variantsView = (state: { isOn: boolean; count: number }, canPress: boolean): { line: string; buttons: VariantsButton[] } => {
+  const name = `시안 ${state.count}개 만들어 고르기`
+  if (!state.isOn) return { line: `${name}  끔`, buttons: canPress ? [{ key: 'variants-switch', label: '켜기', isDisabled: false, args: ['on'] }] : [] }
+
+  return {
+    line: `${name}  켬 · 토큰 약 ${state.count}배`,
+    buttons: canPress
+      ? [
+          { key: 'variants-down', label: '−', isDisabled: state.count <= VARIANT_MIN, args: ['count', String(state.count - 1)] },
+          { key: 'variants-up', label: '+', isDisabled: state.count >= VARIANT_MAX, args: ['count', String(state.count + 1)] },
+          { key: 'variants-switch', label: '끄기', isDisabled: false, args: ['off'] },
+        ]
+      : [],
+  }
+}
+
+// One check-result line of a plan's fan-out/fan-out.rows, as core writes it: fields split by \x1f — name · approach ·
+// exit code · reason · … (more fields only when present). A line with no name is skipped; exit code 0 passes.
+const parseVariantRows = (rowsText: string): { isPass: boolean }[] =>
+  rowsText
+    .split('\n')
+    .map(line => line.split('\x1f'))
+    .filter(fields => (fields[0] ?? '').trim() !== '')
+    .map(fields => ({ isPass: (fields[2] ?? '').trim() === '0' }))
+
+// The line under the step flow while a plan's variants are filtered: how many, how many passed, how many failed
+// the check. null when there is no result (no file, or nothing in it).
+export const variantsProgress = (rowsText: string | null | undefined): { total: number; passed: number; failed: number; line: string } | null => {
+  if (!rowsText) return null
+  const rows = parseVariantRows(rowsText)
+  if (rows.length === 0) return null
+  const passed = rows.filter(row => row.isPass).length
+  const failed = rows.length - passed
+
+  return { total: rows.length, passed, failed, line: `시안 ${rows.length}개 · 통과 ${passed} · 확인 실패 ${failed}` }
+}
+
 export type Gear = { name: string; mark: string; takes: string; gives: string; does: string; args: string[]; words: string[]; isConfirmOff: boolean }
 
 // Whether a gear's index line says its confirmation is switched off: the gear's own file carries `confirm: none`,

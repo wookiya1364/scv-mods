@@ -196,6 +196,10 @@ import {
   isMirrorAskDue,
   mirrorLineText,
   askModeView,
+  askSwitchView,
+  parseVariants,
+  variantsView,
+  variantsProgress,
   gearCatalog,
   gearCommand,
   gearMatch,
@@ -930,6 +934,9 @@ const readGearActs = async ($: Api, core: string | null | undefined): Promise<st
   return actsKept.acts
 }
 
+// Whether the installed SCV has the variants switch command: its script is there. Read at each refresh (a small file).
+const hasVariantsScript = async ($: Api, core: string | null | undefined): Promise<boolean> => (core ? (await readText($, `${core}/scripts/variants.sh`)) !== null : false)
+
 // The run folders alone, read again: after a press that changes them, at a run's end, and on each beat of a
 // moving flow — so the row does not wait for the next full reading of the project.
 const syncRuns = async ($: Api) => {
@@ -1345,7 +1352,7 @@ const refresh = async ($: Api) => {
   if (current.cwd && project !== current.cwd) await loadRuns($, project)
   const core = current.core && project === current.cwd ? current.core : await findCore($, project)
   const gen = lightWrite.gen
-  const next = { ...(await readSources($, project, at)), root, core, gearActs: await readGearActs($, core) }
+  const next = { ...(await readSources($, project, at)), root, core, gearActs: await readGearActs($, core), hasVariants: await hasVariantsScript($, core) }
   await update($, snapshot, () => next)
   await syncFlowBeat($)
   await syncLangPack($, next)
@@ -1483,6 +1490,23 @@ const switchAskMode = async ($: Api, next: AskMode) => {
   const command = `/scv:ask-mode ${next}`
   const filled = await fillPrompt($, command)
   await update($, paneNote, () => (filled ? `바로 바꾸지 못해 입력창에 넣음: ${command}` : `바꾸지 못함 — 입력창에 ${command} 를 넣어 보내 주세요`))
+}
+
+// A press on the variants card runs SCV's own `variants.sh` (on | off | count N) and then reads the settings file
+// again — the card draws what the file says, never the value that was pressed. Never called where the installed
+// SCV has no such script (the card has no buttons there).
+const switchVariants = async ($: Api, args: readonly string[]) => {
+  const shot = await read($, snapshot)
+  const ran =
+    shot.core && shot.hasVariants
+      ? await $.process.run(['bash', `${shot.core}/scripts/variants.sh`, ...args], { ...(shot.cwd ? { cwd: shot.cwd } : {}), timeoutMs: 15_000 }).catch(() => undefined)
+      : undefined
+  if (ran?.exitCode === 0) {
+    await update($, paneNote, () => null)
+
+    return void (await refresh($))
+  }
+  await update($, paneNote, () => '설정을 바꾸지 못함')
 }
 
 // Whether this project keeps the switch and its mark in its own settings file: it has one, and SCV's settings
@@ -3901,20 +3925,31 @@ export const register: Register = on => {
         : null
 
     const pressAskMode = async () => (mirrored ? void (await pressAct('askMode', { do: 'askMode', to: askView.next })) : switchAskMode($, askView.next))
+    // Two switch sentences, one line each: the ask mode (a press switches it as before) and the variants (a press runs
+    // SCV's variants command; where the installed SCV has none, the line alone).
+    const askSwitch = askSwitchView(parseAskMode(shot.settingsText))
+    const variantsNow = variantsView(parseVariants(shot.settingsText), hasControls && !mirrored && Boolean(shot.core) && Boolean(shot.hasVariants))
     const askCard = () =>
       card(
         <Box flexDirection="column">
           <Box flexDirection="row" justifyContent="space-between" alignItems="center">
-            <Box flexDirection="row" gap={1}>
-              <Text bold>묻기 방식</Text>
-              <Text>{askView.name}</Text>
-            </Box>
+            <Text>{askSwitch.line}</Text>
             <Box flexDirection="row">
-              {hasControls ? [<Button key="ask-mode-switch" label={askView.nextLabel} onPress={() => void pressAskMode().catch(() => undefined)} />] : []}
+              {hasControls ? [<Button key="ask-mode-switch" label={askSwitch.label} onPress={() => void pressAskMode().catch(() => undefined)} />] : []}
             </Box>
           </Box>
-          <Text dimColor>{askView.meaning}</Text>
           {sentNote('askMode')}
+        </Box>,
+      )
+    const variantsCard = () =>
+      card(
+        <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+          <Text>{variantsNow.line}</Text>
+          <Box flexDirection="row" gap={1}>
+            {variantsNow.buttons.map(one => (
+              <Button key={one.key} label={one.label} {...(one.isDisabled ? { dimColor: true } : {})} onPress={() => void (one.isDisabled ? Promise.resolve() : switchVariants($, one.args)).catch(() => undefined)} />
+            ))}
+          </Box>
         </Box>,
       )
 
@@ -4332,6 +4367,7 @@ export const register: Register = on => {
         {!mirrored && cameFrom ? <Text dimColor>{cameFrom}</Text> : null}
         {sections.includes('limits') ? limitsCard() : null}
         {sections.includes('askMode') ? askCard() : null}
+        {sections.includes('askMode') ? variantsCard() : null}
         {sections.includes('gears') ? gearsCard() : null}
       </Box>
     )
@@ -4606,6 +4642,9 @@ export const register: Register = on => {
     const callsOpen = await read($, showCalls)
     const focusedSignal = focused === null ? undefined : lastSignalOf(await read($, signals), subjectPlan.slug, focused + 1)
     const fullOf = (path: string) => (path.startsWith('/') ? path : `${shot.cwd}/${path}`)
+    // While the plan's variants are filtered, core leaves the check results and the board in the plan's fan-out folder.
+    const fanOutDir = !mirrored && shot.cwd ? `${shot.cwd}/scv/${subjectPlan.isArchived ? 'archive' : 'promote'}/${subjectPlan.slug}/fan-out` : null
+    const variantsRun = fanOutDir ? variantsProgress(await readText($, `${fanOutDir}/fan-out.rows`)) : null
     // A finished step's proof: only what a person can look at. A picture is drawn; a video or a page gets a button.
     const proof = focusedStage?.state === 'done' ? proofView(focusedSignal?.evidence, focusedStage.refs) : null
     const pictures = proof ? await Promise.all(proof.files.map(file => (file.kind === 'image' ? evidencePicture($, fullOf(file.path), file.size) : Promise.resolve(null)))) : []
@@ -4997,6 +5036,15 @@ export const register: Register = on => {
             {message && !isActionNote(message) ? <Text color="#f85149">{message}</Text> : null}
           </>,
         )}
+
+        {variantsRun && fanOutDir
+          ? card(
+              <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+                <Text>{variantsRun.line}</Text>
+                <Button key="variants-board" label="고르는 화면 열기" variant="primary" onPress={() => void openThing($, `${fanOutDir}/board.html`)} />
+              </Box>,
+            )
+          : null}
 
         {galleryCard()}
         {sections.includes('words') ? wordsCard() : null}

@@ -193,6 +193,8 @@ export type Snapshot = {
   gearRunFiles?: GearRunFile[]
   gearFlows?: Record<string, string>
   gearActs?: string[]
+  // Whether the installed SCV has scripts/variants.sh (the variants switch command).
+  hasVariants?: boolean
 }
 
 // One gear run's state folder as read (scv/journal/.gear-run/<token>/): the texts of its files — the gear's name,

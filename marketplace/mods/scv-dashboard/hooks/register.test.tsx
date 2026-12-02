@@ -296,6 +296,14 @@ const engine = (
     const settingsAt = e.argv[1]?.endsWith('/scripts/settings-set.sh') === true && procEnd.exitCode === 0 ? Object.keys(extra).find(end => end.endsWith('scv/scv_settings.json')) : undefined
     const [settingsKey, ...settingsValue] = (e.argv[2] ?? '').split('=')
     if (settingsAt && settingsKey && settingsValue.length > 0) extra[settingsAt] = JSON.stringify({ ...(JSON.parse(extra[settingsAt] ?? '{}') as Record<string, unknown>), [settingsKey]: settingsValue.join('=') })
+    // SCV's variants command writes the two variants keys (as core's variants.sh: on | off | count N)
+    const variantsAt = e.argv[1]?.endsWith('/scripts/variants.sh') === true && procEnd.exitCode === 0 ? Object.keys(extra).find(end => end.endsWith('scv/scv_settings.json')) : undefined
+    if (variantsAt) {
+      const file = JSON.parse(extra[variantsAt] ?? '{}') as Record<string, unknown>
+      if (e.argv[2] === 'on' || e.argv[2] === 'off') file.SCV_VARIANTS = e.argv[2]
+      if (e.argv[2] === 'count') file.SCV_VARIANT_COUNT = e.argv[3]
+      extra[variantsAt] = JSON.stringify(file)
+    }
     const ended = { value: { exitCode: procEnd.exitCode, stdout, stderr: procEnd.stderr, isStdoutTruncated: false, isStderrTruncated: false } }
     if (procGate.wait && e.argv[1]?.endsWith('/scripts/update.sh') === true && e.argv[2] === 'apply') return procGate.wait.then(() => ended)
 
@@ -3399,7 +3407,7 @@ test('pane T14 계획이 없어도 컨텍스트 · 사용 한도 · 묻기 방�
 
   expect(drawn).toContain('사용 한도')
   expect(drawn).toContain('5시간 72%')
-  expect(drawn).toContain('묻기 방식')
+  expect(drawn).toContain('결정마다 물어보기')
   expect(drawn).toContain('저장해 둔 일(기어) 3')
   expect(drawn).toContain('진행 중인 SCV 계획이 없습니다')
 })
@@ -3415,8 +3423,8 @@ test('pane T15 위 칸의 순서와 더 보기 — 접으면 안 보이고, 누�
   // the fold's own label names the folded cards, so a line only those cards draw is looked for
   expect(folded).not.toContain('시험 펼치기')
   expect(folded).not.toContain('예상 완료 시간')
-  expect(folded.indexOf('묻기 방식')).toBeGreaterThan(-1)
-  expect(folded.indexOf('묻기 방식')).toBeLessThan(folded.indexOf('저장해 둔 일(기어) 3'))
+  expect(folded.indexOf('결정마다 물어보기')).toBeGreaterThan(-1)
+  expect(folded.indexOf('결정마다 물어보기')).toBeLessThan(folded.indexOf('저장해 둔 일(기어) 3'))
   expect(folded.indexOf('저장해 둔 일(기어) 3')).toBeLessThan(folded.indexOf('단계 흐름'))
   await ui.press({ key: 'more-toggle' })
   const opened = await drawnText($)
@@ -3451,8 +3459,8 @@ test('pane T17 묻기 방식의 이름과 뜻 — 값 없음 · ends · 모르�
   await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
 
-  expect(await text(ui, /^처음 · 끝에만 묻기$/)).toBe('처음 · 끝에만 묻기')
-  expect((await ui.find({ type: 'Button', key: 'ask-mode-switch' }))?.text).toBe('전부 묻기로 바꾸기')
+  expect(await text(ui, /^결정마다 물어보기 {2}끔$/)).toBe('결정마다 물어보기  끔')
+  expect((await ui.find({ type: 'Button', key: 'ask-mode-switch' }))?.text).toBe('켜기')
   await ui.unmount()
 })
 
@@ -4910,7 +4918,7 @@ test('words T10b 자리 — 계획이 있을 때: 묻기 방식 · 기어 · 단
   const order = async () => {
     const drawn = await drawnText($)
 
-    return ['묻기 방식', '저장해 둔 일(기어) 3', '단계 흐름', '단계를 누르면 자세히', '낱말 사전 3', '"key":"more-toggle"'].map(part => {
+    return ['결정마다 물어보기', '저장해 둔 일(기어) 3', '단계 흐름', '단계를 누르면 자세히', '낱말 사전 3', '"key":"more-toggle"'].map(part => {
       expect(drawn).toContain(part)
 
       return drawn.indexOf(part)
@@ -5031,7 +5039,7 @@ test('mirror-press T2 누를 수 있다고 말하지 않은 작업 세션(옛 �
   const before = await drawnText($)
 
   // the cards are drawn as before, with nothing to press
-  expect(before).toContain('묻기 방식')
+  expect(before).toContain('결정마다 물어보기')
   expect(before).toContain('저장해 둔 일(기어) 5')
   expect(before).toContain('낱말 사전 3')
   expect(before).not.toContain('여기서 누르면')
@@ -5060,7 +5068,7 @@ test('mirror-press T3 거울에서 묻기 방식 · 자동 비우기 · 기준 �
   const answered = await drawnText($)
   expect(answered).not.toContain(WAITING)
   expect(answered).toContain('묻기 방식을 바꿈 — 다음 메시지부터 처음 · 끝에만 묻기')
-  expect(await labelOf(ui, 'ask-mode-switch')).toBe('전부 묻기로 바꾸기')
+  expect(await labelOf(ui, 'ask-mode-switch')).toBe('켜기')
 
   await ui.press({ key: 'light-toggle' })
   await ui.press({ key: 'light-up' })
@@ -6432,7 +6440,7 @@ test('lang T1 · T2 설정 글에서 언어를 읽는다 — 값이 없으면 �
 
 test('lang T3 영어를 고르면 창의 글 전부가 영어로 보인다 — 한글이 남은 글 0개', async ($, on) => {
   const { drawn } = await drawnOpened($, on, EN)
-  for (const label of ['Folder', 'Branch', 'Context', 'Usage limit', 'Auto-clear', 'Language', 'Ask mode', 'Test results']) expect(drawn).toContain(`"${label}"`)
+  for (const label of ['Folder', 'Branch', 'Context', 'Usage limit', 'Auto-clear', 'Language', 'Ask at every decision  on', 'Test results']) expect(drawn).toContain(`"${label}"`)
   // the one Korean text is a language's own name in the list
   expect(koreanLeft(drawn, ['"한국어"'])).toEqual([])
 })
@@ -6451,8 +6459,8 @@ test('lang T5 · T6 한국어일 때 글은 그대로이고, 언어 칸은 위�
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   const drawn = await drawnText($)
   const at = (label: string) => drawn.indexOf(`"${label}"`)
-  expect(['폴더', '컨텍스트', '자동 비우기', '언어', '묻기 방식'].map(at).every(one => one >= 0)).toBe(true)
-  expect(at('폴더') < at('컨텍스트') && at('컨텍스트') < at('자동 비우기') && at('자동 비우기') < at('언어') && at('언어') < at('묻기 방식')).toBe(true)
+  expect(['폴더', '컨텍스트', '자동 비우기', '언어', '결정마다 물어보기  켬'].map(at).every(one => one >= 0)).toBe(true)
+  expect(at('폴더') < at('컨텍스트') && at('컨텍스트') < at('자동 비우기') && at('자동 비우기') < at('언어') && at('언어') < at('결정마다 물어보기  켬')).toBe(true)
   // the bar's ▶ is drawn before the language row too
   expect(drawn.indexOf('"light-up"') < at('언어')).toBe(true)
   expect(await labelOf(ui, 'lang-open')).toBe('한국어 ▾')
@@ -7812,7 +7820,7 @@ test('order T31 내 차례 카드가 맨 위에, 지금 하는 일 한 줄이 �
   const open = await drawnText($)
   const firstBox = flatNodes(JSON.parse(open)).find(node => node.props?.borderStyle !== undefined)
   expect(firstBox?.props?.key).toBe('turn-card')
-  for (const later of ['컨텍스트', '묻기 방식']) {
+  for (const later of ['컨텍스트', '결정마다 물어보기']) {
     expect(open.indexOf(later)).toBeGreaterThan(0)
     expect(open.indexOf('답을 기다리는 중')).toBeLessThan(open.indexOf(later))
   }
@@ -11826,7 +11834,7 @@ test('gallery T18 자리 — 계획이 있으면 단계 흐름과 낱말 사전 
   await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
   const drawn = await drawnText($)
   // above it: the top cards and the plan with its steps; under it: the dictionary and the rest
-  for (const above of ['묻기 방식', '저장해 둔 일(기어) 3', '단계 흐름', '단계를 누르면 자세히']) expect(at(drawn, above)).toBeLessThan(at(drawn, '갤러리 · 1'))
+  for (const above of ['결정마다 물어보기', '저장해 둔 일(기어) 3', '단계 흐름', '단계를 누르면 자세히']) expect(at(drawn, above)).toBeLessThan(at(drawn, '갤러리 · 1'))
   for (const under of ['낱말 사전 3', '"key":"more-toggle"']) expect(at(drawn, '갤러리 · 1')).toBeLessThan(at(drawn, under))
   expect(drawn.split('갤러리 · 1')).toHaveLength(2)
 })
@@ -11846,4 +11854,187 @@ test('gallery T18b 자리 — 계획이 없으면 안내 두 줄과 낱말 사�
   expect(at(none, '확인한 곳: /work/scv/promote')).toBeLessThan(at(none, '갤러리 · 1'))
   expect(at(none, '갤러리 · 1')).toBeLessThan(at(none, '▸ 낱말 사전 3'))
   expect(none.split('갤러리 · 1')).toHaveLength(2)
+})
+
+// ── variants cards (시안 N개 만들어 고르기) ─────────────────────────────────────
+
+import { parseVariants, variantsProgress, variantsView, askSwitchView } from './model'
+
+const VARIANTS_SH = '#!/usr/bin/env bash\n'
+// what the pane's two cards say, as drawn: the two lines and the buttons of each card
+const variantsKit = (on: Parameters<typeof engine>[0], settings: string, opts: { isOld?: boolean } = {}) => {
+  const kit = engine(on, {})
+  withProject(kit, { settings })
+  if (!opts.isOld) kit.extra['scripts/variants.sh'] = VARIANTS_SH
+  return kit
+}
+const labelsOf = async (ui: Parameters<typeof labelOf>[0], keys: string[]) => Promise.all(keys.map(key => labelOf(ui, key)))
+
+test('variants T11a 순수함수 — 설정 글을 읽고 칸의 글과 버튼을 낸다', () => {
+  expect(parseVariants(null)).toEqual({ isOn: false, count: 3 })
+  expect(parseVariants('{}')).toEqual({ isOn: false, count: 3 })
+  expect(parseVariants('{"SCV_VARIANTS":"on"}')).toEqual({ isOn: true, count: 3 })
+  expect(parseVariants('{"SCV_VARIANTS":" ON ","SCV_VARIANT_COUNT":"5"}')).toEqual({ isOn: true, count: 5 })
+  expect(parseVariants('{"SCV_VARIANTS":"off","SCV_VARIANT_COUNT":5}')).toEqual({ isOn: false, count: 5 })
+  expect(parseVariants('{"SCV_VARIANTS":"yes"}').isOn).toBe(false)
+  expect(parseVariants('{"SCV_VARIANT_COUNT":"99"}').count).toBe(10)
+  expect(parseVariants('{"SCV_VARIANT_COUNT":"1"}').count).toBe(3)
+  expect(parseVariants('{"SCV_VARIANT_COUNT":"셋"}').count).toBe(3)
+  expect(parseVariants('{"SCV_VARIANT_COUNT":"4.5"}').count).toBe(3)
+  expect(parseVariants('not json')).toEqual({ isOn: false, count: 3 })
+  expect(askSwitchView('ends')).toEqual({ line: '결정마다 물어보기  끔', label: '켜기', next: 'all' })
+  expect(askSwitchView('all')).toEqual({ line: '결정마다 물어보기  켬', label: '끄기', next: 'ends' })
+  const off = variantsView({ isOn: false, count: 3 }, true)
+  expect(off.line).toBe('시안 3개 만들어 고르기  끔')
+  expect(off.buttons.map(one => [one.label, one.args])).toEqual([['켜기', ['on']]])
+  const on = variantsView({ isOn: true, count: 3 }, true)
+  expect(on.line).toBe('시안 3개 만들어 고르기  켬 · 토큰 약 3배')
+  expect(on.buttons.map(one => [one.label, one.args, one.isDisabled])).toEqual([['−', ['count', '2'], false], ['+', ['count', '4'], false], ['끄기', ['off'], false]])
+  expect(variantsView({ isOn: true, count: 2 }, true).buttons[0]?.isDisabled).toBe(true)
+  expect(variantsView({ isOn: true, count: 10 }, true).buttons[1]?.isDisabled).toBe(true)
+  expect(variantsView({ isOn: true, count: 10 }, true).buttons[0]?.isDisabled).toBe(false)
+  expect(variantsView({ isOn: true, count: 4 }, false).buttons).toEqual([])
+})
+
+test('variants T11b 순수함수 — 거른 결과 줄에서 시안 수 · 통과 · 확인 실패를 센다', () => {
+  const row = (name: string, rc: number) => `${name}\x1f접근\x1f${rc}\x1f까닭\x1f증거`
+  expect(variantsProgress(null)).toBeNull()
+  expect(variantsProgress('')).toBeNull()
+  expect(variantsProgress('\n\n')).toBeNull()
+  expect(variantsProgress([row('v1', 0), row('v2', 0), row('v3', 1)].join('\n'))?.line).toBe('시안 3개 · 통과 2 · 확인 실패 1')
+  expect(variantsProgress(`${row('v1', 0)}\n${row('v2', 124)}\n`)).toEqual({ total: 2, passed: 1, failed: 1, line: '시안 2개 · 통과 1 · 확인 실패 1' })
+  expect(variantsProgress(`v1\x1fa\x1f0`)?.passed).toBe(1)
+})
+
+const T11_CASES: [string, string, string, string[], string[]][] = [
+    ['{"SCV_ASK_MODE":"ends"}', '결정마다 물어보기  끔', '시안 3개 만들어 고르기  끔', ['켜기', '켜기'], ['ask-mode-switch', 'variants-switch']],
+    ['{"SCV_ASK_MODE":"all","SCV_VARIANTS":"on"}', '결정마다 물어보기  켬', '시안 3개 만들어 고르기  켬 · 토큰 약 3배', ['끄기', '−', '+', '끄기'], ['ask-mode-switch', 'variants-down', 'variants-up', 'variants-switch']],
+    ['{"SCV_ASK_MODE":"ends","SCV_VARIANTS":"on","SCV_VARIANT_COUNT":"5"}', '결정마다 물어보기  끔', '시안 5개 만들어 고르기  켬 · 토큰 약 5배', ['켜기', '−', '+', '끄기'], ['ask-mode-switch', 'variants-down', 'variants-up', 'variants-switch']],
+    ['{"SCV_VARIANTS":"off","SCV_VARIANT_COUNT":"3"}', '결정마다 물어보기  켬', '시안 3개 만들어 고르기  끔', ['끄기', '켜기'], ['ask-mode-switch', 'variants-switch']],
+  ]
+
+T11_CASES.forEach(([settings, ask, variants, labels, keys], n) => {
+  test(`variants T11 창의 두 칸이 스위치 문장으로 나온다 (${n + 1}/4) — 글 · 버튼 · 한 줄 · 설명 줄 0 · "판" 없음`, async ($, on) => {
+    const kit = variantsKit(on, settings)
+    await start($)
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    const drawn = await drawnText($)
+
+    expect(await text(ui, /^결정마다 물어보기 /)).toBe(ask)
+    expect(await text(ui, /^시안 [0-9]+개 만들어 고르기 /)).toBe(variants)
+    expect(await labelsOf(ui, keys)).toEqual(labels)
+    // each card is one line: the sentence is one text, and no dim description line follows it
+    expect(drawn.split(ask)).toHaveLength(2)
+    expect(drawn.split(variants)).toHaveLength(2)
+    expect(drawn).not.toMatch(/"dimColor":true[^}]*"children":\["[^"]*(켜 |켜면|끄면|처음 · 끝|결정이 나올 때마다|나란히)/)
+    expect(drawn.indexOf(ask)).toBeLessThan(drawn.indexOf(variants))
+    expect(drawn.indexOf(variants)).toBeLessThan(drawn.indexOf('저장해 둔 일(기어) 3'))
+    // the word 판 alone is not in the pane's text
+    expect(drawn).not.toMatch(/(^|[^가-힣])판([^가-힣]|$)/)
+    expect(kit.runs.filter(one => one.argv[1]?.endsWith('/variants.sh'))).toHaveLength(0)
+    await ui.unmount()
+  })
+})
+
+test('variants T11c 묻기 방식 버튼을 눌렀을 때 하는 일은 전과 같다 — ends ↔ all', async ($, on) => {
+  const kit = variantsKit(on, '{"SCV_ASK_MODE":"ends"}')
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'ask-mode-switch' })
+  const ran = kit.runs.filter(one => one.argv[1]?.endsWith('/ask-mode.sh'))
+
+  expect(ran.map(one => one.argv)).toEqual([['bash', `${CORE_DIR}/scripts/ask-mode.sh`, 'all']])
+  await ui.unmount()
+})
+
+test('variants T12 창에서 누르면 설정이 바뀐다 — 켜기 · + · + · − · 끄기가 on · count 4 · 5 · 4 · off, 줄은 다시 읽은 값', async ($, on) => {
+  const kit = variantsKit(on, '{"SCV_ASK_MODE":"ends"}')
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const calls = () => kit.runs.filter(one => one.argv[1]?.endsWith('/variants.sh')).map(one => one.argv.slice(2).join(' '))
+  const press = async (key: string, expectLine: RegExp) => {
+    const before = calls().length
+    await ui.press({ key })
+    const added = kit.runs.filter(one => one.argv[1]?.endsWith('/variants.sh')).slice(before)
+    expect(added).toHaveLength(1)
+    expect(added[0]?.cwd).toBe('/work')
+    expect(await text(ui, expectLine)).toBeDefined()
+  }
+
+  await press('variants-switch', /^시안 3개 만들어 고르기 {2}켬 · 토큰 약 3배$/)
+  await press('variants-up', /^시안 4개 만들어 고르기 {2}켬 · 토큰 약 4배$/)
+  await press('variants-up', /^시안 5개 만들어 고르기 {2}켬 · 토큰 약 5배$/)
+  await press('variants-down', /^시안 4개 만들어 고르기 {2}켬 · 토큰 약 4배$/)
+  await press('variants-switch', /^시안 4개 만들어 고르기 {2}끔$/)
+  expect(calls()).toEqual(['on', 'count 4', 'count 5', 'count 4', 'off'])
+  expect(kit.runs.filter(one => one.argv[1]?.endsWith('/variants.sh')).every(one => one.argv[0] === 'bash' && one.argv[1] === `${CORE_DIR}/scripts/variants.sh`)).toBe(true)
+  await ui.unmount()
+})
+
+for (const [count, key] of [['2', 'variants-down'], ['10', 'variants-up']] as const) {
+  test(`variants T12b 개수는 2 아래 · 10 위로 가지 않는다 — ${count} 에서 ${key} 를 눌러도 스크립트를 부르지 않는다`, async ($, on) => {
+    const kit = variantsKit(on, `{"SCV_VARIANTS":"on","SCV_VARIANT_COUNT":"${count}"}`)
+    await start($)
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    await ui.press({ key })
+
+    expect(kit.runs.filter(one => one.argv[1]?.endsWith('/variants.sh'))).toHaveLength(0)
+    await ui.unmount()
+  })
+}
+
+test('variants T12c 옛 본체(variants.sh 없음)는 값만 보이고 버튼이 없고 스크립트를 한 번도 부르지 않는다', async ($, on) => {
+  const kit = variantsKit(on, '{"SCV_VARIANTS":"on","SCV_VARIANT_COUNT":"4"}', { isOld: true })
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+
+  expect(await text(ui, /^시안 4개 만들어 고르기 /)).toBe('시안 4개 만들어 고르기  켬 · 토큰 약 4배')
+  expect(await labelsOf(ui, ['variants-switch', 'variants-down', 'variants-up'])).toEqual([undefined, undefined, undefined])
+  expect(await labelOf(ui, 'ask-mode-switch')).toBe('끄기')
+  expect(kit.runs.filter(one => one.argv[1]?.endsWith('/variants.sh'))).toHaveLength(0)
+  await ui.unmount()
+})
+
+test('variants T12d 스크립트가 실패하면 칸 아래에 한 줄로 알린다', async ($, on) => {
+  const kit = variantsKit(on, '{}')
+  kit.procEnd.exitCode = 1
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'variants-switch' })
+
+  expect(await text(ui, /^설정을 바꾸지 못함/)).toBe('설정을 바꾸지 못함')
+  expect(await text(ui, /^시안 3개 만들어 고르기 {2}끔$/)).toBeDefined()
+  await ui.unmount()
+})
+
+const FAN_ROW = (name: string, rc: number) => `${name}\x1f접근\x1f${rc}\x1f까닭\x1f`
+
+test('variants T13 일하는 동안의 줄 — 거른 결과가 있으면 한 줄과 버튼, 누르면 화면 파일이 열린다', async ($, on) => {
+  const kit = engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: FIVE, tests: ['T1 하나'] }) })
+  withProject(kit)
+  kit.extra['scripts/variants.sh'] = VARIANTS_SH
+  kit.extra['promote/a/fan-out/fan-out.rows'] = [FAN_ROW('v1', 0), FAN_ROW('v2', 0), FAN_ROW('v3', 1)].join('\n')
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const drawn = await drawnText($)
+
+  expect(await text(ui, /^시안 3개 · 통과/)).toBe('시안 3개 · 통과 2 · 확인 실패 1')
+  expect(drawn.split('시안 3개 · 통과 2 · 확인 실패 1')).toHaveLength(2)
+  expect(drawn.indexOf('단계 흐름')).toBeLessThan(drawn.indexOf('시안 3개 · 통과 2'))
+  expect(await labelOf(ui, 'variants-board')).toBe('고르는 화면 열기')
+  await ui.press({ key: 'variants-board' })
+  const opened = kit.processes.filter(argv => argv[0] === 'xdg-open' || argv[0] === 'open')
+  expect(opened.map(argv => argv[1])).toContain('/work/scv/promote/a/fan-out/board.html')
+  await ui.unmount()
+})
+
+test('variants T13b 거른 결과가 없으면 줄도 버튼도 없다', async ($, on) => {
+  const kit = engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: FIVE, tests: ['T1 하나'] }) })
+  withProject(kit)
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+
+  expect(await text(ui, /^시안 [0-9]+개 · 통과/)).toBeUndefined()
+  expect(await labelOf(ui, 'variants-board')).toBeUndefined()
+  await ui.unmount()
 })
