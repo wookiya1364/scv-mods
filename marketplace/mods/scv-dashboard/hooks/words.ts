@@ -602,6 +602,22 @@ export const WORDS: Readonly<Record<string, readonly [english: string, japanese:
   'SCV: 다른 세션이 이 세션의 칸을 봅니다 ({0})': ["SCV: another session is viewing this session's pane ({0})", 'SCV: 別のセッションがこのセッションのパネルを見ています ({0})'],
   'SCV: 작업 세션에 다시 요청했습니다': ['SCV: asked the working session again', 'SCV: 作業セッションに再リクエストしました'],
   'SCV: 다시 요청을 보내지 못했습니다 — {0}': ['SCV: could not send the request again — {0}', 'SCV: 再リクエストを送れませんでした — {0}'],
+  '갤러리 · {#0}': ['Gallery · {0}', 'ギャラリー · {0}'],
+  '크게 보기': ['View large', '大きく表示'],
+  '그림': ['Picture', '画像'],
+  '영상': ['Video', '動画'],
+  '소리': ['Audio', '音声'],
+  '어제': ['yesterday', '昨日'],
+  '{#0}월 {#1}일': ['{0}/{1}', '{0}月{1}日'],
+  '{#0}년 {#1}월 {#2}일': ['{0}-{1}-{2}', '{0}年{1}月{2}日'],
+  '아직 모인 자료가 없습니다 — Claude 가 그림을 그리거나 영상 · 소리 · 그림 파일을 보내면 여기에 모입니다.': [
+    'Nothing gathered yet — what Claude draws and the video, audio and picture files it sends are gathered here.',
+    'まだ何も集まっていません — Claude が描いた図や送った動画 · 音声 · 画像ファイルがここに集まります。',
+  ],
+  '갤러리 페이지를 만들었습니다(자료 {#0}개) — Claude 가 비공개 링크로 올려 답합니다.': [
+    'Gallery page made ({0} items) — Claude publishes it as a private link and answers with it.',
+    'ギャラリーページを作成しました({0} 件) — Claude が非公開リンクとして公開し、そのリンクを答えます。',
+  ],
   'SCV: {0}': ['SCV: {0}', 'SCV: {0}'],
   '이 세션은 {0} 의 SCV 칸만 보여 주는 거울입니다 — 대화는 작업 세션 창에서 하세요. 이 세션을 다시 쓰려면 /scv-mirror stop': [
     "This session is a mirror that only shows {0}'s SCV pane — talk in the working session's window. To use this session again: /scv-mirror stop",

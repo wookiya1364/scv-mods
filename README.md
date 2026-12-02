@@ -83,6 +83,8 @@ Sections you do not need now fold under "more"; a blocked card never folds.
 
 **Language.** The choice is `SCV_LANG` in `scv/scv_settings.json`, the same setting that decides the language Claude answers in. For a language other than the three built in, Claude translates the pane's text once and saves it under `scv/dashboard-lang/`.
 
+**Gallery.** What Claude drew in the conversation and the picture, video and audio files it sent are gathered per project and stay after a clear. The pane's gallery card lists the newest five; pressing a row shows that one in the conversation again. `/scv-gallery` (or the card's button) makes a gallery page and has Claude publish it as a private link, so it opens on a phone too. See [0.16.0](docs/releases/scv-dashboard/0.16.0.md).
+
 **State as text.** `/scv-now` answers the versions, the plan, the step, the context and the folder as text in the conversation — for where the pane is not drawn. It answers while Claude is working too.
 
 **Not drawn everywhere.** The pane is drawn only in a session opened in the desktop app. The terminal has no pane, and a Remote Control viewer (the desktop app on another computer, claude.ai, the phone) cannot draw it. To see it on another computer, mirror it — see [Mirror: the pane on another computer](#mirror-the-pane-on-another-computer).

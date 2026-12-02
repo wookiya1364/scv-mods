@@ -267,6 +267,21 @@ import {
   visualsToShow,
   visualBrief,
   hasVisuals,
+  NO_GALLERY,
+  GALLERY_COMMAND,
+  GALLERY_DIR,
+  GALLERY_KIND_WORD,
+  galleryKey,
+  galleryItemsOf,
+  keepGallery,
+  parseGallery,
+  galleryRows,
+  galleryPublishFiles,
+  galleryPage,
+  galleryPrompt,
+  galleryShowPrompt,
+  artifactUrlOf,
+  galleryWithUrl,
   talkPage,
   storedTalkPage,
   typedBy,
@@ -322,7 +337,7 @@ import {
   wordsRemoveCommand,
   wordsSaid,
 } from './model'
-import type { AskMode, BranchNow, ClearKept, Talk, Visual, ConfirmStop, Flight, FlowEnd, FlowScene, GearRunRow, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
+import type { AskMode, BranchNow, ClearKept, Talk, Visual, Gallery, GalleryItem, ConfirmStop, Flight, FlowEnd, FlowScene, GearRunRow, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
 
 const PANE = 'scv-dashboard'
 const TITLE = 'SCV'
@@ -413,6 +428,8 @@ const talks = atom({ plugin: 'scv-dashboard', key: 'talks' } as const, [] as Tal
 // turnVisuals: the pictures the turn now running drew with the drawing tool, in order — kept in the session's state, so
 // reading the plugins again does not lose them. They join the turn's exchange when it ends.
 const turnVisuals = atom({ plugin: 'scv-dashboard', key: 'turnVisuals' } as const, [] as Visual[])
+// gallery: what Claude drew and sent in this project, as the store holds it — the pane's gallery card reads it.
+const gallery = atom({ plugin: 'scv-dashboard', key: 'gallery' } as const, NO_GALLERY as Gallery)
 const shownTalk = atom({ plugin: 'scv-dashboard', key: 'shownTalk' } as const, '' as string)
 const storedTalk = atom({ plugin: 'scv-dashboard', key: 'storedTalk' } as const, '' as string)
 const talkRun = { typed: null as string | null }
@@ -535,6 +552,78 @@ const showTalk = async ($: Api, page: string, stored: string) => {
   await update($, shownTalk, () => page)
   await update($, storedTalk, () => stored)
   await $.command.run({ command: TALK_COMMAND }).catch(() => undefined)
+}
+
+// The store's key for this project's gallery: the project the session started in, so a shell left in a subfolder
+// does not start a second gallery.
+const galleryStoreKey = async ($: Api) => galleryKey((await read($, snapshot)).cwd || (await $.session.cwd().catch(() => '')))
+
+// The project's gallery as the store holds it now, put before the pane when it differs from what the pane shows
+// (another session of the project may have added to it, and a cleared conversation may have lost the pane's own).
+const syncGallery = async ($: Api): Promise<Gallery> => {
+  const kept = parseGallery(await $.store.get(await galleryStoreKey($)).catch(() => null))
+  const shown = await read($, gallery)
+  const last = (one: Gallery) => one.items[one.items.length - 1]
+  if (kept.items.length !== shown.items.length || kept.url !== shown.url || last(kept)?.key !== last(shown)?.key || last(kept)?.at !== last(shown)?.at) await update($, gallery, () => kept)
+
+  return kept
+}
+
+// Puts what a tool call made into the project's gallery — and, after a publish of its page, the address it went up at.
+const rememberGallery = async ($: Api, items: GalleryItem[], url: string | null) => {
+  if (items.length === 0 && !url) return
+  const key = await galleryStoreKey($)
+  const kept = keepGallery(parseGallery(await $.store.get(key).catch(() => null)), items)
+  const next = url ? galleryWithUrl(kept, url) : kept
+  await $.store.set(key, next).catch(() => undefined)
+  await update($, gallery, () => next)
+}
+
+// A prompt sent once the hook that asked for it has ended. The engine refuses a prompt submitted inside a command's
+// hook (the turn that runs the command would wait on itself), so it goes out from a timer; one that is refused is
+// tried again, each time later, and given up after the last wait.
+const ASK_LATER_WAITS_MS: readonly number[] = [0, 300, 1500]
+const askLater = ($: Api, text: string, waits: readonly number[] = ASK_LATER_WAITS_MS) => {
+  const [wait, ...rest] = waits
+  if (wait === undefined) return
+  $.clock.after(wait, () => void $.prompt.submit({ text }).catch(() => askLater($, text, rest)))
+}
+
+// Opens the gallery: writes its page into the project's own gallery folder (which keeps itself out of git) and asks
+// Claude to publish it — the mod cannot call that tool. Nothing is written or asked with nothing gathered. The answer
+// is the one line the command shows.
+const openGallery = async ($: Api): Promise<string> => {
+  const kept = await syncGallery($)
+  if (kept.items.length === 0) return '아직 모인 자료가 없습니다 — Claude 가 그림을 그리거나 영상 · 소리 · 그림 파일을 보내면 여기에 모입니다.'
+  const sizes: Record<string, number | null> = {}
+  for (const one of kept.items)
+    if (one.kind !== 'picture')
+      sizes[one.path] = await $.fs.stat(one.path).then(
+        found => (found.kind === 'file' ? found.size : null),
+        () => null,
+      )
+  const publish = galleryPublishFiles(kept, sizes)
+  const at = await $.clock.now()
+  const root = (await read($, snapshot)).cwd || (await $.session.cwd().catch(() => ''))
+  const dir = `${root ? `${root}/` : ''}${GALLERY_DIR}`
+  await $.fs.write(`${dir}/.gitignore`, '*\n')
+  await $.fs.write(`${dir}/index.html`, galleryPage(kept, publish, at, offsetAt(at)))
+  askLater($, galleryPrompt(`${dir}/index.html`, publish.files, kept.url ?? null))
+
+  return `갤러리 페이지를 만들었습니다(자료 ${kept.items.length}개) — Claude 가 비공개 링크로 올려 답합니다.`
+}
+
+// A press of the gallery's button: the same as the command, with its line as a toast.
+const pressGallery = async ($: Api) => {
+  await Promise.resolve($.ui.toast((await sayOf($))(await openGallery($)))).catch(() => undefined)
+}
+
+// A press of one row: that one thing is shown in the conversation again; one too big for that opens the page.
+const pressGalleryRow = async ($: Api, key: string) => {
+  const item = (await read($, gallery)).items.find(one => one.key === key)
+  const ask = item ? galleryShowPrompt(item) : null
+  if (!ask) return pressGallery($)
+  void $.prompt.submit({ text: ask }).catch(() => undefined)
 }
 
 // Clears the conversation as the person's /clear would. The last exchanges, read before it, are shown again in the
@@ -2456,7 +2545,7 @@ export const register: Register = on => {
     if (Array.isArray(kept)) await update($, runs, () => kept as TestRun[])
     await loadSignals($, project)
     await $.command.register({ name: 'scv-dashboard', description: 'Open the SCV dashboard pane' })
-    await $.command.register({ name: 'scv-panel', description: 'Open the SCV dashboard pane' })
+    await $.command.register({ name: GALLERY_COMMAND, description: 'Open the gallery of what Claude drew and sent: a page Claude publishes as a private link' })
     await $.command.register({ name: TALK_COMMAND, description: 'Show the last exchanges from before the conversation was cleared' })
     await $.command.register({ name: 'scv-mirror', description: "Draw another session's SCV pane here: /scv-mirror <address>, or /scv-mirror stop", argumentHint: '<address> | stop' })
     await $.command.register({ name: 'scv-now', description: "Answer the SCV pane's state as text: versions, plan, context, folder", immediate: true })
@@ -2492,12 +2581,14 @@ export const register: Register = on => {
       Object.assign(lane, { saidAts: [], held: 0, cancel: null })
     }
     await update($, updateRun, () => NO_UPDATE_RUN)
+    await syncGallery($).catch(() => undefined)
     await readVersionsNow($).catch(() => undefined)
     void checkLatest($).catch(() => undefined)
     $.clock.every(VERSION_CHECK_MS, () => void checkLatest($).catch(() => undefined))
     $.clock.every(REFRESH_MS, () => {
       void refresh($).then(() => readJobTails($)).then(() => flushRuns($)).then(() => pushMirror($)).catch(() => undefined)
       void rereadVersions($).catch(() => undefined)
+      void syncGallery($).catch(() => undefined)
     })
     void openPane($).catch(() => undefined)
 
@@ -2570,7 +2661,7 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'scv-dashboard' }, openByCommand)
-  on('command.run', { command: 'scv-panel' }, openByCommand)
+  on('command.run', { command: GALLERY_COMMAND }, async $ => ({ text: (await sayOf($))(await openGallery($)) }))
 
   // The pane's state as text, for where the pane is not drawn (a phone on Remote Control); it answers mid-turn too.
   on('command.run', { command: 'scv-now' }, async $ => ({ text: await nowAnswer($) }))
@@ -3043,6 +3134,8 @@ export const register: Register = on => {
         // A picture the drawing tool drew is kept with its input, to be drawn again after a clear.
         const drawn = visualOf(e.tool, input, at)
         if (drawn) await update($, turnVisuals, list => keepVisual(list, drawn))
+        // What the call drew or sent goes into the project's gallery; a publish of the gallery's page leaves its address.
+        await rememberGallery($, galleryItemsOf(e.tool, input, at, (await read($, snapshot)).cwd), artifactUrlOf(e.tool, input, typeof ran.text === 'string' ? ran.text : JSON.stringify(ran.result ?? ''))).catch(() => undefined)
         const started = jobStartOf(e.tool, input, { result: ran.result, text: ran.text }, at)
         if (started) await update($, jobs, board => applyJobEvent(board, { kind: 'start', job: started }))
         await endJob($, jobEndOf({ tool: e.tool, input }))
@@ -3550,6 +3643,8 @@ export const register: Register = on => {
     const whereNote = await read($, placeNote)
     // The version row, in the working session's own pane only (a viewer's pane has no row and no buttons).
     const verRow = mirrored ? null : versionRow(await read($, versions), await read($, updateRun))
+    const shelf = mirrored ? NO_GALLERY : await read($, gallery)
+    const shelfRows = galleryRows(shelf, at, offsetAt(at))
     const folder = shot.root ? shortPath(shot.root, where.home) : null
     const branchLabel = where.branch ? (where.branch.isBranch ? where.branch.name : `${where.branch.name} (브랜치 없음)`) : null
     // The language row (after 0.6.2), last in the card: the project's SCV language, picked from the languages the
@@ -3622,6 +3717,27 @@ export const register: Register = on => {
               : []),
           ]
         : []
+
+    // The gallery: how many things are gathered, a button that opens its page, and the newest few — a pressed row
+    // shows that one thing in the conversation again. No card with nothing gathered.
+    const galleryCard = () =>
+      shelfRows.length > 0
+        ? card(
+            <Box flexDirection="column">
+              <Box flexDirection="row" gap={1} alignItems="center">
+                <Text bold>{`갤러리 · ${shelf.items.length}`}</Text>
+                {hasControls ? <Button key="gallery-open" label="크게 보기" onPress={() => void pressGallery($).catch(() => undefined)} /> : null}
+              </Box>
+              {shelfRows.map((row, index) => (
+                <Box key={`gallery-row-${index}`} flexDirection="row" gap={1} alignItems="center">
+                  <Text dimColor>{GALLERY_KIND_WORD[row.kind]}</Text>
+                  {hasControls ? <Button key={`gallery-show-${index}`} label={row.title} onPress={() => void pressGalleryRow($, row.key).catch(() => undefined)} /> : <Text>{row.title}</Text>}
+                  <Text dimColor>{row.when}</Text>
+                </Box>
+              ))}
+            </Box>,
+          )
+        : null
 
     // The folder and branch the session works in, then context · usage; a row only for a value this session has.
     const limitsCard = () =>
@@ -4149,6 +4265,7 @@ export const register: Register = on => {
       <Box flexDirection="column">
         {!mirrored && cameFrom ? <Text dimColor>{cameFrom}</Text> : null}
         {sections.includes('limits') ? limitsCard() : null}
+        {galleryCard()}
         {sections.includes('askMode') ? askCard() : null}
         {sections.includes('gears') ? gearsCard() : null}
       </Box>
