@@ -69,6 +69,13 @@ export const WORDS: Readonly<Record<string, readonly [english: string, japanese:
 
   // ── the ask mode ──
   '묻기 방식': ['Ask mode', '質問のしかた'],
+  '결정마다 물어보기  켬': ['Ask at every decision  on', '決定のたびに聞く  オン'],
+  '결정마다 물어보기  끔': ['Ask at every decision  off', '決定のたびに聞く  オフ'],
+  '시안 {#0}개 만들어 고르기  끔': ['Build {0} drafts, pick one  off', '案を{0}つ作って選ぶ  オフ'],
+  '시안 {#0}개 만들어 고르기  켬 · 토큰 약 {#1}배': ['Build {0} drafts, pick one  on · tokens about {1}x', '案を{0}つ作って選ぶ  オン · トークン 約{1}倍'],
+  '시안 {#0}개 · 통과 {#1} · 확인 실패 {#2}': ['{0} drafts · {1} passed · {2} failed the check', '案{0}つ · 通過 {1} · 確認失敗 {2}'],
+  '고르는 화면 열기': ['Open the picking screen', '選ぶ画面を開く'],
+  '설정을 바꾸지 못함': ['Could not change the setting', '設定を変更できませんでした'],
   '전부 묻기': ['Ask everything', 'すべて聞く'],
   '결정이 나올 때마다 선택 창으로 물음': ['Asks in the choice window at every decision', '決めることが出るたびに選択画面で聞く'],
   '처음 · 끝에만 묻기': ['Ask at start · end only', '最初 · 最後だけ聞く'],
