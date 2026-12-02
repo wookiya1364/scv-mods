@@ -83,7 +83,7 @@ Sections you do not need now fold under "more"; a blocked card never folds.
 
 **Language.** The choice is `SCV_LANG` in `scv/scv_settings.json`, the same setting that decides the language Claude answers in. For a language other than the three built in, Claude translates the pane's text once and saves it under `scv/dashboard-lang/`.
 
-**Gallery.** What Claude drew and the picture, video and audio files it sent are gathered per project and stay after a clear. The gallery card, between the plan and the word dictionary, lists the newest five. `/scv-gallery` (or a press in the card) publishes a gallery page as a private link — the pane calls the publishing tool itself, with no turn of Claude's. Once the page is up, the card's button and rows are links to it, and new things go up to the same link by themselves. See [0.16.0](docs/releases/scv-dashboard/0.16.0.md) and [0.16.3](docs/releases/scv-dashboard/0.16.3.md).
+**Gallery.** What Claude drew and the picture, video and audio files it sent are gathered per project and stay after a clear. The gallery card shows how many there are and one control that opens the gallery page. `/scv-gallery` (or the card's button) publishes that page as a private link — the pane calls the publishing tool itself, with no turn of Claude's. Once the page is up the control is a link to it, and new things go up to the same link by themselves. See [0.16.0](docs/releases/scv-dashboard/0.16.0.md) and [0.16.4](docs/releases/scv-dashboard/0.16.4.md).
 
 **State as text.** `/scv-now` answers the versions, the plan, the step, the context and the folder as text in the conversation — for where the pane is not drawn. It answers while Claude is working too.
 
