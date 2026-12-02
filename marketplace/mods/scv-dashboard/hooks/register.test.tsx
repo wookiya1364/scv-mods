@@ -11572,3 +11572,39 @@ test('gallery T17 영어 · 일본어를 고르면 갤러리 칸과 명령의 �
   expect(['갤러리 · 14', '어제', '12월 1일', '크게 보기', '그림', '영상', '소리'].map(ja)).toEqual(['ギャラリー · 14', '昨日', '12月1日', '大きく表示', '画像', '動画', '音声'])
   expect(en('아직 모인 자료가 없습니다 — Claude 가 그림을 그리거나 영상 · 소리 · 그림 파일을 보내면 여기에 모입니다.')).toContain('Nothing gathered yet')
 })
+
+test('gallery T18 자리 — 계획이 있으면 단계 흐름과 낱말 사전 사이', async ($, on) => {
+  const at = (drawn: string, part: string) => {
+    expect(drawn).toContain(part)
+
+    return drawn.indexOf(part)
+  }
+  const kit = engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: FIVE, tests: ['T1 하나'] }) })
+  withProject(kit)
+  kit.extra['scv/words/WORDS.tsv'] = WORDS_TSV
+  on('tool.call', () => ({ result: {} }) as never)
+  await start($)
+  await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
+  const drawn = await drawnText($)
+  // above it: the top cards and the plan with its steps; under it: the dictionary and the rest
+  for (const above of ['묻기 방식', '저장해 둔 일(기어) 3', '단계 흐름', '단계를 누르면 자세히']) expect(at(drawn, above)).toBeLessThan(at(drawn, '갤러리 · 1'))
+  for (const under of ['낱말 사전 3', '"key":"more-toggle"']) expect(at(drawn, '갤러리 · 1')).toBeLessThan(at(drawn, under))
+  expect(drawn.split('갤러리 · 1')).toHaveLength(2)
+})
+
+test('gallery T18b 자리 — 계획이 없으면 안내 두 줄과 낱말 사전 사이', async ($, on) => {
+  const at = (drawn: string, part: string) => {
+    expect(drawn).toContain(part)
+
+    return drawn.indexOf(part)
+  }
+  wordsKit(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  await start($)
+  await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
+  const none = await drawnText($)
+  expect(at(none, '저장해 둔 일(기어) 3')).toBeLessThan(at(none, '갤러리 · 1'))
+  expect(at(none, '확인한 곳: /work/scv/promote')).toBeLessThan(at(none, '갤러리 · 1'))
+  expect(at(none, '갤러리 · 1')).toBeLessThan(at(none, '▸ 낱말 사전 3'))
+  expect(none.split('갤러리 · 1')).toHaveLength(2)
+})
