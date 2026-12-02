@@ -614,10 +614,11 @@ export const WORDS: Readonly<Record<string, readonly [english: string, japanese:
     'Nothing gathered yet — what Claude draws and the video, audio and picture files it sends are gathered here.',
     'まだ何も集まっていません — Claude が描いた図や送った動画 · 音声 · 画像ファイルがここに集まります。',
   ],
-  '갤러리 페이지를 만들었습니다(자료 {#0}개) — Claude 가 비공개 링크로 올려 답합니다.': [
-    'Gallery page made ({0} items) — Claude publishes it as a private link and answers with it.',
-    'ギャラリーページを作成しました({0} 件) — Claude が非公開リンクとして公開し、そのリンクを答えます。',
-  ],
+  '갤러리 페이지를 올렸습니다(자료 {#0}개) — {1}': ['Gallery page is up ({0} items) — {1}', 'ギャラリーページを公開しました({0} 件) — {1}'],
+  '갤러리 페이지를 올리지 못했습니다 — {0}': ['The gallery page did not go up — {0}', 'ギャラリーページを公開できませんでした — {0}'],
+  '올리지 못함 — {0}': ['Not published — {0}', '未公開 — {0}'],
+  '이미 올리는 중입니다.': ['Already publishing.', 'すでに公開中です。'],
+  '올린 판을 읽지 못했습니다': ['could not read the version that is up', '公開中の版を読めませんでした'],
   'SCV: {0}': ['SCV: {0}', 'SCV: {0}'],
   '이 세션은 {0} 의 SCV 칸만 보여 주는 거울입니다 — 대화는 작업 세션 창에서 하세요. 이 세션을 다시 쓰려면 /scv-mirror stop': [
     "This session is a mirror that only shows {0}'s SCV pane — talk in the working session's window. To use this session again: /scv-mirror stop",

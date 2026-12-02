@@ -4735,6 +4735,8 @@ const GALLERY_SCRIPT = [
   'window.addEventListener("message",function(e){var f=body.querySelector("iframe");if(f&&e.source===f.contentWindow&&e.data&&typeof e.data.scvHeight==="number"){tall=Math.min(Math.max(e.data.scvHeight,120),6000);f.style.height=tall+"px";fit()}});',
   'window.addEventListener("resize",fit);',
   'document.addEventListener("click",function(e){var t=e.target;if(!t||!t.closest)return;var card=t.closest(".card");if(card){show(Number(card.getAttribute("data-i")));return}var chip=t.closest(".chip");if(chip){filter(chip.getAttribute("data-filter"));return}if(t.closest("#v-zoom")){full=!full;fit();return}if(t.closest(".back"))back()});',
+  'function byHash(){var h=location.hash.slice(1);if(!h)return;for(var i=0;i<data.length;i++)if(data[i].h===h){show(i);return}}',
+  'window.addEventListener("hashchange",byHash);byHash();',
   '})();',
 ].join('\n')
 
@@ -4747,6 +4749,7 @@ export const galleryPage = (gallery: Gallery, publish: GalleryPublish, now: numb
   const metaOf = (one: GalleryItem) => `${GALLERY_KIND_WORD[one.kind]} · ${galleryDayWord(one.at, now, offsetMinutes) === '오늘' ? '' : `${galleryDate(one.at, offsetMinutes, now)} `}${galleryClock(one.at, offsetMinutes)}`
   const data = items.map(one => ({
     k: one.kind,
+    h: galleryAnchor(one.key),
     t: one.title,
     m: metaOf(one),
     ...(one.kind === 'picture' ? { c: one.code } : publish.served[one.key] ? { s: publish.served[one.key] } : { x: publish.skipped[one.key] ?? '파일 없음 — 지워졌거나 옮겨졌습니다' }),
@@ -4793,44 +4796,52 @@ export const galleryPage = (gallery: Gallery, publish: GalleryPublish, now: numb
   ].join('\n')
 }
 
-// What Claude is asked when the gallery is opened: publish the page as it is — the mod cannot call that tool — and
-// answer with the link. With an address from before, the page there is replaced, so the link the person has stays good.
-// isAuto: the ask the pane sends by itself when a turn that made something new ends — it says so in its first line.
-export const galleryPrompt = (pagePath: string, files: Readonly<Record<string, string>>, url: string | null, isAuto = false): string =>
-  [
-    `<${REPIN_TAG}>`,
-    isAuto
-      ? `[SCV 갤러리] 새 자료가 쌓였습니다. ${ARTIFACT_TOOL} 도구로 아래 페이지를 같은 주소에 다시 올리고(비공개 그대로), 올린 링크만 한 줄로 답하세요. 페이지 파일은 고치지 말고, 다른 일은 하지 마세요.`
-      : `[SCV 갤러리] 사용자가 갤러리를 열었습니다. ${ARTIFACT_TOOL} 도구로 아래 페이지를 올리고(비공개 그대로), 올린 링크를 한 줄로 답하세요. 페이지 파일은 고치지 말고, 다른 일은 하지 마세요.`,
-    `file_path: ${pagePath}`,
-    ...(Object.keys(files).length > 0 ? [`files: ${JSON.stringify(files)}`] : []),
-    url ? `url: ${url} — 전에 올린 주소입니다. 이 주소의 페이지를 새 내용으로 바꾸세요(먼저 읽어야 하면 읽으세요).` : '처음 올리는 페이지입니다 — icon 은 "gallery" 로 하세요.',
-    `</${REPIN_TAG}>`,
-  ].join('\n')
+// What the mod itself sends the publishing tool: the page, the files beside it, and the address the page is up at —
+// the first time, the page's icon instead. No turn of Claude's is part of it.
+export const galleryPublishInput = (pagePath: string, files: Readonly<Record<string, string>>, url: string | null): Record<string, unknown> => ({
+  tool: ARTIFACT_TOOL,
+  action: 'publish',
+  file_path: pagePath,
+  ...(Object.keys(files).length > 0 ? { files } : {}),
+  ...(url ? { url } : { icon: 'gallery' }),
+})
+
+const ARTIFACT_URL = /https:\/\/claude\.ai\/[^\s"'<>)\\]*artifact[^\s"'<>)\\]*/
+const GALLERY_WHY_ROOM = 80
+const firstLine = (text: string) => (text.split('\n').find(line => line.trim() !== '') ?? '').trim().slice(0, GALLERY_WHY_ROOM)
+
+// How a publish ended, read from the tool's answer: up (with its address), read-first (the tool takes another version
+// only after the one that is up was read), or failed with the reason's first line.
+export type GalleryPublished = { kind: 'up'; url: string } | { kind: 'read-first' } | { kind: 'failed'; why: string }
+export const galleryPublishOutcome = (answer: { deny?: unknown; text?: unknown; result?: unknown; isError?: unknown } | null | undefined): GalleryPublished => {
+  const deny = typeof answer?.deny === 'string' ? answer.deny : null
+  if (deny !== null) return /haven't viewed|re-read it|read it with/i.test(deny) ? { kind: 'read-first' } : { kind: 'failed', why: firstLine(deny) || '거절됨' }
+  const said = typeof answer?.text === 'string' && answer.text !== '' ? answer.text : JSON.stringify(answer?.result ?? '')
+  const url = answer?.isError === true ? undefined : said.match(ARTIFACT_URL)?.[0]
+
+  return url ? { kind: 'up', url } : { kind: 'failed', why: firstLine(said.replace(/^""$/, '')) || '답이 없음' }
+}
+
+// How long the mod waits after something new was gathered before it publishes: things made right after each other
+// go up together.
+export const GALLERY_SETTLE_MS = 1500
 
 // The address a publish of the gallery page answered with; null for any other call, and for an answer with none.
 export const artifactUrlOf = (tool: string, input: Record<string, unknown>, answer: string): string | null => {
   if (tool !== ARTIFACT_TOOL || typeof input.file_path !== 'string' || !input.file_path.endsWith(GALLERY_PAGE)) return null
   if (input.action !== undefined && input.action !== 'publish') return null
 
-  return answer.match(/https:\/\/claude\.ai\/[^\s"'<>)\\]*artifact[^\s"'<>)\\]*/)?.[0] ?? null
+  return answer.match(ARTIFACT_URL)?.[0] ?? null
 }
 
 // The gallery with the address its page went up at.
 export const galleryWithUrl = (gallery: Gallery, url: string): Gallery => ({ ...gallery, url })
 
-// What Claude is asked when a row of the gallery is pressed: show that one thing in the conversation again — a picture
-// by one call of the drawing tool with the code it was drawn with, a file by sending it again. Null for a picture too
-// big to carry in a prompt: the page shows it.
-export const galleryShowPrompt = (item: GalleryItem): string | null => {
-  if (item.kind === 'picture' && item.code.length > VISUAL_LIMIT) return null
-  const ask =
-    item.kind === 'picture'
-      ? [
-          `[SCV 갤러리] 사용자가 갤러리에서 그림 하나를 골랐습니다. 아래 입력 그대로 그림 도구(${VISUAL_TOOL})를 한 번 불러 다시 그리고, 다른 일은 하지 마세요.`,
-          JSON.stringify({ title: item.title.replace(/ /g, '_'), widget_code: item.code, loading_messages: ['다시 그리는 중'] }),
-        ]
-      : [`[SCV 갤러리] 사용자가 갤러리에서 파일 하나를 골랐습니다. 아래 파일을 파일 보내기 도구(${SEND_TOOL})로 다시 보내고, 다른 일은 하지 마세요.`, `file: ${item.path}`]
+// The name of one thing's place on the gallery's page: letters, digits and a hyphen only — the only kind of name an
+// artifact's address carries after its #.
+export const galleryAnchor = (key: string): string => `g-${markOf(key)}`
 
-  return [`<${REPIN_TAG}>`, ...ask, `</${REPIN_TAG}>`].join('\n')
-}
+// The address a press in the gallery card opens: the page that is up, at one thing's place when a key is given. Null
+// with no page up, and for an address that is not https — a remote surface opens nothing else.
+export const galleryLink = (url: string | undefined, key?: string): string | null =>
+  url && url.startsWith('https://') ? (key ? `${url}#${galleryAnchor(key)}` : url) : null
