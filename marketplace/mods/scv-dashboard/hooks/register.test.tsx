@@ -550,7 +550,7 @@ test('progress T8 계획이 여러 개면 선택 항목으로 고른다', async 
   await ui.unmount()
 })
 
-test('progress T9 세션 시작 때 열리고, 닫힌 칸은 메시지로 다시 열리지 않고 /scv-panel · /scv-dashboard 로 열림', async ($, on) => {
+test('progress T9 세션 시작 때 열리고, 닫힌 칸은 메시지로 다시 열리지 않고 /scv-dashboard 로 열림', async ($, on) => {
   const { opened } = engine(on, {})
   on('prompt.submit', (_, e) => ({ text: e.text }))
 
@@ -559,10 +559,8 @@ test('progress T9 세션 시작 때 열리고, 닫힌 칸은 메시지로 다시
   await $.prompt.submit(typed('hi'))
   await $.prompt.submit(typed('again'))
   expect(opened).toEqual(['scv-dashboard'])
-  await $.command.run({ command: 'scv-panel', args: '' } as never)
-  expect(opened).toEqual(['scv-dashboard', 'scv-dashboard'])
   await $.command.run({ command: 'scv-dashboard', args: '' } as never)
-  expect(opened).toEqual(['scv-dashboard', 'scv-dashboard', 'scv-dashboard'])
+  expect(opened).toEqual(['scv-dashboard', 'scv-dashboard'])
 })
 
 test('progress T10 프로젝트 파일을 쓰지 않는다', async ($, on) => {
@@ -11193,3 +11191,384 @@ test('per-session T7 ~ T9 창의 띠는 이 세션의 계획, 그 아래에 다�
   expect((kit.store.get(key) as StepSignal[]).map(one => [one.plan, one.step, one.by])).toEqual([['a', 2, 'local-id'], ['b', 3, 'two'], ['a', 3, 'local-b']])
 })
 
+
+// ── pane: the gallery of what Claude drew and sent ───────────────────────────────
+import {
+  ARTIFACT_TOOL,
+  GALLERY_ROOM,
+  NO_GALLERY,
+  SEND_TOOL,
+  artifactUrlOf,
+  galleryItemsOf,
+  galleryPage,
+  galleryPrompt,
+  galleryPublishFiles,
+  galleryRows,
+  galleryShowPrompt,
+  keepGallery,
+  mediaKindOf,
+  parseGallery,
+  sentFilesOf,
+} from './model'
+import type { Gallery, GalleryItem } from './model'
+
+const GAL_HOUR = 3_600_000
+const DAY = 24 * GAL_HOUR
+// 2026-12-02 10:02 on a clock with no offset
+const GALLERY_NOW = Date.UTC(2026, 11, 2, 10, 2)
+const galPicture = (title: string, at = 1, code = `<div>${title}</div>`): GalleryItem => galleryItemsOf(VISUAL_TOOL, widget(title, code), at, '/work')[0] as GalleryItem
+const sentFile = (path: string, at = 1, caption = ''): GalleryItem => galleryItemsOf(SEND_TOOL, { files: [path], caption }, at, '/work')[0] as GalleryItem
+const galleryOf = (...items: GalleryItem[]): Gallery => keepGallery(NO_GALLERY, items)
+// The project's gallery as the store holds it (whatever folder the session took for the project).
+const galleryIn = (kit: { store: Map<string, unknown> }): Gallery =>
+  parseGallery([...kit.store.entries()].find(([key]) => key.startsWith('scv-dashboard:gallery:'))?.[1])
+const galleryKeyIn = (kit: { store: Map<string, unknown> }) => [...kit.store.keys()].find(key => key.startsWith('scv-dashboard:gallery:')) ?? ''
+const writesBy = (on: On) => {
+  const writes: Record<string, string> = {}
+  on('fs.write', (_, e) => {
+    writes[e.path] = e.text
+
+    return { value: undefined }
+  })
+
+  return writes
+}
+
+// The waits the mod asked the clock for, each run as soon as it is asked — a prompt the gallery sends goes out from one.
+const aftersBy = (on: On) => {
+  const afters: number[] = []
+  on('clock.after' as never, ((_: unknown, e: { ms: number }) => {
+    afters.push(e.ms)
+
+    return { value: undefined }
+  }) as never)
+
+  return afters
+}
+
+test('gallery T1 그린 그림이 갤러리에 쌓이고 창에 칸이 생긴다 — 없을 때는 칸이 없다', async ($, on) => {
+  const kit = nowEngine(on)
+  withProject(kit)
+  await start($)
+  expect(await drawnText($)).not.toContain('갤러리')
+
+  await $.tool.call({ tool: VISUAL_TOOL, ...widget('plan_flow_compare') } as never)
+  const drawnNow = await drawnText($)
+  expect(drawnNow).toContain('갤러리 · 1')
+  expect(drawnNow).toContain('plan flow compare')
+  expect(drawnNow).toContain('크게 보기')
+  expect(galleryIn(kit).items.map(one => one.kind)).toEqual(['picture'])
+})
+
+test('gallery T2 보낸 파일이 종류별로 쌓인다 — 갤러리가 두지 않는 파일은 빠진다', async ($, on) => {
+  const kit = nowEngine(on)
+  withProject(kit)
+  await start($)
+  await $.tool.call({ tool: SEND_TOOL, files: ['out/a.mp4', '/tmp/b.wav', 'c.png', 'd.txt'], caption: '시험 결과' } as never)
+
+  const kept = galleryIn(kit)
+  expect(kept.items.map(one => one.kind)).toEqual(['video', 'audio', 'image'])
+  expect(kept.items.map(one => one.title)).toEqual(['시험 결과 · a.mp4', '시험 결과 · b.wav', '시험 결과 · c.png'])
+  expect(kept.items.map(one => (one.kind === 'picture' ? '' : one.path))).toEqual(['/work/out/a.mp4', '/tmp/b.wav', '/work/c.png'])
+  // pure parts: the kind by the name's ending, the files of a send-file call alone
+  expect(['a.MP4', 'x/y.webm', 'b.mp3', 'c.jpeg', 'd.svg', 'e.txt', 'mp4', '.png'].map(mediaKindOf)).toEqual(['video', 'video', 'audio', 'image', 'image', null, null, null])
+  expect(sentFilesOf('Bash', { files: ['a.mp4'] })).toEqual([])
+  expect(sentFilesOf(SEND_TOOL, { files: ['a.mp4', 7, ' '], caption: ' 설명 ' })).toEqual([{ path: 'a.mp4', caption: '설명' }])
+})
+
+test('gallery T3 비운 뒤와 새 세션에서도 남고, 다른 프로젝트에는 보이지 않는다', async ($, on) => {
+  const kit = nowEngine(on)
+  withProject(kit)
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+  await start($)
+  await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
+  const key = galleryKeyIn(kit)
+
+  await $.session.end({ reason: 'clear', sessionId: 'local-id' } as never)
+  expect(await drawnText($)).toContain('갤러리 · 1')
+  // a new session of the project reads the store
+  await start($)
+  expect(await drawnText($)).toContain('갤러리 · 1')
+  // the gallery kept for another project is not this one's
+  kit.store.set(`${key}-other`, kit.store.get(key))
+  kit.store.delete(key)
+  await start($)
+  expect(await drawnText($)).not.toContain('갤러리')
+})
+
+test('gallery T4 같은 것은 한 번만 남고, 한도를 넘으면 오래된 것부터 빠진다', () => {
+  const twice = keepGallery(keepGallery(galleryOf(galPicture('a', 1), sentFile('x.mp4', 2)), [galPicture('a', 5)]), [sentFile('x.mp4', 6)])
+  expect(twice.items.map(one => [one.title, one.at])).toEqual([['a', 5], ['x.mp4', 6]])
+  // the same title with another drawing is another galPicture
+  expect(keepGallery(galleryOf(galPicture('a', 1)), [galPicture('a', 2, '<p>다른 그림</p>')]).items).toHaveLength(2)
+
+  const many = Array.from({ length: GALLERY_ROOM + 1 }, (_, i) => sentFile(`f${i}.png`, i))
+  const full = keepGallery(NO_GALLERY, many)
+  expect(full.items).toHaveLength(GALLERY_ROOM)
+  expect(full.items[0]?.title).toBe('f1.png')
+
+  // over the room for code: the oldest pictures leave, files stay
+  const tight = keepGallery(NO_GALLERY, [galPicture('old', 1, 'x'.repeat(60)), sentFile('keep.mp4', 2), galPicture('new', 3, 'y'.repeat(60))], GALLERY_ROOM, 100)
+  expect(tight.items.map(one => one.title)).toEqual(['keep.mp4', 'new'])
+  // the address the page went up at is kept through an add
+  expect(keepGallery({ items: [], url: 'https://claude.ai/artifact/a' }, [galPicture('a')]).url).toBe('https://claude.ai/artifact/a')
+})
+
+test('gallery T5 저장의 값이 틀린 모양이면 빈 갤러리다 — 바른 항목만 남는다', () => {
+  expect(parseGallery(null)).toEqual({ items: [] })
+  expect(parseGallery('갤러리')).toEqual({ items: [] })
+  expect(parseGallery({ items: 'x' })).toEqual({ items: [] })
+  const good = galPicture('a')
+  expect(parseGallery({ items: [good, { kind: 'picture', key: 'k', title: 't', at: 1 }, { kind: 'film', key: 'k', title: 't', at: 1, path: '/x' }, 7], url: 3 })).toEqual({ items: [good] })
+  expect(parseGallery({ items: [good], url: 'https://claude.ai/artifact/a' }).url).toBe('https://claude.ai/artifact/a')
+})
+
+test('gallery T6 창의 줄은 가장 새 다섯 개다 — 오늘 것은 시각, 지난 것은 날', () => {
+  const kept = galleryOf(
+    galPicture('older', GALLERY_NOW - 3 * DAY),
+    galPicture('y1', GALLERY_NOW - DAY),
+    sentFile('y2.mp4', GALLERY_NOW - DAY + GAL_HOUR),
+    galPicture('t1', GALLERY_NOW - 2 * GAL_HOUR),
+    sentFile('t2.wav', GALLERY_NOW - GAL_HOUR),
+    galPicture('t3', GALLERY_NOW - 60_000),
+    galPicture('t4', GALLERY_NOW),
+  )
+  const rows = galleryRows(kept, GALLERY_NOW, 0)
+  expect(rows.map(one => one.title)).toEqual(['t4', 't3', 't2.wav', 't1', 'y2.mp4'])
+  expect(rows.map(one => one.when)).toEqual(['10:02', '10:01', '09:02', '08:02', '어제'])
+  expect(galleryRows(kept, GALLERY_NOW, 0, 7)[6]?.when).toBe('11월 29일')
+  // the person's own clock: nine hours ahead, the newest is 19:02
+  expect(galleryRows(kept, GALLERY_NOW, 540)[0]?.when).toBe('19:02')
+  expect(galleryRows(NO_GALLERY, GALLERY_NOW, 0)).toEqual([])
+})
+
+test('gallery T7 올릴 파일 표는 못 올리는 파일을 빼고 까닭을 단다', () => {
+  const ok = sentFile('out/a.mp4', 1)
+  const gone = sentFile('out/gone.mp4', 2)
+  const big = sentFile('out/big.mp4', 3)
+  const twin = sentFile('other/a.mp4', 4)
+  const late = sentFile('out/last 영상.mp4', 5)
+  const kept = galleryOf(galPicture('p', 0), ok, gone, big, twin, late)
+  const sizes = { '/work/out/a.mp4': 40, '/work/out/gone.mp4': null, '/work/out/big.mp4': 101, '/work/other/a.mp4': 40, '/work/out/last 영상.mp4': 30 }
+  const publish = galleryPublishFiles(kept, sizes, 100, 100)
+
+  // the newest take the room first: 30 + 40, and the older 40 no longer fits
+  expect(publish.files).toEqual({ 'media/5-last___.mp4': '/work/out/last 영상.mp4', 'media/4-a.mp4': '/work/other/a.mp4' })
+  expect(publish.served).toEqual({ [late.key]: 'media/5-last___.mp4', [twin.key]: 'media/4-a.mp4' })
+  expect(publish.skipped[gone.key]).toContain('파일 없음')
+  expect(publish.skipped[big.key]).toContain('너무 큼')
+  expect(publish.skipped[ok.key]).toContain('자리 없음')
+  expect(Object.keys(publish.skipped)).toHaveLength(3)
+})
+
+test('gallery T8 페이지에 시안의 요소가 모두 있다 — 개수 · 걸러 보기 · 날짜 묶음 · 카드 · 보는 자리', () => {
+  const film = sentFile('out/motion.mp4', GALLERY_NOW - GAL_HOUR, '창 움직임')
+  const sound = sentFile('out/notice.wav', GALLERY_NOW - DAY, '알림 소리')
+  const shot = sentFile('out/shot.png', GALLERY_NOW - 2 * GAL_HOUR)
+  const kept = galleryOf(sound, galPicture('version_compare', GALLERY_NOW - 3 * GAL_HOUR), shot, film, galPicture('step_pick', GALLERY_NOW))
+  const publish = galleryPublishFiles(kept, { '/work/out/motion.mp4': 10, '/work/out/notice.wav': 10, '/work/out/shot.png': 10 })
+  const page = galleryPage(kept, publish, GALLERY_NOW, 0)
+
+  expect(page.startsWith('<title>SCV 갤러리</title>')).toBe(true)
+  expect(page).toContain('자료 5개')
+  for (const chip of ['>전체<', '>그림 3<', '>영상 1<', '>소리 1<']) expect(page).toContain(chip)
+  expect(page).toContain('오늘 · 12월 2일')
+  expect(page).toContain('어제 · 12월 1일')
+  expect(page.match(/class="card"/g)).toHaveLength(5)
+  expect(page.match(/<section class="day">/g)).toHaveLength(2)
+  // newest first, each card with its title, kind and time
+  expect(page.indexOf('step pick')).toBeLessThan(page.indexOf('창 움직임'))
+  expect(page).toContain('<span class="meta">영상 · 09:02</span>')
+  expect(page).toContain('<span class="meta">소리 · 12월 1일 10:02</span>')
+  // a file is known by its served path alone; a galPicture file shows itself as its card's galPicture
+  expect(page).toContain('"s":"media/3-motion.mp4"')
+  expect(page).toContain('<img src="media/2-shot.png"')
+  expect(page).not.toContain('/work/')
+  // the page brings no skeleton of its own (its script builds the frame's document, which has one)
+  expect(page.slice(0, page.indexOf('<script'))).not.toMatch(/<\/?(html|head|body)[ >]/)
+  // both looks: light values first, the dark ones under the two dark rules
+  expect(page).toContain('--bg:#f5f4ef')
+  expect(page).toContain('@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#161614')
+  expect(page).toContain(':root[data-theme="dark"]{--bg:#161614')
+  expect(page).toContain('id="viewer" hidden')
+  // a file that could not go up says why on its card's view
+  const none = galleryPage(galleryOf(film), galleryPublishFiles(galleryOf(film), {}), GALLERY_NOW, 0)
+  expect(none).toContain('"x":"파일 없음')
+  expect(galleryPage(NO_GALLERY, galleryPublishFiles(NO_GALLERY, {}), GALLERY_NOW, 0)).toContain('아직 모인 자료가 없습니다')
+})
+
+test('gallery T9 페이지의 자료는 그림 코드 속의 글자에 깨지지 않는다', () => {
+  const code = `<svg><text>한글 "따옴표" 'x'</text></svg>\n<script>var a = "</script>" + '<!--'; </script>`
+  const kept = galleryOf(galPicture('tricky', GALLERY_NOW, code))
+  const page = galleryPage(kept, galleryPublishFiles(kept, {}), GALLERY_NOW, 0)
+  const data = page.match(/<script type="application\/json" id="gallery-data">(.*)<\/script>/)?.[1] ?? ''
+
+  expect(data).not.toContain('<')
+  expect((JSON.parse(data) as { c: string }[])[0]?.c).toBe(code)
+  // three script elements, each closed once
+  expect(page.match(/<script/g)).toHaveLength(3)
+  expect(page.match(/<\/script>/g)).toHaveLength(3)
+})
+
+test('gallery T10 · T12 /scv-gallery 가 페이지를 쓰고 Claude 에게 올리기를 맡긴다 — 자료가 없으면 아무것도 하지 않는다', async ($, on) => {
+  const kit = nowEngine(on)
+  withProject(kit)
+  const submitted = submittedBy(on)
+  const writes = writesBy(on)
+  const afters = aftersBy(on)
+  await start($)
+
+  const empty = await $.command.run({ command: 'scv-gallery', args: '' } as never)
+  expect(JSON.stringify(empty)).toContain('아직 모인 자료가 없습니다')
+  expect(Object.keys(writes)).toEqual([])
+  expect(submitted).toEqual([])
+
+  kit.outputs['/work/out/a.mp4'] = { text: 'x', size: 1000, mtimeMs: 1 }
+  await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
+  await $.tool.call({ tool: SEND_TOOL, files: ['out/a.mp4'], caption: '영상' } as never)
+  const ran = await $.command.run({ command: 'scv-gallery', args: '' } as never)
+  await settle()
+
+  expect(JSON.stringify(ran)).toContain('갤러리 페이지를 만들었습니다(자료 2개)')
+  expect(Object.keys(writes).sort()).toEqual(['/work/scv/.gallery/.gitignore', '/work/scv/.gallery/index.html'])
+  expect(writes['/work/scv/.gallery/.gitignore']).toBe('*\n')
+  expect(writes['/work/scv/.gallery/index.html']).toContain('자료 2개')
+  expect(submitted).toHaveLength(1)
+  expect(submitted[0]).toContain('file_path: /work/scv/.gallery/index.html')
+  expect(submitted[0]).toContain('files: {"media/1-a.mp4":"/work/out/a.mp4"}')
+  expect(submitted[0]).toContain('처음 올리는 페이지입니다')
+  expect(submitted[0]).not.toContain('url:')
+  // the ask goes out from a timer, after the command's hook has ended — inside the hook the engine refuses it
+  expect(afters).toEqual([0])
+})
+
+test('gallery T11 올린 주소를 기억해 다음에는 같은 주소로 올리라고 한다', async ($, on) => {
+  const kit = engine(on, {})
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+  const submitted = submittedBy(on)
+  writesBy(on)
+  aftersBy(on)
+  on('tool.call', (_, e) => (e.tool === ARTIFACT_TOOL ? ({ result: {}, text: 'Published. url: https://claude.ai/artifact/abc-123 (private)' } as never) : ({ result: {} } as never)))
+  await start($)
+  await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
+  await $.command.run({ command: 'scv-gallery', args: '' } as never)
+  await settle()
+  // a publish of another page leaves no address
+  await $.tool.call({ tool: ARTIFACT_TOOL, file_path: '/work/report.html' } as never)
+  expect(galleryIn(kit).url).toBeUndefined()
+  await $.tool.call({ tool: ARTIFACT_TOOL, file_path: '/work/scv/.gallery/index.html', icon: 'gallery' } as never)
+  expect(galleryIn(kit).url).toBe('https://claude.ai/artifact/abc-123')
+
+  await $.session.end({ reason: 'clear', sessionId: 'local-id' } as never)
+  await $.command.run({ command: 'scv-gallery', args: '' } as never)
+  await settle()
+  expect(submitted).toHaveLength(2)
+  expect(submitted[1]).toContain('url: https://claude.ai/artifact/abc-123')
+  expect(submitted[1]).not.toContain('처음 올리는 페이지')
+  // pure parts
+  expect(artifactUrlOf(ARTIFACT_TOOL, { file_path: '/work/scv/.gallery/index.html', action: 'read' }, 'https://claude.ai/artifact/x')).toBeNull()
+  expect(artifactUrlOf(ARTIFACT_TOOL, { file_path: '/work/scv/.gallery/index.html' }, '올리지 못함')).toBeNull()
+  expect(galleryPrompt('/p/index.html', {}, null).split('\n')).toHaveLength(5)
+})
+
+test('gallery T16 거절된 올리기 요청은 더 늦게 다시 보내고, 세 번 거절되면 그만둔다', async ($, on) => {
+  const kit = nowEngine(on)
+  withProject(kit)
+  writesBy(on)
+  const afters = aftersBy(on)
+  const tries: string[] = []
+  const refusals = { left: 1 }
+  on('prompt.submit', (_, e) => {
+    tries.push(e.text)
+    if (refusals.left > 0) {
+      refusals.left -= 1
+
+      throw new Error('called from a command.run hook')
+    }
+
+    return { text: e.text } as never
+  })
+  await start($)
+  await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
+  await $.command.run({ command: 'scv-gallery', args: '' } as never)
+  await settle()
+  expect(afters).toEqual([0, 300])
+  expect(tries).toHaveLength(2)
+
+  refusals.left = 9
+  afters.length = 0
+  await $.command.run({ command: 'scv-gallery', args: '' } as never)
+  await settle()
+  expect(afters).toEqual([0, 300, 1500])
+  expect(tries).toHaveLength(5)
+})
+
+test('gallery T13 창의 "크게 보기"는 명령과 같고, 줄을 누르면 그 자료를 대화창에 다시 보이게 한다', async ($, on) => {
+  const kit = nowEngine(on)
+  withProject(kit)
+  const submitted = submittedBy(on)
+  const writes = writesBy(on)
+  aftersBy(on)
+  await start($)
+  await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
+  await $.tool.call({ tool: SEND_TOOL, files: ['out/a.mp4'] } as never)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+
+  await ui.press({ key: 'gallery-open' })
+  await settle()
+  expect(Object.keys(writes)).toContain('/work/scv/.gallery/index.html')
+  expect(submitted).toHaveLength(1)
+  expect(submitted[0]).toContain('[SCV 갤러리] 사용자가 갤러리를 열었습니다')
+
+  // the newest row is the file: it is sent again; the row under it is the picture: it is drawn again
+  await ui.press({ key: 'gallery-show-0' })
+  await ui.press({ key: 'gallery-show-1' })
+  await settle()
+  expect(submitted).toHaveLength(3)
+  expect(submitted[1]).toContain(SEND_TOOL)
+  expect(submitted[1]).toContain('file: /work/out/a.mp4')
+  expect(submitted[2]).toContain(VISUAL_TOOL)
+  expect(submitted[2]).toContain(JSON.stringify(widget('a_chart').widget_code))
+  // a galPicture too big for a prompt opens the page instead
+  expect(galleryShowPrompt(galPicture('big', 1, BIG))).toBeNull()
+})
+
+test('gallery T14 /scv-panel 은 없고 /scv-gallery 가 있다 — /scv-dashboard 는 그대로 창을 연다', async ($, on) => {
+  const kit = engine(on, {})
+  await start($)
+  // nothing answers the command that is gone; the gallery's answers with its line
+  const gone = await $.command.run({ command: 'scv-panel', args: '' } as never).then(
+    () => 'ran',
+    () => 'none',
+  )
+  expect(gone).toBe('none')
+  expect(JSON.stringify(await $.command.run({ command: 'scv-gallery', args: '' } as never))).toContain('아직 모인 자료가 없습니다')
+  await $.command.run({ command: 'scv-dashboard', args: '' } as never)
+  expect(kit.opened).toEqual(['scv-dashboard', 'scv-dashboard'])
+})
+
+test('gallery T17 영어 · 일본어를 고르면 갤러리 칸과 명령의 답에 한글이 남지 않는다', async ($, on) => {
+  const kit = nowEngine(on)
+  withProject(kit, { settings: EN })
+  writesBy(on)
+  aftersBy(on)
+  submittedBy(on)
+  await start($)
+  kit.outputs['/work/out/a.mp4'] = { text: 'x', size: 1000, mtimeMs: 1 }
+  await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
+  await $.tool.call({ tool: SEND_TOOL, files: ['out/a.mp4'] } as never)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const drawn = await drawnText($)
+  for (const text of ['Gallery · 2', 'View large', 'Picture', 'Video']) expect(drawn).toContain(`"${text}"`)
+  expect(koreanLeft(drawn).filter(one => /갤러리|크게 보기|그림|영상|소리/.test(one))).toEqual([])
+  await ui.unmount()
+  const ran = await $.command.run({ command: 'scv-gallery', args: '' } as never)
+  await settle()
+  expect(JSON.stringify(ran)).toContain('Gallery page made (2 items)')
+  // the day words and the lines of both languages
+  const en = toLang(PACKS.english ?? null)
+  const ja = toLang(PACKS.japanese ?? null)
+  expect(['어제', '12월 1일', '2025년 12월 1일', '소리'].map(en)).toEqual(['yesterday', '12/1', '2025-12-1', 'Audio'])
+  expect(['갤러리 · 14', '어제', '12월 1일', '크게 보기', '그림', '영상', '소리'].map(ja)).toEqual(['ギャラリー · 14', '昨日', '12月1日', '大きく表示', '画像', '動画', '音声'])
+  expect(en('아직 모인 자료가 없습니다 — Claude 가 그림을 그리거나 영상 · 소리 · 그림 파일을 보내면 여기에 모입니다.')).toContain('Nothing gathered yet')
+})

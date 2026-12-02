@@ -4431,3 +4431,389 @@ export const nowText = (view: NowView): string =>
   ]
     .filter((one): one is string => one !== null)
     .join('\n')
+
+// ── gallery: what Claude drew and sent, kept for the project ─────────────────────
+// The pictures drawn with the drawing tool and the picture, video and sound files sent to the person leave the screen
+// when the conversation is cleared. The pane keeps them by project, shows the newest in a row of its own, and builds a
+// page of them that Claude publishes as a private link — the phone draws no pane, and opens that link.
+export type GalleryFileKind = 'image' | 'video' | 'audio'
+export type GalleryKind = 'picture' | GalleryFileKind
+// key: what makes two items one thing — a picture's title and code, a file's full path.
+export type GalleryItem =
+  | { kind: 'picture'; key: string; title: string; at: number; code: string }
+  | { kind: GalleryFileKind; key: string; title: string; at: number; path: string }
+// url: where the page was last published; the next publish goes to the same address.
+export type Gallery = { items: GalleryItem[]; url?: string }
+export const NO_GALLERY: Gallery = { items: [] }
+export const GALLERY_ROOM = 60
+export const GALLERY_CODE_ROOM = 1_500_000
+export const GALLERY_ROWS = 5
+export const GALLERY_FILE_LIMIT = 15 * 1024 * 1024
+export const GALLERY_TOTAL_LIMIT = 60 * 1024 * 1024
+export const GALLERY_COMMAND = 'scv-gallery'
+export const GALLERY_DIR = 'scv/.gallery'
+export const GALLERY_PAGE = `${GALLERY_DIR}/index.html`
+export const SEND_TOOL = 'SendUserFile'
+export const ARTIFACT_TOOL = 'Artifact'
+export const galleryKey = (cwd: string) => `scv-dashboard:gallery:${cwd}`
+
+const MEDIA_KINDS: Record<string, GalleryFileKind> = {
+  png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', webp: 'image', svg: 'image',
+  mp4: 'video', webm: 'video', mov: 'video', m4v: 'video',
+  mp3: 'audio', wav: 'audio', m4a: 'audio', ogg: 'audio', aac: 'audio', flac: 'audio',
+}
+const galleryBaseName = (path: string) => path.split('/').pop() ?? path
+
+// The kind of a file by the ending of its name; null for a file the gallery does not keep.
+export const mediaKindOf = (name: string): GalleryFileKind | null => {
+  const base = galleryBaseName(name)
+  const dot = base.lastIndexOf('.')
+
+  return dot <= 0 ? null : (MEDIA_KINDS[base.slice(dot + 1).toLowerCase()] ?? null)
+}
+
+// The files a send-file call carried, each with the words sent along; none for any other tool.
+export const sentFilesOf = (tool: string, input: Record<string, unknown>): { path: string; caption: string }[] => {
+  if (tool !== SEND_TOOL && !tool.endsWith(`__${SEND_TOOL}`)) return []
+  const caption = typeof input.caption === 'string' ? input.caption.trim() : ''
+  const files = Array.isArray(input.files) ? input.files : []
+
+  return files.filter((one): one is string => typeof one === 'string' && one.trim() !== '').map(path => ({ path: path.trim(), caption }))
+}
+
+// A short mark of a text: equal texts get equal marks.
+const markOf = (text: string): string => {
+  let mark = 5381
+  for (let i = 0; i < text.length; i += 1) mark = ((mark << 5) + mark + text.charCodeAt(i)) >>> 0
+
+  return mark.toString(36)
+}
+
+// One tool call as gallery items: a picture the drawing tool drew, or the picture, video and sound files a send-file
+// call carried (a path not from the root is under `cwd`). Any other call, and any other file: none.
+export const galleryItemsOf = (tool: string, input: Record<string, unknown>, at: number, cwd: string): GalleryItem[] => {
+  const drawn = visualOf(tool, input, at)
+  if (drawn) return [{ kind: 'picture', key: `p:${drawn.title}:${markOf(drawn.input.widget_code)}`, title: drawn.title.replace(/_/g, ' '), at, code: drawn.input.widget_code }]
+  const kept = sentFilesOf(tool, input).flatMap(one => {
+    const kind = mediaKindOf(one.path)
+
+    return kind ? [{ ...one, kind }] : []
+  })
+
+  return kept.map(one => {
+    const full = one.path.startsWith('/') ? one.path : `${cwd ? `${cwd}/` : ''}${one.path}`
+    const name = galleryBaseName(one.path)
+
+    return { kind: one.kind, key: `f:${full}`, title: one.caption === '' ? name : kept.length > 1 ? `${one.caption} · ${name}` : one.caption, at, path: full }
+  })
+}
+
+// The gallery with new items in: the same thing is kept once, as its newest; over the room the oldest leave, and over
+// the room for picture code the oldest pictures leave.
+export const keepGallery = (gallery: Gallery, items: readonly GalleryItem[], room = GALLERY_ROOM, codeRoom = GALLERY_CODE_ROOM): Gallery => {
+  if (items.length === 0) return gallery
+  const fresh = [...new Map(items.map(one => [one.key, one])).values()]
+  const keys = new Set(fresh.map(one => one.key))
+  const all = [...gallery.items.filter(one => !keys.has(one.key)), ...fresh].slice(-room)
+  const fit = all.reduceRight<{ kept: GalleryItem[]; code: number }>(
+    (acc, one) => {
+      const size = one.kind === 'picture' ? one.code.length : 0
+
+      return size > 0 && acc.code + size > codeRoom ? acc : { kept: [one, ...acc.kept], code: acc.code + size }
+    },
+    { kept: [], code: 0 },
+  )
+
+  return { ...gallery, items: fit.kept }
+}
+
+const isGalleryItem = (one: unknown): one is GalleryItem => {
+  const item = (one ?? {}) as Record<string, unknown>
+  if (typeof item.key !== 'string' || typeof item.title !== 'string' || typeof item.at !== 'number') return false
+  if (item.kind === 'picture') return typeof item.code === 'string' && item.code !== ''
+
+  return (item.kind === 'image' || item.kind === 'video' || item.kind === 'audio') && typeof item.path === 'string' && item.path !== ''
+}
+
+// What the store holds, as a gallery: items of another shape are left out, and anything else is an empty gallery.
+export const parseGallery = (kept: unknown): Gallery => {
+  const one = (kept ?? {}) as { items?: unknown; url?: unknown }
+  const items = Array.isArray(one.items) ? one.items.filter(isGalleryItem) : []
+
+  return typeof one.url === 'string' && one.url !== '' ? { items, url: one.url } : { items }
+}
+
+export const GALLERY_KIND_WORD: Record<GalleryKind, string> = { picture: '그림', image: '그림', video: '영상', audio: '소리' }
+// The filter an item answers to: a drawn picture and a picture file are both pictures.
+const galleryGroup = (kind: GalleryKind): 'picture' | 'video' | 'audio' => (kind === 'image' ? 'picture' : kind)
+const two = (value: number) => String(value).padStart(2, '0')
+const galleryLocal = (at: number, offsetMinutes: number) => new Date(at + offsetMinutes * 60_000)
+const galleryDay = (at: number, offsetMinutes: number) => galleryLocal(at, offsetMinutes).toISOString().slice(0, 10)
+const galleryClock = (at: number, offsetMinutes: number) => `${two(galleryLocal(at, offsetMinutes).getUTCHours())}:${two(galleryLocal(at, offsetMinutes).getUTCMinutes())}`
+// The date as a person writes it; with the year when it is not this year's.
+const galleryDate = (at: number, offsetMinutes: number, now = at) => {
+  const local = galleryLocal(at, offsetMinutes)
+  const year = local.getUTCFullYear() === galleryLocal(now, offsetMinutes).getUTCFullYear() ? '' : `${local.getUTCFullYear()}년 `
+
+  return `${year}${local.getUTCMonth() + 1}월 ${local.getUTCDate()}일`
+}
+// 오늘 · 어제, or the date for a day before that — in the person's own clock.
+const galleryDayWord = (at: number, now: number, offsetMinutes: number): string =>
+  galleryDay(at, offsetMinutes) === galleryDay(now, offsetMinutes) ? '오늘' : galleryDay(at, offsetMinutes) === galleryDay(now - 86_400_000, offsetMinutes) ? '어제' : galleryDate(at, offsetMinutes, now)
+const newestFirst = (gallery: Gallery): GalleryItem[] => [...gallery.items].reverse().sort((a, b) => b.at - a.at)
+
+// The pane's rows: the newest items first, each with its kind, its title and when — the time for today's, the day for
+// an older one.
+export type GalleryRow = { key: string; kind: GalleryKind; title: string; when: string }
+export const galleryRows = (gallery: Gallery, now: number, offsetMinutes: number, room = GALLERY_ROWS): GalleryRow[] =>
+  newestFirst(gallery)
+    .slice(0, room)
+    .map(one => {
+      const day = galleryDayWord(one.at, now, offsetMinutes)
+
+      return { key: one.key, kind: one.kind, title: one.title, when: day === '오늘' ? galleryClock(one.at, offsetMinutes) : day }
+    })
+
+// What goes up beside the page: for each file that can go, the path it is served at → where it is. A file that is not
+// there, one over the size for one file, and one that would take the whole past its room are left out, each with the
+// reason its card shows. The newest files take the room first.
+export type GalleryPublish = { files: Record<string, string>; served: Record<string, string>; skipped: Record<string, string> }
+const megabytes = (bytes: number) => `${Math.round(bytes / (1024 * 1024))}MB`
+export const galleryPublishFiles = (
+  gallery: Gallery,
+  sizes: Readonly<Record<string, number | null | undefined>>,
+  fileLimit = GALLERY_FILE_LIMIT,
+  totalLimit = GALLERY_TOTAL_LIMIT,
+): GalleryPublish => {
+  const fit = gallery.items
+    .map((item, index) => ({ item, index }))
+    .reverse()
+    .reduce<GalleryPublish & { total: number }>(
+      (acc, { item, index }) => {
+        if (item.kind === 'picture') return acc
+        const size = sizes[item.path]
+        const skip = (why: string) => ({ ...acc, skipped: { ...acc.skipped, [item.key]: why } })
+        if (size === null || size === undefined) return skip('파일 없음 — 지워졌거나 옮겨졌습니다')
+        if (size > fileLimit) return skip(`너무 큼 — ${megabytes(fileLimit)} 를 넘는 파일은 올리지 않습니다`)
+        if (acc.total + size > totalLimit) return skip(`자리 없음 — 올리는 파일의 합계가 ${megabytes(totalLimit)} 를 넘습니다`)
+        const name = `media/${index}-${galleryBaseName(item.path).replace(/[^A-Za-z0-9._-]/g, '_')}`
+
+        return { ...acc, total: acc.total + size, files: { ...acc.files, [name]: item.path }, served: { ...acc.served, [item.key]: name } }
+      },
+      { files: {}, served: {}, skipped: {}, total: 0 },
+    )
+
+  return { files: fit.files, served: fit.served, skipped: fit.skipped }
+}
+
+const galleryEscape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+// JSON that can sit inside a script element: no '<' (so nothing closes the element) and no line separators.
+const galleryJson = (value: unknown) => JSON.stringify(value).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')
+
+const GALLERY_ICON: Record<'picture' | 'video' | 'audio', string> = {
+  picture: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M7 15.5l3.2-4 2.8 3 2-2.2 2 3.2"/><circle cx="8.6" cy="8.8" r="1.2"/></svg>',
+  video: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M10.3 8.6l5 3.4-5 3.4z"/></svg>',
+  audio: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 10v4h3l4 3.2V6.8L7.5 10z"/><path d="M15 9.2a4 4 0 0 1 0 5.6"/><path d="M17.6 6.8a7.4 7.4 0 0 1 0 10.4"/></svg>',
+}
+
+// The look of the page: every color is a token with a light and a dark value, and the viewer's own choice wins.
+const GALLERY_LIGHT = '--bg:#f5f4ef;--panel:#ffffff;--fg:#1c1b19;--muted:#6a6862;--line:#dcd9cf;--chip:#ebe9e1;--on:#1c1b19;--on-fg:#ffffff;--picture:#5b43c9;--picture-soft:#ebe7fb;--video:#0a7f79;--video-soft:#dcf1ef;--audio:#b85c09;--audio-soft:#fae8d6'
+const GALLERY_DARK = '--bg:#161614;--panel:#201f1d;--fg:#eeece6;--muted:#a09d95;--line:#35332f;--chip:#2a2926;--on:#eeece6;--on-fg:#161614;--picture:#b3a4f5;--picture-soft:#2c2650;--video:#6fd3cc;--video-soft:#10393a;--audio:#f0aa66;--audio-soft:#40280f'
+const GALLERY_STYLE = [
+  `:root{${GALLERY_LIGHT};--font:"Inter",system-ui,-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif}`,
+  `@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){${GALLERY_DARK};color-scheme:dark}}`,
+  `:root[data-theme="dark"]{${GALLERY_DARK};color-scheme:dark}`,
+  'body{background:var(--bg);color:var(--fg);font-family:var(--font);font-size:15px;line-height:1.5}',
+  '.wrap{max-width:880px;margin:0 auto;padding-block:20px 48px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:16px}',
+  '.head{display:flex;align-items:baseline;justify-content:space-between;gap:12px}',
+  '.head h1{font-size:22px;font-weight:600;margin:0;letter-spacing:-0.01em}',
+  '.count{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}',
+  '#list{display:flex;flex-direction:column;gap:18px}',
+  '.filters{display:flex;flex-wrap:wrap;gap:8px}',
+  '.chip{font:inherit;font-size:13px;padding:6px 14px;border-radius:999px;border:1px solid var(--line);background:transparent;color:var(--fg);cursor:pointer;font-variant-numeric:tabular-nums}',
+  '.chip.on{background:var(--on);color:var(--on-fg);border-color:var(--on)}',
+  '.day{display:flex;flex-direction:column;gap:10px}',
+  '.day h2{font-size:13px;font-weight:500;color:var(--muted);margin:0}',
+  '.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}',
+  '.card{font:inherit;text-align:left;display:flex;flex-direction:column;min-width:0;padding:0;border:1px solid var(--line);border-radius:14px;background:var(--panel);color:var(--fg);overflow:hidden;cursor:pointer}',
+  '.card:hover{border-color:var(--muted)}',
+  '.chip:focus-visible,.card:focus-visible,.back:focus-visible{outline:2px solid var(--picture);outline-offset:2px}',
+  '.thumb{display:flex;align-items:center;justify-content:center;height:84px}',
+  '.thumb.picture{background:var(--picture-soft);color:var(--picture)}',
+  '.thumb.video{background:var(--video-soft);color:var(--video)}',
+  '.thumb.audio{background:var(--audio-soft);color:var(--audio)}',
+  '.thumb img{width:100%;height:84px;object-fit:cover;display:block}',
+  '.name{font-size:14px;font-weight:500;padding:8px 10px 0;overflow-wrap:anywhere}',
+  '.meta{font-size:12px;color:var(--muted);padding:2px 10px 10px;font-variant-numeric:tabular-nums}',
+  '.empty{color:var(--muted);font-size:14px;margin:0}',
+  '#viewer{display:flex;flex-direction:column;gap:10px}',
+  '.back{font:inherit;font-size:14px;align-self:flex-start;padding:7px 14px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:var(--fg);cursor:pointer}',
+  '#v-title{font-size:18px;font-weight:600;margin:0;overflow-wrap:anywhere}',
+  '#v-meta{font-size:13px;color:var(--muted);margin:0}',
+  '#v-body{border:1px solid var(--line);border-radius:14px;background:var(--panel);padding:10px;min-width:0}',
+  '.stage{overflow-x:hidden;overflow-y:hidden}',
+  '.stage.full{overflow-x:auto}',
+  '#v-body iframe{width:680px;height:320px;border:0;display:block;transform-origin:0 0}',
+  '.tools{display:flex;gap:8px;flex-wrap:wrap}',
+  '#v-body img,#v-body video{max-width:100%;display:block;margin:0 auto;border-radius:8px}',
+  '#v-body audio{width:100%}',
+  '.note{color:var(--muted);font-size:14px;margin:6px}',
+].join('\n')
+
+// What a drawn picture finds around it in its frame: the names its code uses for colors, type and spacing, with a
+// light and a dark set, the classes its drawings use, and a plain look for its buttons.
+const FRAME_LIGHT =
+  ':root{--surface-0:#f1efe8;--surface-1:#faf9f5;--surface-2:#ffffff;--bg-neutral:#f1efe8;--bg-accent:#e6f1fb;--bg-danger:#fcebeb;--bg-success:#eaf3de;--bg-warning:#faeeda;--text-primary:#1c1b19;--text-secondary:#5f5e5a;--text-muted:#888780;--text-accent:#185fa5;--text-danger:#a32d2d;--text-success:#3b6d11;--text-warning:#854f0b;--border:#dedbd2;--border-strong:#c4c1b7;--border-stronger:#888780;--border-accent:#85b7eb;--border-danger:#f09595;--border-success:#97c459;--border-warning:#ef9f27;--fill-ghost-hover:rgba(0,0,0,.05)}'
+const FRAME_DARK =
+  ':root{color-scheme:dark;--surface-0:#161614;--surface-1:#1c1b19;--surface-2:#242321;--bg-neutral:#2c2c2a;--bg-accent:#0c447c;--bg-danger:#501313;--bg-success:#173404;--bg-warning:#412402;--text-primary:#eeece6;--text-secondary:#b4b2a9;--text-muted:#888780;--text-accent:#85b7eb;--text-danger:#f09595;--text-success:#97c459;--text-warning:#ef9f27;--border:#35332f;--border-strong:#4a4844;--border-stronger:#888780;--border-accent:#185fa5;--border-danger:#a32d2d;--border-success:#3b6d11;--border-warning:#854f0b;--fill-ghost-hover:rgba(255,255,255,.07)}'
+const FRAME_RAMPS: Record<string, [string, string, string, string, string, string]> = {
+  purple: ['#EEEDFE', '#534AB7', '#3C3489', '#3C3489', '#AFA9EC', '#CECBF6'],
+  teal: ['#E1F5EE', '#0F6E56', '#085041', '#085041', '#5DCAA5', '#9FE1CB'],
+  coral: ['#FAECE7', '#993C1D', '#712B13', '#712B13', '#F0997B', '#F5C4B3'],
+  pink: ['#FBEAF0', '#993556', '#72243E', '#72243E', '#ED93B1', '#F4C0D1'],
+  gray: ['#F1EFE8', '#5F5E5A', '#444441', '#444441', '#B4B2A9', '#D3D1C7'],
+  blue: ['#E6F1FB', '#185FA5', '#0C447C', '#0C447C', '#85B7EB', '#B5D4F4'],
+  green: ['#EAF3DE', '#3B6D11', '#27500A', '#27500A', '#97C459', '#C0DD97'],
+  amber: ['#FAEEDA', '#854F0B', '#633806', '#633806', '#EF9F27', '#FAC775'],
+  red: ['#FCEBEB', '#A32D2D', '#791F1F', '#791F1F', '#F09595', '#F7C1C1'],
+}
+const frameRamps = (isDark: boolean) =>
+  Object.entries(FRAME_RAMPS)
+    .map(([name, [fill, line, ink, darkFill, darkLine, darkInk]]) => {
+      const [f, l, i] = isDark ? [darkFill, darkLine, darkInk] : [fill, line, ink]
+
+      return `.c-${name} rect,.c-${name} circle,.c-${name} ellipse,rect.c-${name},circle.c-${name},ellipse.c-${name}{fill:${f};stroke:${l}}.c-${name} text{fill:${i}}`
+    })
+    .join('')
+const FRAME_BASE =
+  ':root{--font-sans:system-ui,-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;--font-mono:ui-monospace,Menlo,monospace;--font-voice:Georgia,serif;--radius:8px;--pad-sm:6px;--pad-md:10px;--pad-lg:16px;--pad-xl:24px;--gap-xs:4px;--gap-sm:8px;--gap-md:12px;--gap-lg:16px;--gap-xl:24px}' +
+  'body{margin:0;padding:6px;background:var(--surface-1);color:var(--text-primary);font-family:var(--font-sans);font-size:16px;line-height:1.7}' +
+  'h1,h2,h3{font-weight:500;color:var(--text-primary)}h1{font-size:22px}h2{font-size:18px}h3{font-size:16px}' +
+  '.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}' +
+  'button{font:inherit;font-size:14px;height:36px;padding:0 14px;border-radius:var(--radius);border:.5px solid var(--border-strong);background:transparent;color:var(--text-primary)}' +
+  'input,select,textarea{font:inherit;color:var(--text-primary);background:var(--surface-2);border:.5px solid var(--border-strong);border-radius:var(--radius)}' +
+  'svg{max-width:100%;height:auto}svg text{font-family:var(--font-sans)}' +
+  'svg text.t{fill:var(--text-primary);font-size:14px}svg text.ts{fill:var(--text-secondary);font-size:12px}svg text.th{fill:var(--text-primary);font-size:14px;font-weight:500}'
+// Inside the frame: the two calls a picture may make do nothing here, and the frame says how tall its picture is.
+const FRAME_SCRIPT =
+  'window.sendPrompt=function(){};window.openLink=function(){};(function(){function say(){parent.postMessage({scvHeight:Math.ceil(document.documentElement.scrollHeight)},"*")}' +
+  'window.addEventListener("load",say);if(window.ResizeObserver)new ResizeObserver(say).observe(document.documentElement);setTimeout(say,300)})()'
+
+// The page's own script: the filter, and the viewer that takes the list's place when a card is pressed.
+const GALLERY_SCRIPT = [
+  '(function(){',
+  'var data=JSON.parse(document.getElementById("gallery-data").textContent);',
+  'var frames=JSON.parse(document.getElementById("gallery-frame").textContent);',
+  'var list=document.getElementById("list"),viewer=document.getElementById("viewer"),body=document.getElementById("v-body"),zoom=document.getElementById("v-zoom"),full=false,tall=320;',
+  'function fit(){var f=body.querySelector("iframe");if(!f)return;var st=f.parentNode,s=full?1:Math.min(1,st.clientWidth/680);f.style.transform="scale("+s+")";st.style.height=Math.ceil(tall*s)+"px";st.classList.toggle("full",full);zoom.textContent=full?"화면에 맞춤":"원래 크기로"}',
+  'function isDark(){var t=document.documentElement.getAttribute("data-theme");return t?t==="dark":!!(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches)}',
+  'function frameDoc(code){var open="<scr"+"ipt>",close="</scr"+"ipt>";return "<!doctype html><meta charset=\\"utf-8\\"><style>"+(isDark()?frames.dark:frames.light)+frames.base+"</style><body>"+code+open+frames.script+close}',
+  'function show(i){var it=data[i];if(!it)return;document.getElementById("v-title").textContent=it.t;document.getElementById("v-meta").textContent=it.m;body.textContent="";var el;',
+  'if(it.x){el=document.createElement("p");el.className="note";el.textContent=it.x}',
+  'else if(it.k==="picture"){var fr=document.createElement("iframe");fr.setAttribute("sandbox","allow-scripts");fr.setAttribute("title",it.t);fr.srcdoc=frameDoc(it.c);el=document.createElement("div");el.className="stage";el.appendChild(fr)}',
+  'else if(it.k==="image"){el=document.createElement("img");el.src=it.s;el.alt=it.t}',
+  'else if(it.k==="video"){el=document.createElement("video");el.controls=true;el.setAttribute("playsinline","");el.src=it.s}',
+  'else{el=document.createElement("audio");el.controls=true;el.src=it.s}',
+  'body.appendChild(el);full=false;tall=320;zoom.hidden=!(it.k==="picture"&&!it.x);list.hidden=true;viewer.hidden=false;fit();window.scrollTo(0,0)}',
+  'function back(){body.textContent="";viewer.hidden=true;list.hidden=false}',
+  'function filter(kind){var chips=document.querySelectorAll(".chip");for(var i=0;i<chips.length;i++){var on=chips[i].getAttribute("data-filter")===kind;chips[i].classList.toggle("on",on);chips[i].setAttribute("aria-pressed",on?"true":"false")}',
+  'var days=document.querySelectorAll(".day");for(var d=0;d<days.length;d++){var cards=days[d].querySelectorAll(".card"),shown=0;for(var c=0;c<cards.length;c++){var hide=kind!=="all"&&cards[c].getAttribute("data-group")!==kind;cards[c].hidden=hide;if(!hide)shown++}days[d].hidden=shown===0}}',
+  'window.addEventListener("message",function(e){var f=body.querySelector("iframe");if(f&&e.source===f.contentWindow&&e.data&&typeof e.data.scvHeight==="number"){tall=Math.min(Math.max(e.data.scvHeight,120),6000);f.style.height=tall+"px";fit()}});',
+  'window.addEventListener("resize",fit);',
+  'document.addEventListener("click",function(e){var t=e.target;if(!t||!t.closest)return;var card=t.closest(".card");if(card){show(Number(card.getAttribute("data-i")));return}var chip=t.closest(".chip");if(chip){filter(chip.getAttribute("data-filter"));return}if(t.closest("#v-zoom")){full=!full;fit();return}if(t.closest(".back"))back()});',
+  '})();',
+].join('\n')
+
+// The gallery page: the count, a filter by kind, the items by day with the newest first, a card for each, and a viewer
+// a pressed card opens — a picture drawn in a frame of its own, a file shown or played from beside the page. The page
+// names no folder of the person's machine: a file is known by its served path alone.
+export const galleryPage = (gallery: Gallery, publish: GalleryPublish, now: number, offsetMinutes: number): string => {
+  const items = newestFirst(gallery)
+  const counts = items.reduce<Record<string, number>>((acc, one) => ({ ...acc, [galleryGroup(one.kind)]: (acc[galleryGroup(one.kind)] ?? 0) + 1 }), {})
+  const metaOf = (one: GalleryItem) => `${GALLERY_KIND_WORD[one.kind]} · ${galleryDayWord(one.at, now, offsetMinutes) === '오늘' ? '' : `${galleryDate(one.at, offsetMinutes, now)} `}${galleryClock(one.at, offsetMinutes)}`
+  const data = items.map(one => ({
+    k: one.kind,
+    t: one.title,
+    m: metaOf(one),
+    ...(one.kind === 'picture' ? { c: one.code } : publish.served[one.key] ? { s: publish.served[one.key] } : { x: publish.skipped[one.key] ?? '파일 없음 — 지워졌거나 옮겨졌습니다' }),
+  }))
+  const chips = [
+    '<button type="button" class="chip on" data-filter="all" aria-pressed="true">전체</button>',
+    ...(['picture', 'video', 'audio'] as const)
+      .filter(group => (counts[group] ?? 0) > 0)
+      .map(group => `<button type="button" class="chip" data-filter="${group}" aria-pressed="false">${GALLERY_KIND_WORD[group]} ${counts[group]}</button>`),
+  ]
+  const cardOf = (one: GalleryItem, index: number) => {
+    const group = galleryGroup(one.kind)
+    const served = one.kind === 'image' ? publish.served[one.key] : undefined
+    const thumb = served ? `<span class="thumb ${group}"><img src="${galleryEscape(served)}" alt="" loading="lazy"></span>` : `<span class="thumb ${group}">${GALLERY_ICON[group]}</span>`
+
+    return `<button type="button" class="card" data-group="${group}" data-i="${index}">${thumb}<span class="name">${galleryEscape(one.title)}</span><span class="meta">${galleryEscape(metaOf(one))}</span></button>`
+  }
+  const days = items.reduce<{ day: string; label: string; cards: string[] }[]>((acc, one, index) => {
+    const day = galleryDay(one.at, offsetMinutes)
+    const word = galleryDayWord(one.at, now, offsetMinutes)
+    const label = word === '오늘' || word === '어제' ? `${word} · ${galleryDate(one.at, offsetMinutes, now)}` : word
+    const last = acc[acc.length - 1]
+
+    return last && last.day === day ? [...acc.slice(0, -1), { ...last, cards: [...last.cards, cardOf(one, index)] }] : [...acc, { day, label, cards: [cardOf(one, index)] }]
+  }, [])
+  const frames = { light: FRAME_LIGHT + frameRamps(false), dark: FRAME_DARK + frameRamps(true), base: FRAME_BASE, script: FRAME_SCRIPT }
+
+  return [
+    '<title>SCV 갤러리</title>',
+    '<meta name="claude:viewport-fit-sides" content="cover">',
+    `<style>\n${GALLERY_STYLE}\n</style>`,
+    '<div class="wrap">',
+    `<header class="head"><h1>SCV 갤러리</h1><span class="count">자료 ${items.length}개</span></header>`,
+    '<div id="list">',
+    `<div class="filters" role="group" aria-label="종류로 걸러 보기">${chips.join('')}</div>`,
+    ...(items.length === 0 ? ['<p class="empty">아직 모인 자료가 없습니다.</p>'] : days.map(one => `<section class="day"><h2>${galleryEscape(one.label)}</h2><div class="grid">${one.cards.join('')}</div></section>`)),
+    '</div>',
+    '<div id="viewer" hidden><div class="tools"><button type="button" class="back">← 목록으로</button><button type="button" class="back" id="v-zoom" hidden>원래 크기로</button></div><h2 id="v-title"></h2><p id="v-meta"></p><div id="v-body"></div></div>',
+    '</div>',
+    `<script type="application/json" id="gallery-data">${galleryJson(data)}</script>`,
+    `<script type="application/json" id="gallery-frame">${galleryJson(frames)}</script>`,
+    `<script>\n${GALLERY_SCRIPT}\n</script>`,
+    '',
+  ].join('\n')
+}
+
+// What Claude is asked when the gallery is opened: publish the page as it is — the mod cannot call that tool — and
+// answer with the link. With an address from before, the page there is replaced, so the link the person has stays good.
+export const galleryPrompt = (pagePath: string, files: Readonly<Record<string, string>>, url: string | null): string =>
+  [
+    `<${REPIN_TAG}>`,
+    `[SCV 갤러리] 사용자가 갤러리를 열었습니다. ${ARTIFACT_TOOL} 도구로 아래 페이지를 올리고(비공개 그대로), 올린 링크를 한 줄로 답하세요. 페이지 파일은 고치지 말고, 다른 일은 하지 마세요.`,
+    `file_path: ${pagePath}`,
+    ...(Object.keys(files).length > 0 ? [`files: ${JSON.stringify(files)}`] : []),
+    url ? `url: ${url} — 전에 올린 주소입니다. 이 주소의 페이지를 새 내용으로 바꾸세요(먼저 읽어야 하면 읽으세요).` : '처음 올리는 페이지입니다 — icon 은 "gallery" 로 하세요.',
+    `</${REPIN_TAG}>`,
+  ].join('\n')
+
+// The address a publish of the gallery page answered with; null for any other call, and for an answer with none.
+export const artifactUrlOf = (tool: string, input: Record<string, unknown>, answer: string): string | null => {
+  if (tool !== ARTIFACT_TOOL || typeof input.file_path !== 'string' || !input.file_path.endsWith(GALLERY_PAGE)) return null
+  if (input.action !== undefined && input.action !== 'publish') return null
+
+  return answer.match(/https:\/\/claude\.ai\/[^\s"'<>)\\]*artifact[^\s"'<>)\\]*/)?.[0] ?? null
+}
+
+// The gallery with the address its page went up at.
+export const galleryWithUrl = (gallery: Gallery, url: string): Gallery => ({ ...gallery, url })
+
+// What Claude is asked when a row of the gallery is pressed: show that one thing in the conversation again — a picture
+// by one call of the drawing tool with the code it was drawn with, a file by sending it again. Null for a picture too
+// big to carry in a prompt: the page shows it.
+export const galleryShowPrompt = (item: GalleryItem): string | null => {
+  if (item.kind === 'picture' && item.code.length > VISUAL_LIMIT) return null
+  const ask =
+    item.kind === 'picture'
+      ? [
+          `[SCV 갤러리] 사용자가 갤러리에서 그림 하나를 골랐습니다. 아래 입력 그대로 그림 도구(${VISUAL_TOOL})를 한 번 불러 다시 그리고, 다른 일은 하지 마세요.`,
+          JSON.stringify({ title: item.title.replace(/ /g, '_'), widget_code: item.code, loading_messages: ['다시 그리는 중'] }),
+        ]
+      : [`[SCV 갤러리] 사용자가 갤러리에서 파일 하나를 골랐습니다. 아래 파일을 파일 보내기 도구(${SEND_TOOL})로 다시 보내고, 다른 일은 하지 마세요.`, `file: ${item.path}`]
+
+  return [`<${REPIN_TAG}>`, ...ask, `</${REPIN_TAG}>`].join('\n')
+}
