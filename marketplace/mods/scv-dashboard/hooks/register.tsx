@@ -4257,15 +4257,15 @@ export const register: Register = on => {
       )
     }
 
-    // Always on top: context · usage, then ask mode and gears where this session's project is read. The word
-    // dictionary is not among them: it sits right under the plan (under the two lines that say there is none).
+    // Always on top: context · usage, then ask mode and gears where this session's project is read. The gallery and
+    // the word dictionary are not among them: they sit right under the plan (under the two lines that say there is
+    // none), the gallery first.
     const hasProject = shot.settingsText !== undefined
     const sectionsOf = (hasPlan: boolean, hasBlocks: boolean) => paneSections({ plan: hasPlan, blocks: hasBlocks, project: hasProject, words: shot.wordsText !== undefined })
     const topCards = (sections: readonly PaneSection[]) => (
       <Box flexDirection="column">
         {!mirrored && cameFrom ? <Text dimColor>{cameFrom}</Text> : null}
         {sections.includes('limits') ? limitsCard() : null}
-        {galleryCard()}
         {sections.includes('askMode') ? askCard() : null}
         {sections.includes('gears') ? gearsCard() : null}
       </Box>
@@ -4294,6 +4294,7 @@ export const register: Register = on => {
           {agentCardEl}
           <Text dimColor>이 폴더에 진행 중인 SCV 계획이 없습니다. /scv:promote 로 계획을 만들면 여기에 보입니다.</Text>
           <Text dimColor>{`확인한 곳: ${shot.cwd || '(작업 폴더 모름)'}/scv/promote`}</Text>
+          {galleryCard()}
           {sections.includes('words') ? wordsCard() : null}
           {nowCard(null)}
         </Box>
@@ -4932,6 +4933,7 @@ export const register: Register = on => {
           </>,
         )}
 
+        {galleryCard()}
         {sections.includes('words') ? wordsCard() : null}
         <Button key="more-toggle" label={open.more ? '접기 — 진행률 · 시험 결과 · 변경 이력' : '더 보기 — 진행률 · 시험 결과 · 변경 이력'} onPress={() => void toggleMore().catch(() => undefined)} />
         {open.more ? (
