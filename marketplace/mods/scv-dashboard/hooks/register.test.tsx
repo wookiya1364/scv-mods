@@ -10752,9 +10752,11 @@ test('version T9 꺼진 업데이트 버튼을 누르면 올리지 않고 새 �
   await ui.unmount()
 })
 
-// Two tests, one half-hour of mocked clock each: a half-hour is 600 of the pane's 3 s refreshes, and both in one test
-// ran past the kit's 5 s limit on a slow runner (4.4 s on one Linux run, over 5 s on the next two).
-test('version T10 새 판 알림이 뜨고, 버전 줄에는 새 번호가 남는다', async ($, on) => {
+// Two tests, one half-hour of mocked clock each: a half-hour is 600 of the pane's 3 s refreshes, and the kit's clock
+// runs every one of them (advance and set alike). One half-hour took 1.6 s on a Mac and 4.3–4.5 s on a slow Linux
+// runner, too near the kit's 5 s limit, so these two tests carry their own.
+const HALF_HOUR_TEST = { timeoutMs: 20_000 }
+test('version T10 새 판 알림이 뜨고, 버전 줄에는 새 번호가 남는다', HALF_HOUR_TEST, async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
   const kit = versionKit(on, { isClockMocked: true })
   await start($)
@@ -10772,7 +10774,7 @@ test('version T10 새 판 알림이 뜨고, 버전 줄에는 새 번호가 남�
   expect(kit.toasts).toHaveLength(1)
 })
 
-test('version T10 같은 판의 알림은 다음 확인에서 다시 뜨지 않는다', async ($, on) => {
+test('version T10 같은 판의 알림은 다음 확인에서 다시 뜨지 않는다', HALF_HOUR_TEST, async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
   const kit = versionKit(on, { isClockMocked: true })
   kit.proc.stdout = checkOut('0.113.0', '0.12.0')
