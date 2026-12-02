@@ -196,6 +196,7 @@ import {
   isMirrorAskDue,
   mirrorLineText,
   askModeView,
+  askSwitchSaid,
   askSwitchView,
   parseVariants,
   variantsView,
@@ -382,6 +383,9 @@ const now = atom({ plugin: 'scv-dashboard', key: 'now' } as const, 0)
 const note = atom({ plugin: 'scv-dashboard', key: 'note' } as const, null as string | null)
 // What the ask-mode and gear cards say after a press.
 const paneNote = atom({ plugin: 'scv-dashboard', key: 'paneNote' } as const, null as string | null)
+// What the two switches (ask at every decision · build drafts and pick) say after a press. Its own value: it is shown
+// inside their card, never in the gears card, where the pane note sits.
+const toggleNote = atom({ plugin: 'scv-dashboard', key: 'toggleNote' } as const, null as string | null)
 // The gears run from the pane itself, by gear name: each one's run (under way or ended), the block open under it
 // (values to set, or the question before a gear that reaches outside), and what SCV said each gear needs set.
 const gearRuns = atom({ plugin: 'scv-dashboard', key: 'gearRuns' } as const, {} as Record<string, GearRun>)
@@ -1485,11 +1489,11 @@ const switchAskMode = async ($: Api, next: AskMode) => {
     await refresh($)
     const forced = /^ENV_VALUE: (.+)$/m.exec(ran.stdout)?.[1]
 
-    return void (await update($, paneNote, () => (forced ? `설정은 바꿨지만 환경 변수가 먼저임: ${forced}` : `묻기 방식을 바꿈 — 다음 메시지부터 ${askModeView(next).name}`)))
+    return void (await update($, toggleNote, () => (forced ? `설정은 바꿨지만 환경 변수가 먼저임: ${forced}` : askSwitchSaid(next))))
   }
   const command = `/scv:ask-mode ${next}`
   const filled = await fillPrompt($, command)
-  await update($, paneNote, () => (filled ? `바로 바꾸지 못해 입력창에 넣음: ${command}` : `바꾸지 못함 — 입력창에 ${command} 를 넣어 보내 주세요`))
+  await update($, toggleNote, () => (filled ? `바로 바꾸지 못해 입력창에 넣음: ${command}` : `바꾸지 못함 — 입력창에 ${command} 를 넣어 보내 주세요`))
 }
 
 // A press on the variants card runs SCV's own `variants.sh` (on | off | count N) and then reads the settings file
@@ -1502,11 +1506,11 @@ const switchVariants = async ($: Api, args: readonly string[]) => {
       ? await $.process.run(['bash', `${shot.core}/scripts/variants.sh`, ...args], { ...(shot.cwd ? { cwd: shot.cwd } : {}), timeoutMs: 15_000 }).catch(() => undefined)
       : undefined
   if (ran?.exitCode === 0) {
-    await update($, paneNote, () => null)
+    await update($, toggleNote, () => null)
 
     return void (await refresh($))
   }
-  await update($, paneNote, () => '설정을 바꾸지 못함')
+  await update($, toggleNote, () => '설정을 바꾸지 못함')
 }
 
 // Whether this project keeps the switch and its mark in its own settings file: it has one, and SCV's settings
@@ -1861,6 +1865,7 @@ const mirrorState = async ($: Api) => ({
   branchPick: await read($, branchPick),
   placeNote: await read($, placeNote),
   paneNote: await read($, paneNote),
+  toggleNote: await read($, toggleNote),
   wordsNote: await read($, wordsNote),
   gearRuns: await read($, gearRuns).then(all => Object.fromEntries(Object.entries(all).map(([name, run]) => [name, { ...run, tail: wireTail(run.tail) }]))),
   gearForms: await read($, gearForms),
@@ -1890,6 +1895,7 @@ const takeControls = async ($: Api, state: Partial<MirrorState>) => {
   await update($, branchPick, () => (Array.isArray(state.branchPick) ? state.branchPick.filter((one): one is string => typeof one === 'string') : null))
   await update($, placeNote, () => textOrNull(state.placeNote))
   await update($, paneNote, () => textOrNull(state.paneNote))
+  await update($, toggleNote, () => textOrNull(state.toggleNote))
   await update($, wordsNote, () => textOrNull(state.wordsNote))
   await update($, gearRuns, () => (isRecord(state.gearRuns) ? (state.gearRuns as Record<string, GearRun>) : {}))
   await update($, gearForms, () => (isRecord(state.gearForms) ? (state.gearForms as Record<string, GearForm>) : {}))
@@ -1921,6 +1927,7 @@ const dropControls = async ($: Api, isOwnAgain: boolean) => {
   await update($, branchPick, () => null)
   await update($, placeNote, () => null)
   await update($, paneNote, () => null)
+  await update($, toggleNote, () => null)
   await update($, wordsNote, () => null)
   await update($, lightSaid, () => null)
   await update($, wordsView, () => NO_WORDS_VIEW)
@@ -3451,6 +3458,7 @@ export const register: Register = on => {
     const asksKept = await read($, gearAsks)
     const askOf = (name: string) => (asksKept.index === (shot.gearsText ?? null) ? parseAsk(asksKept.byName[name]) : null)
     const paneMessage = await read($, paneNote)
+    const switchMessage = await read($, toggleNote)
     // The gear card's own: its fold, the gear asked about before removal, the runs as their state folders say
     // (the stopped ones past a day left out), and the beat of a row that moves.
     const gearFold = await read($, gearsView)
@@ -3929,7 +3937,9 @@ export const register: Register = on => {
     // SCV's variants command; where the installed SCV has none, the line alone).
     const askSwitch = askSwitchView(parseAskMode(shot.settingsText))
     const variantsNow = variantsView(parseVariants(shot.settingsText), hasControls && !mirrored && Boolean(shot.core) && Boolean(shot.hasVariants))
-    const askCard = () =>
+    // One card for the two switches, a line each, and under them what the last press said. The gears card below has
+    // its own note: a switch never speaks there.
+    const switchCard = () =>
       card(
         <Box flexDirection="column">
           <Box flexDirection="row" justifyContent="space-between" alignItems="center">
@@ -3938,18 +3948,16 @@ export const register: Register = on => {
               {hasControls ? [<Button key="ask-mode-switch" label={askSwitch.label} onPress={() => void pressAskMode().catch(() => undefined)} />] : []}
             </Box>
           </Box>
-          {sentNote('askMode')}
-        </Box>,
-      )
-    const variantsCard = () =>
-      card(
-        <Box flexDirection="row" justifyContent="space-between" alignItems="center">
-          <Text>{variantsNow.line}</Text>
-          <Box flexDirection="row" gap={1}>
-            {variantsNow.buttons.map(one => (
-              <Button key={one.key} label={one.label} {...(one.isDisabled ? { dimColor: true } : {})} onPress={() => void (one.isDisabled ? Promise.resolve() : switchVariants($, one.args)).catch(() => undefined)} />
-            ))}
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+            <Text>{variantsNow.line}</Text>
+            <Box flexDirection="row" gap={1}>
+              {variantsNow.buttons.map(one => (
+                <Button key={one.key} label={one.label} {...(one.isDisabled ? { dimColor: true } : {})} onPress={() => void (one.isDisabled ? Promise.resolve() : switchVariants($, one.args)).catch(() => undefined)} />
+              ))}
+            </Box>
           </Box>
+          {switchMessage ? <Text dimColor>{switchMessage}</Text> : null}
+          {sentNote('askMode')}
         </Box>,
       )
 
@@ -4366,8 +4374,7 @@ export const register: Register = on => {
       <Box flexDirection="column">
         {!mirrored && cameFrom ? <Text dimColor>{cameFrom}</Text> : null}
         {sections.includes('limits') ? limitsCard() : null}
-        {sections.includes('askMode') ? askCard() : null}
-        {sections.includes('askMode') ? variantsCard() : null}
+        {sections.includes('askMode') ? switchCard() : null}
         {sections.includes('gears') ? gearsCard() : null}
       </Box>
     )

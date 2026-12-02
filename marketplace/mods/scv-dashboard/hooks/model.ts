@@ -2762,6 +2762,9 @@ export const askModeView = (mode: AskMode) => {
 
 // The ask-mode card as a switch sentence: 'ends' (ask only at the start and the end) reads as off, 'all' as on.
 // What a press does is the same as before: it switches to `next`.
+// What the pane says after the ask switch was pressed, in the switch sentence's own words.
+export const askSwitchSaid = (next: AskMode) => (next === 'all' ? '결정마다 물어보기를 켬 — 다음 메시지부터' : '결정마다 물어보기를 끔 — 다음 메시지부터')
+
 export const askSwitchView = (mode: AskMode) => ({
   line: `결정마다 물어보기  ${mode === 'all' ? '켬' : '끔'}`,
   label: mode === 'all' ? '끄기' : '켜기',
