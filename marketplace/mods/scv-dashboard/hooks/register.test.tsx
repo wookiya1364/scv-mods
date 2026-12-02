@@ -11200,11 +11200,14 @@ import {
   SEND_TOOL,
   artifactUrlOf,
   galleryItemsOf,
+  galleryMarked,
   galleryPage,
   galleryPrompt,
   galleryPublishFiles,
   galleryRows,
   galleryShowPrompt,
+  galleryStale,
+  galleryWithUrl,
   keepGallery,
   mediaKindOf,
   parseGallery,
@@ -11571,6 +11574,80 @@ test('gallery T17 영어 · 일본어를 고르면 갤러리 칸과 명령의 �
   expect(['어제', '12월 1일', '2025년 12월 1일', '소리'].map(en)).toEqual(['yesterday', '12/1', '2025-12-1', 'Audio'])
   expect(['갤러리 · 14', '어제', '12월 1일', '크게 보기', '그림', '영상', '소리'].map(ja)).toEqual(['ギャラリー · 14', '昨日', '12月1日', '大きく表示', '画像', '動画', '音声'])
   expect(en('아직 모인 자료가 없습니다 — Claude 가 그림을 그리거나 영상 · 소리 · 그림 파일을 보내면 여기에 모입니다.')).toContain('Nothing gathered yet')
+})
+
+test('gallery T19 링크가 생긴 뒤 새 자료가 쌓인 턴이 끝나면 스스로 다시 올리라고 한다 — 새 자료가 없으면 조용하다', async ($, on) => {
+  const kit = engine(on, {})
+  turnEngine(on)
+  const submitted = submittedBy(on)
+  const writes = writesBy(on)
+  aftersBy(on)
+  on('tool.call', (_, e) => (e.tool === ARTIFACT_TOOL ? ({ result: {}, text: 'Published. url: https://claude.ai/artifact/abc-123 (private)' } as never) : ({ result: {} } as never)))
+  await start($)
+  // no link yet: a turn that drew a picture ends, and nothing goes up by itself
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
+  await endTurn($)
+  await settle()
+  expect(submitted).toEqual([])
+  expect(Object.keys(writes)).toEqual([])
+
+  // the person opens the gallery once, and Claude publishes it: the link is known
+  await $.command.run({ command: 'scv-gallery', args: '' } as never)
+  await settle()
+  await $.tool.call({ tool: ARTIFACT_TOOL, file_path: '/work/scv/.gallery/index.html', icon: 'gallery' } as never)
+  await endTurn($)
+  await settle()
+  expect(submitted).toHaveLength(1)
+  expect(galleryStale(galleryIn(kit))).toBe(false)
+
+  // a later turn draws another picture: when it ends the page is written again and Claude is asked to publish it to the same link
+  await $.turn.start({ text: 'more', turnId: 't1' })
+  await $.tool.call({ tool: VISUAL_TOOL, ...widget('b_chart') } as never)
+  expect(galleryStale(galleryIn(kit))).toBe(true)
+  await endTurn($)
+  await settle()
+  expect(submitted).toHaveLength(2)
+  expect(submitted[1]).toContain('[SCV 갤러리] 새 자료가 쌓였습니다')
+  expect(submitted[1]).toContain('url: https://claude.ai/artifact/abc-123')
+  expect(submitted[1]).toContain('file_path: /work/scv/.gallery/index.html')
+  expect(writes['/work/scv/.gallery/index.html']).toContain('자료 2개')
+  expect(galleryStale(galleryIn(kit))).toBe(false)
+
+  // the turn that published it ends, then a turn with nothing new: no more asks
+  await $.tool.call({ tool: ARTIFACT_TOOL, file_path: '/work/scv/.gallery/index.html', url: 'https://claude.ai/artifact/abc-123' } as never)
+  await endTurn($)
+  await $.turn.start({ text: 'talk', turnId: 't1' })
+  await endTurn($)
+  await settle()
+  expect(submitted).toHaveLength(2)
+})
+
+test('gallery T20 새 자료가 있는지는 올린 때의 가장 새 자료와 견준다 — 링크가 없으면 언제나 아님', () => {
+  const one = galleryOf(galPicture('a', 10))
+  const linked = galleryWithUrl(one, 'https://claude.ai/artifact/x')
+  expect(galleryStale(one)).toBe(false)
+  expect(galleryStale(NO_GALLERY)).toBe(false)
+  // a link from before this version carries no mark: what is gathered goes up once
+  expect(galleryStale(linked)).toBe(true)
+  const marked = galleryMarked(linked)
+  expect(typeof marked.up).toBe('string')
+  expect(galleryStale(marked)).toBe(false)
+  // another item — one made at the very same moment too — or the same picture drawn again later makes it stale;
+  // the mark and the link survive both
+  const grown = keepGallery(marked, [galPicture('b', 10)])
+  expect(grown.url).toBe('https://claude.ai/artifact/x')
+  expect(grown.up).toBe(marked.up)
+  expect(galleryStale(grown)).toBe(true)
+  expect(galleryStale(keepGallery(marked, [galPicture('a', 30)]))).toBe(true)
+  // the store's value keeps the mark; a wrong one is dropped
+  expect(parseGallery(JSON.parse(JSON.stringify(marked))).up).toBe(marked.up)
+  expect(parseGallery({ ...marked, up: 3 }).up).toBeUndefined()
+  // the ask that goes out by itself says so, and names the link
+  const auto = galleryPrompt('/p/index.html', {}, 'https://claude.ai/artifact/x', true)
+  expect(auto).toContain('[SCV 갤러리] 새 자료가 쌓였습니다')
+  expect(auto).toContain('url: https://claude.ai/artifact/x')
+  expect(galleryPrompt('/p/index.html', {}, 'https://claude.ai/artifact/x')).toContain('사용자가 갤러리를 열었습니다')
 })
 
 test('gallery T18 자리 — 계획이 있으면 단계 흐름과 낱말 사전 사이', async ($, on) => {

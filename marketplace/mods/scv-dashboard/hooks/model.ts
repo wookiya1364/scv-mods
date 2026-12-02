@@ -4443,7 +4443,9 @@ export type GalleryItem =
   | { kind: 'picture'; key: string; title: string; at: number; code: string }
   | { kind: GalleryFileKind; key: string; title: string; at: number; path: string }
 // url: where the page was last published; the next publish goes to the same address.
-export type Gallery = { items: GalleryItem[]; url?: string }
+// url: where the gallery's page went up. up: the mark of what it went up with — a gallery with another mark holds
+// something the page that is up does not.
+export type Gallery = { items: GalleryItem[]; url?: string; up?: string }
 export const NO_GALLERY: Gallery = { items: [] }
 export const GALLERY_ROOM = 60
 export const GALLERY_CODE_ROOM = 1_500_000
@@ -4537,11 +4539,23 @@ const isGalleryItem = (one: unknown): one is GalleryItem => {
 
 // What the store holds, as a gallery: items of another shape are left out, and anything else is an empty gallery.
 export const parseGallery = (kept: unknown): Gallery => {
-  const one = (kept ?? {}) as { items?: unknown; url?: unknown }
+  const one = (kept ?? {}) as { items?: unknown; url?: unknown; up?: unknown }
   const items = Array.isArray(one.items) ? one.items.filter(isGalleryItem) : []
+  const up = typeof one.up === 'string' && one.up !== '' ? { up: one.up } : {}
 
-  return typeof one.url === 'string' && one.url !== '' ? { items, url: one.url } : { items }
+  return typeof one.url === 'string' && one.url !== '' ? { items, url: one.url, ...up } : { items, ...up }
 }
+
+// The mark of what a gallery holds: one text for its things and when each was made, so the same picture drawn again
+// later changes it too.
+const galleryMark = (gallery: Gallery): string => markOf(gallery.items.map(one => `${one.key}@${one.at}`).join('|'))
+
+// Whether the page that is up misses something: it went up once (there is a link), and the gallery holds something
+// other than what it went up with. With no link nothing is up, so nothing is missed — the first publish is the person's own.
+export const galleryStale = (gallery: Gallery): boolean => Boolean(gallery.url) && gallery.items.length > 0 && gallery.up !== galleryMark(gallery)
+
+// The gallery marked as going up with everything it holds now.
+export const galleryMarked = (gallery: Gallery): Gallery => ({ ...gallery, up: galleryMark(gallery) })
 
 export const GALLERY_KIND_WORD: Record<GalleryKind, string> = { picture: '그림', image: '그림', video: '영상', audio: '소리' }
 // The filter an item answers to: a drawn picture and a picture file are both pictures.
@@ -4781,10 +4795,13 @@ export const galleryPage = (gallery: Gallery, publish: GalleryPublish, now: numb
 
 // What Claude is asked when the gallery is opened: publish the page as it is — the mod cannot call that tool — and
 // answer with the link. With an address from before, the page there is replaced, so the link the person has stays good.
-export const galleryPrompt = (pagePath: string, files: Readonly<Record<string, string>>, url: string | null): string =>
+// isAuto: the ask the pane sends by itself when a turn that made something new ends — it says so in its first line.
+export const galleryPrompt = (pagePath: string, files: Readonly<Record<string, string>>, url: string | null, isAuto = false): string =>
   [
     `<${REPIN_TAG}>`,
-    `[SCV 갤러리] 사용자가 갤러리를 열었습니다. ${ARTIFACT_TOOL} 도구로 아래 페이지를 올리고(비공개 그대로), 올린 링크를 한 줄로 답하세요. 페이지 파일은 고치지 말고, 다른 일은 하지 마세요.`,
+    isAuto
+      ? `[SCV 갤러리] 새 자료가 쌓였습니다. ${ARTIFACT_TOOL} 도구로 아래 페이지를 같은 주소에 다시 올리고(비공개 그대로), 올린 링크만 한 줄로 답하세요. 페이지 파일은 고치지 말고, 다른 일은 하지 마세요.`
+      : `[SCV 갤러리] 사용자가 갤러리를 열었습니다. ${ARTIFACT_TOOL} 도구로 아래 페이지를 올리고(비공개 그대로), 올린 링크를 한 줄로 답하세요. 페이지 파일은 고치지 말고, 다른 일은 하지 마세요.`,
     `file_path: ${pagePath}`,
     ...(Object.keys(files).length > 0 ? [`files: ${JSON.stringify(files)}`] : []),
     url ? `url: ${url} — 전에 올린 주소입니다. 이 주소의 페이지를 새 내용으로 바꾸세요(먼저 읽어야 하면 읽으세요).` : '처음 올리는 페이지입니다 — icon 은 "gallery" 로 하세요.',
