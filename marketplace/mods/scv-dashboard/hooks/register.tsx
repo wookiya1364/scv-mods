@@ -273,6 +273,8 @@ import {
   GALLERY_KIND_WORD,
   galleryKey,
   galleryItemsOf,
+  galleryMarked,
+  galleryStale,
   keepGallery,
   parseGallery,
   galleryRows,
@@ -589,12 +591,9 @@ const askLater = ($: Api, text: string, waits: readonly number[] = ASK_LATER_WAI
   $.clock.after(wait, () => void $.prompt.submit({ text }).catch(() => askLater($, text, rest)))
 }
 
-// Opens the gallery: writes its page into the project's own gallery folder (which keeps itself out of git) and asks
-// Claude to publish it — the mod cannot call that tool. Nothing is written or asked with nothing gathered. The answer
-// is the one line the command shows.
-const openGallery = async ($: Api): Promise<string> => {
-  const kept = await syncGallery($)
-  if (kept.items.length === 0) return '아직 모인 자료가 없습니다 — Claude 가 그림을 그리거나 영상 · 소리 · 그림 파일을 보내면 여기에 모입니다.'
+// Writes the gallery's page into the project's own gallery folder (which keeps itself out of git), marks the gallery
+// as going up with what it holds now, and asks Claude to publish the page — the mod cannot call that tool.
+const sendGallery = async ($: Api, kept: Gallery, isAuto: boolean) => {
   const sizes: Record<string, number | null> = {}
   for (const one of kept.items)
     if (one.kind !== 'picture')
@@ -608,9 +607,27 @@ const openGallery = async ($: Api): Promise<string> => {
   const dir = `${root ? `${root}/` : ''}${GALLERY_DIR}`
   await $.fs.write(`${dir}/.gitignore`, '*\n')
   await $.fs.write(`${dir}/index.html`, galleryPage(kept, publish, at, offsetAt(at)))
-  askLater($, galleryPrompt(`${dir}/index.html`, publish.files, kept.url ?? null))
+  const marked = galleryMarked(kept)
+  await $.store.set(await galleryStoreKey($), marked).catch(() => undefined)
+  await update($, gallery, () => marked)
+  askLater($, galleryPrompt(`${dir}/index.html`, publish.files, kept.url ?? null, isAuto))
+}
+
+// Opens the gallery: its page is written and Claude is asked to publish it. Nothing is written or asked with nothing
+// gathered. The answer is the one line the command shows.
+const openGallery = async ($: Api): Promise<string> => {
+  const kept = await syncGallery($)
+  if (kept.items.length === 0) return '아직 모인 자료가 없습니다 — Claude 가 그림을 그리거나 영상 · 소리 · 그림 파일을 보내면 여기에 모입니다.'
+  await sendGallery($, kept, false)
 
   return `갤러리 페이지를 만들었습니다(자료 ${kept.items.length}개) — Claude 가 비공개 링크로 올려 답합니다.`
+}
+
+// When a turn ends: a page that is up and misses something made since goes up again by itself, to the same link.
+// The first publish stays the person's own (the command or the button) — with no link this does nothing.
+const refreshGallery = async ($: Api) => {
+  const kept = await syncGallery($)
+  if (galleryStale(kept)) await sendGallery($, kept, true)
 }
 
 // A press of the gallery's button: the same as the command, with its line as a toast.
@@ -2824,10 +2841,16 @@ export const register: Register = on => {
     }
     await readTabs($).catch(() => undefined)
     // The turn is over: a conversation grown past the mark is made light now, apart from this hook's answer.
-    void maybeLighten($).catch(() => {
-      lightRun.pending = false
-      lightRun.isClearing = false
-    })
+    // Then the gallery's page: one that is up goes up again with what this turn made. Not when the conversation was
+    // just cleared (the turn the clear starts comes first; what is new still goes up when that turn ends), and not
+    // in a session that only mirrors another.
+    void maybeLighten($)
+      .catch(() => {
+        lightRun.pending = false
+        lightRun.isClearing = false
+      })
+      .then(async () => (lightRun.pending || lightRun.isClearing || (await read($, mirror)) ? undefined : refreshGallery($)))
+      .catch(() => undefined)
 
     return ended
   })
