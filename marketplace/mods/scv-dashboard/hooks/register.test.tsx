@@ -3475,7 +3475,7 @@ test('pane T18 묻기 방식 바꾸기 — 본체의 설정 명령을 프로젝�
   expect(ran).toHaveLength(1)
   expect(ran[0]?.argv).toEqual(['bash', `${CORE_DIR}/scripts/ask-mode.sh`, 'ends'])
   expect(ran[0]?.cwd).toBe('/work')
-  expect(await text(ui, /^묻기 방식을 바꿈/)).toBe('묻기 방식을 바꿈 — 다음 메시지부터 처음 · 끝에만 묻기')
+  expect(await text(ui, /^결정마다 물어보기를/)).toBe('결정마다 물어보기를 끔 — 다음 메시지부터')
   await ui.unmount()
 })
 
@@ -4955,6 +4955,7 @@ const HOST_STATE = (over: Record<string, unknown> = {}, shot: Record<string, unk
   branchPick: null,
   placeNote: null,
   paneNote: null,
+  toggleNote: null,
   wordsNote: null,
   gearRuns: {},
   gearForms: {},
@@ -5064,10 +5065,10 @@ test('mirror-press T3 거울에서 묻기 방식 · 자동 비우기 · 기준 �
   expect(env.sent.at(-1)?.to).toContain('session_host')
   expect(await text(ui, /^작업 세션에 보냄/)).toBe(WAITING)
   // the working session's answer: its state as it then stands — the waiting line goes, its own line shows
-  await hostSends($, HOST_STATE({ paneNote: '묻기 방식을 바꿈 — 다음 메시지부터 처음 · 끝에만 묻기' }, { settingsText: '{"SCV_ASK_MODE":"ends"}' }))
+  await hostSends($, HOST_STATE({ toggleNote: '결정마다 물어보기를 끔 — 다음 메시지부터' }, { settingsText: '{"SCV_ASK_MODE":"ends"}' }))
   const answered = await drawnText($)
   expect(answered).not.toContain(WAITING)
-  expect(answered).toContain('묻기 방식을 바꿈 — 다음 메시지부터 처음 · 끝에만 묻기')
+  expect(answered).toContain('결정마다 물어보기를 끔 — 다음 메시지부터')
   expect(await labelOf(ui, 'ask-mode-switch')).toBe('켜기')
 
   await ui.press({ key: 'light-toggle' })
@@ -5290,7 +5291,8 @@ test('mirror-act T1 작업 세션은 시청자의 ACT 를 자기 버튼과 같�
   // answered at once — no 10-second gap, though the clock has not moved since the first send
   expect(kit.sent).toHaveLength(2)
   expect(kit.sent[1]?.to).toContain('session_viewer')
-  expect(lastSent(kit).paneNote).toBe('묻기 방식을 바꿈 — 다음 메시지부터 처음 · 끝에만 묻기')
+  expect(lastSent(kit).toggleNote).toBe('결정마다 물어보기를 끔 — 다음 메시지부터')
+  expect(lastSent(kit).paneNote).toBe(null)
   expect(lastSent(kit).snapshot.settingsText).toBe('{"SCV_ASK_MODE":"ends"}')
   const drawn = await drawnText($)
   expect(drawn).toContain('거울에서: 묻기 방식 → 처음 · 끝에만 묻기')
@@ -11928,6 +11930,8 @@ T11_CASES.forEach(([settings, ask, variants, labels, keys], n) => {
     expect(drawn.split(variants)).toHaveLength(2)
     expect(drawn).not.toMatch(/"dimColor":true[^}]*"children":\["[^"]*(켜 |켜면|끄면|처음 · 끝|결정이 나올 때마다|나란히)/)
     expect(drawn.indexOf(ask)).toBeLessThan(drawn.indexOf(variants))
+    // one group: no card border between the two lines
+    expect(drawn.slice(drawn.indexOf(ask), drawn.indexOf(variants))).not.toContain('borderStyle')
     expect(drawn.indexOf(variants)).toBeLessThan(drawn.indexOf('저장해 둔 일(기어) 3'))
     // the word 판 alone is not in the pane's text
     expect(drawn).not.toMatch(/(^|[^가-힣])판([^가-힣]|$)/)
@@ -11944,6 +11948,16 @@ test('variants T11c 묻기 방식 버튼을 눌렀을 때 하는 일은 전과 �
   const ran = kit.runs.filter(one => one.argv[1]?.endsWith('/ask-mode.sh'))
 
   expect(ran.map(one => one.argv)).toEqual([['bash', `${CORE_DIR}/scripts/ask-mode.sh`, 'all']])
+  // what the press said sits inside the switches' own card: after the two lines, with no card border between, and
+  // before the gears card — a switch never speaks in the gears card (seen in the real pane, 0.17.0)
+  const drawn = await drawnText($)
+  const said = '결정마다 물어보기를 켬 — 다음 메시지부터'
+  const lineAt = drawn.indexOf('시안 3개 만들어 고르기')
+  expect(drawn.split(said)).toHaveLength(2)
+  expect(drawn.indexOf(said)).toBeGreaterThan(lineAt)
+  expect(drawn.slice(lineAt, drawn.indexOf(said))).not.toContain('borderStyle')
+  expect(drawn.indexOf(said)).toBeLessThan(drawn.indexOf('저장해 둔 일(기어)'))
+  expect(drawn).not.toContain('묻기 방식을 바꿈')
   await ui.unmount()
 })
 

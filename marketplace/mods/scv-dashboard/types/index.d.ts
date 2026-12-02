@@ -298,6 +298,7 @@ declare module 'claude-code' {
       cardBig: number | null
       note: string | null
       paneNote: string | null
+      toggleNote: string | null
       gearRuns: Record<string, GearRun>
       gearForms: Record<string, GearForm>
       gearAsks: GearAsks

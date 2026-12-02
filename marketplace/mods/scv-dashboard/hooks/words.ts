@@ -85,7 +85,8 @@ export const WORDS: Readonly<Record<string, readonly [english: string, japanese:
   ],
   '{0}로 바꾸기': ['Switch to {0}', '{0} に切り替え'],
   '설정은 바꿨지만 환경 변수가 먼저임: {0}': ['Setting changed, but an environment variable comes first: {0}', '設定は変えたが環境変数が優先: {0}'],
-  '묻기 방식을 바꿈 — 다음 메시지부터 {0}': ['Ask mode changed — {0} from the next message', '質問のしかたを変更 — 次のメッセージから {0}'],
+  '결정마다 물어보기를 켬 — 다음 메시지부터': ['Asking at every decision is on — from the next message', '決定のたびに聞く をオン — 次のメッセージから'],
+  '결정마다 물어보기를 끔 — 다음 메시지부터': ['Asking at every decision is off — from the next message', '決定のたびに聞く をオフ — 次のメッセージから'],
   '바로 바꾸지 못해 입력창에 넣음: {0}': ['Could not change it here, put in the prompt box: {0}', 'すぐ変えられず入力欄に入れた: {0}'],
   '바꾸지 못함 — 입력창에 {0} 를 넣어 보내 주세요': ['Could not change — send {0} from the prompt box', '変えられず — 入力欄に {0} を入れて送ってください'],
 
