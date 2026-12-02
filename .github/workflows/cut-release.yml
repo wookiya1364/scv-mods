@@ -1,0 +1,103 @@
+name: cut-release
+
+# The release button. Run it from the Actions tab (cut-release, then Run workflow) with a mod and a
+# version whose notes are already on main. It checks out main and runs the same command as on a
+# machine, scripts/release.sh with the push flag, and then publishes the release page: a tag pushed
+# with the workflow's own token does not start release.yml by itself.
+#
+# A pull request to main that changes this file runs the rehearsal instead. It installs the CLI the
+# same way, with no login, and runs the mod's tests, the validation, the release script's own tests
+# (throwaway repositories, where the tag command runs for real) and a preview of the next patch
+# release. It has a read-only token and no secrets, and it tags and pushes nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      mod:
+        description: 'Mod name, such as scv-dashboard'
+        required: true
+      version:
+        description: 'Version to release, such as 0.17.0 (its notes must be on main)'
+        required: true
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/cut-release.yml']
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  cut:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency: cut-release
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Install the Claude Code CLI
+        run: |
+          curl -fsSL https://claude.ai/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Release
+        id: release
+        env:
+          MOD: ${{ inputs.mod }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          bash scripts/release.sh "$MOD" "$VERSION" --push
+          echo "tag=$MOD--v$VERSION" >> "$GITHUB_OUTPUT"
+
+  page:
+    needs: cut
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.cut.outputs.tag }}
+
+  rehearse:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the Claude Code CLI
+        run: |
+          curl -fsSL https://claude.ai/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: The CLI runs with no login
+        run: |
+          claude --version
+          claude plugin validate .
+          claude plugin validate marketplace/mods/scv-dashboard
+          claude plugin test marketplace/mods/scv-dashboard
+      - name: The release script's own tests (throwaway repositories)
+        run: bash scripts/tests/release.test.sh
+      - name: Preview the next patch release
+        run: |
+          # This clone is thrown away: the branch name and the notes commit made here never leave the runner.
+          cur="$(jq -r '.version' marketplace/mods/scv-dashboard/.claude-plugin/plugin.json)"
+          next="${cur%.*}.$(( ${cur##*.} + 1 ))"
+          notes="docs/releases/scv-dashboard/$next.md"
+          git switch -q -C main
+          if [ ! -s "$notes" ]; then
+            echo "- rehearsal" > "$notes"
+            git add "$notes"
+            git -c user.name=rehearsal -c user.email=rehearsal@example.invalid commit -q -m 'rehearsal notes (never pushed)'
+          fi
+          bash scripts/release.sh scv-dashboard "$next" --dry-run
