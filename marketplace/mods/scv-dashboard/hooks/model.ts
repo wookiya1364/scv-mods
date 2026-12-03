@@ -2131,8 +2131,10 @@ export const formatReset = (iso: string, offsetMinutes: number, withDate: boolea
 const percentOf = (limit: UsageLimit) => `${Math.round(limit.percentUsed * 10) / 10}%`
 
 // '5시간 72% · 17:40 초기화 · 7일 31%': the 5-hour reset always, a longer window's when it is nearly used up.
-// The context window's fill as the card shows it; nothing before the first reply has a reading.
-export const contextLine = (percent: number | null): string | null => (percent === null ? null : `${Math.round(percent)}%`)
+// The context window's fill as the card shows it: '31% · 31만 / 100만 토큰' when the tokens in it and the window's
+// size are known, else the percent alone; nothing before the first reply has a reading.
+export const contextLine = (percent: number | null, tokens: number | null = null, window: number | null = null, language: string | null = null): string | null =>
+  percent === null ? null : tokens !== null && window !== null ? `${Math.round(percent)}% · ${tokensWord(tokens, language)} / ${tokensWord(window, language)} 토큰` : `${Math.round(percent)}%`
 
 export const usageLine = (limits: readonly UsageLimit[], offsetMinutes: number, nearlyAt = 90): string | null => {
   if (limits.length === 0) return null
@@ -2407,8 +2409,9 @@ export const MIRROR_MARK = 'SCV-MIRROR'
 
 // What a viewer's press asks the working session to do on its own side, with the same functions its own buttons
 // call. A message names what to do and with which values, never a command: the working session works every command
-// out from its own state. fill: the plan's next command into its prompt box. askMode · lightSwitch · lightMark:
-// the value to end at (so one delivered twice changes nothing more). gearPress: a press on a gear's run button
+// out from its own state. fill: the plan's next command into its prompt box. askMode · lightSwitch · lightMark ·
+// compactSwitch · compactMark (tokens null: the saved mark forgotten): the value to end at (so one delivered twice
+// changes nothing more). gearPress: a press on a gear's run button
 // (canType: the viewer's surface draws a field). gearSubmit: the values block's run, with what was picked and typed
 // in the viewer. gearConfirm: the answer before a step that reaches outside. branchList: the branch list open or
 // folded. wordsSave: a dictionary entry (was: the entry being edited, by its key). wordsRemove: one entry gone.
@@ -2419,6 +2422,8 @@ export type MirrorAct =
   | { do: 'askMode'; to: AskMode }
   | { do: 'lightSwitch'; isOn: boolean }
   | { do: 'lightMark'; percent: number }
+  | { do: 'compactSwitch'; isOn: boolean }
+  | { do: 'compactMark'; tokens: number | null }
   | { do: 'gearPress'; name: string; canType: boolean }
   | { do: 'gearSubmit'; name: string; values: Record<string, string>; input: string }
   | { do: 'gearConfirm'; name: string; isYes: boolean }
@@ -2438,12 +2443,14 @@ export type MirrorAct =
 // one says nothing), the language row's only for one that says at least MIRROR_ACTS_LANG, and those of a stopped
 // run and of a gear's removal (이어가기 · 버리기 · 지우기) only for one that says at least MIRROR_ACTS_RUNS, and the
 // gallery card's button that asks it to publish the page (galleryOpen) only for one that says at least
-// MIRROR_ACTS_GALLERY.
-export const MIRROR_ACTS = 5
+// MIRROR_ACTS_GALLERY, and the buttons of the compaction row (compactSwitch · compactMark) only for one that says at
+// least MIRROR_ACTS_COMPACT.
+export const MIRROR_ACTS = 6
 export const MIRROR_ACTS_MIN = 2
 export const MIRROR_ACTS_LANG = 3
 export const MIRROR_ACTS_RUNS = 4
 export const MIRROR_ACTS_GALLERY = 5
+export const MIRROR_ACTS_COMPACT = 6
 
 export type MirrorMessage =
   | { kind: 'hello'; address: string }
@@ -2503,6 +2510,12 @@ export const parseAct = (json: string): MirrorAct | null => {
       return typeof act.percent === 'number' && Number.isFinite(act.percent) && act.percent >= LIGHT_MIN && act.percent <= LIGHT_MAX
         ? { do: 'lightMark', percent: act.percent }
         : null
+    case 'compactSwitch':
+      return typeof act.isOn === 'boolean' ? { do: 'compactSwitch', isOn: act.isOn } : null
+    case 'compactMark':
+      return act.tokens === null || (typeof act.tokens === 'number' && Number.isInteger(act.tokens) && act.tokens >= COMPACT_MIN && act.tokens <= COMPACT_ACT_MAX)
+        ? { do: 'compactMark', tokens: act.tokens }
+        : null
     case 'gearPress':
       return gear && typeof act.canType === 'boolean' ? { do: 'gearPress', name: gear, canType: act.canType } : null
     case 'gearSubmit': {
@@ -2547,17 +2560,22 @@ export const parseAct = (json: string): MirrorAct | null => {
 // taken off the conversation like any mirror message, and nothing is done.
 export const isActText = (text: string) => new RegExp(`${MIRROR_MARK} ACT \\S+ \\{`).test(text)
 
-// What the working session writes in its own pane after an act from a mirror: what was pressed there, in plain words.
-export const actLabel = (act: MirrorAct): string => {
+// What the working session writes in its own pane after an act from a mirror: what was pressed there, in plain words
+// (language: the one a count of tokens is written in).
+export const actLabel = (act: MirrorAct, language: string | null = null): string => {
   switch (act.do) {
     case 'fill':
       return `입력창에 다음 명령 넣기 — ${act.slug}`
     case 'askMode':
       return `묻기 방식 → ${askModeView(act.to).name}`
     case 'lightSwitch':
-      return `자동 비우기 → ${act.isOn ? '켬' : '끔'}`
+      return `컨텍스트 초기화 → ${act.isOn ? '켬' : '끔'}`
     case 'lightMark':
-      return `비우기 기준 → ${moveLight(DEFAULT_LIGHT, act.percent).percent}%`
+      return `초기화 기준 → ${moveLight(DEFAULT_LIGHT, act.percent).percent}%`
+    case 'compactSwitch':
+      return `컨텍스트 압축 → ${act.isOn ? '켬' : '끔'}`
+    case 'compactMark':
+      return act.tokens === null ? '압축 기준 → 기본값' : `압축 기준 → ${tokensWord(act.tokens, language)} 토큰`
     case 'gearPress':
       return `기어 실행 — ${act.name}`
     case 'gearSubmit':
@@ -2672,7 +2690,7 @@ export const hostLabel = (host: string, name?: string | null) => (name ? `${name
 
 // The line a working session's pane keeps after an act from a mirror: what was pressed there, and when (the
 // person's own clock) — so a line left from hours ago does not read as something that just happened.
-export const fromMirrorLine = (act: MirrorAct, at: number, offsetMinutes: number) => `거울에서: ${actLabel(act)} · ${clockOf(at, offsetMinutes)}`
+export const fromMirrorLine = (act: MirrorAct, at: number, offsetMinutes: number, language: string | null = null) => `거울에서: ${actLabel(act, language)} · ${clockOf(at, offsetMinutes)}`
 
 // ── now view: what is being done now, what runs in the background, what just finished ──
 
@@ -3799,7 +3817,7 @@ export const lightSaveArgv = (core: string, was: LightSettings, next: LightSetti
   ...(was.isOn !== next.isOn ? [['bash', `${core}/scripts/settings-set.sh`, `${LIGHT_AUTO_KEY}=${next.isOn ? 'on' : 'off'}`]] : []),
 ]
 
-// What the pane says beside '자동 비우기': where the mark stands, or that the switch is off.
+// What the pane says beside '컨텍스트 초기화': where the mark stands, or that the switch is off.
 export const lightLabel = (settings: LightSettings) => (settings.isOn ? `${settings.percent}% 넘으면` : '꺼짐')
 
 // The bar as a picture: the filled part is how full the conversation is now (red once it is at the mark), the
@@ -3813,6 +3831,149 @@ export const lightBarSvg = (mark: number, fill: number | null, width = 180, heig
   const full = fill === null ? '' : `<rect x="${pad}" y="${mid - 2}" width="${(Number(xOf(fill)) - pad).toFixed(1)}" height="4" rx="2" fill="${fill >= mark ? '#f85149' : '#4f8cff'}"/>`
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${track}${full}<circle cx="${xOf(mark)}" cy="${mid}" r="6" fill="#e3b341" stroke="#ffffff" stroke-width="1.5"/></svg>`
+}
+
+// ── context compaction: Claude Code's own auto-compact, shown and set from the pane (after 0.19.0) ─────────────
+// Claude Code compacts a conversation by itself when it comes near its compaction window. The pane shows where that
+// window stands and who settled it, switches compaction on and off (the /config row), and moves the window by a step:
+// the mark is kept in the project's SCV settings and reaches the running session through an environment variable.
+
+// window: the model's context window. mark: the compaction window. buffer: the room the engine keeps under the mark
+// — compaction fires at mark − buffer (null: the engine listed no such row). source: how the engine says the mark was
+// settled. isOn · isLocked: the /config row that switches it (locked: a managed setting owns it, or there is no row).
+export type CompactState = { window: number; mark: number; buffer: number | null; source: string; isOn: boolean; isLocked: boolean }
+
+export const COMPACT_KEY = 'SCV_COMPACT_WINDOW'
+export const COMPACT_ROW = 'autoCompact'
+// The smallest mark the pane saves, and how far one press moves it (tokens).
+export const COMPACT_MIN = 100_000
+export const COMPACT_STEP = 100_000
+// No model's window is this large: a mark from a mirror above it is no mark.
+const COMPACT_ACT_MAX = 100_000_000
+
+const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0
+
+// The compaction state out of a usage read that asked for the window by category, and the /config rows. null: the
+// read carried no breakdown (an older Claude Code), so there is nothing to show. Without the row that switches it,
+// it is on as the breakdown says and nothing can be pressed.
+export const compactOf = (usage: unknown, rows: unknown): CompactState | null => {
+  const context = isRecord(usage) && isRecord(usage.context) ? usage.context : null
+  const breakdown = context && isRecord(context.breakdown) ? context.breakdown : null
+  if (!context || !breakdown || !isCount(context.window) || !isCount(breakdown.rawMaxTokens)) return null
+  const buffer = (Array.isArray(breakdown.categories) ? (breakdown.categories as unknown[]) : []).find(one => isRecord(one) && one.kind === 'buffer')
+  const row = (Array.isArray(rows) ? (rows as unknown[]) : []).find(one => isRecord(one) && one.key === COMPACT_ROW)
+
+  return {
+    window: context.window,
+    mark: breakdown.rawMaxTokens,
+    buffer: isRecord(buffer) && typeof buffer.tokens === 'number' && buffer.tokens >= 0 ? buffer.tokens : null,
+    source: typeof breakdown.autocompactSource === 'string' ? breakdown.autocompactSource : 'auto',
+    isOn: isRecord(row) ? row.value === true : breakdown.isAutoCompactEnabled !== false,
+    isLocked: isRecord(row) ? row.isLocked === true : true,
+  }
+}
+
+// A compaction state a working session sent, read back: anything of another shape is no state.
+export const parseCompact = (kept: unknown): CompactState | null => {
+  if (!isRecord(kept) || !isCount(kept.window) || !isCount(kept.mark) || typeof kept.source !== 'string' || typeof kept.isOn !== 'boolean' || typeof kept.isLocked !== 'boolean') return null
+
+  return { window: kept.window, mark: kept.mark, buffer: typeof kept.buffer === 'number' && kept.buffer >= 0 ? kept.buffer : null, source: kept.source, isOn: kept.isOn, isLocked: kept.isLocked }
+}
+
+// The mark the pane saved, as the project's settings text holds it. null: no settings text, no such key, or a value
+// that is no whole count of tokens at or over the smallest mark.
+export const compactWishFromSettings = (settingsText: string | null | undefined): number | null => {
+  if (!settingsText) return null
+  try {
+    const one = JSON.parse(settingsText) as unknown
+    if (!isRecord(one)) return null
+    const kept = one[COMPACT_KEY]
+    const tokens = typeof kept === 'number' ? kept : typeof kept === 'string' && /^[0-9]+$/.test(kept.trim()) ? Number(kept.trim()) : Number.NaN
+
+    return Number.isInteger(tokens) && tokens >= COMPACT_MIN ? tokens : null
+  } catch {
+    return null
+  }
+}
+
+// A count of tokens as a person reads it: '40만' in Korean (no language named is Korean, as the pane draws),
+// '40万' in Japanese, '400K' · '1M' in any other language.
+export const tokensWord = (tokens: number, language: string | null | undefined): string => {
+  if (!language || language === 'korean') return `${Math.round(tokens / 10_000)}만`
+  if (language === 'japanese') return `${Math.round(tokens / 10_000)}万`
+
+  return tokens >= 1_000_000 && tokens % 100_000 === 0 ? `${tokens / 1_000_000}M` : `${Math.round(tokens / 1000)}K`
+}
+
+// Who settled the mark, in the pane's words. The environment variable holding the very mark the pane saved is the
+// pane's own doing; holding any other value it is the person's.
+export const compactSourceWord = (source: string, wish: number | null, mark: number): string =>
+  source === 'env' ? (wish !== null && wish === mark ? 'SCV 창에서 정함' : '환경 변수가 정함') : source === 'settings' ? 'Claude Code 설정에서 정함' : 'Claude Code 기본값'
+
+// Whether compaction comes before the context reset does: both on, and the place compaction fires at (the mark less
+// the buffer) under the reset's mark (its percent of the model window). The words that say so, else null.
+export const compactBeforeClear = (state: CompactState | null, light: LightSettings, language: string | null = null): string | null => {
+  if (!state || !state.isOn || !light.isOn) return null
+  const clearAt = (state.window * light.percent) / 100
+
+  return state.mark - (state.buffer ?? 0) < clearAt ? `초기화(${tokensWord(clearAt, language)})보다 먼저 옴` : null
+}
+
+// How the pane stands toward the row: whether its buttons are drawn at all (a viewer whose working session takes no
+// such press draws none), whether the project has a settings file to keep a mark in, and the language counts are in.
+export type CompactView = { hasControls: boolean; hasSettings: boolean; language: string | null }
+// label: the mark, '꺼짐' or '읽지 못함'. source: who settled the mark, a line of its own under the row (null: off, or
+// nothing read). toggle: the switch button's label (null: none). step: the word between ◀ and ▶ (null: no such
+// line). hasReset: the '기본값으로' button. notice: where compaction really fires, and that it comes before the reset
+// when it does.
+export type CompactRow = { label: string; source: string | null; toggle: '끄기' | '켜기' | null; step: string | null; hasReset: boolean; notice: string | null }
+
+// The row's look, decided from the state, the reset's settings, the saved mark and the pane's standing. Off: '꺼짐'
+// and the switch alone. A locked row: no switch. A mark the person's own environment variable settled: no ◀ ▶ and
+// no way back to the default — the pane never writes over it. Nothing read: the words alone.
+export const compactRowOf = (state: CompactState | null, light: LightSettings, wish: number | null, view: CompactView): CompactRow => {
+  if (!state) return { label: '읽지 못함', source: null, toggle: null, step: null, hasReset: false, notice: null }
+  const hasSwitch = view.hasControls && !state.isLocked
+  if (!state.isOn) return { label: '꺼짐', source: null, toggle: hasSwitch ? '켜기' : null, step: null, hasReset: false, notice: null }
+  const isPersons = state.source === 'env' && wish !== state.mark
+  const hasStep = view.hasControls && view.hasSettings && !isPersons
+  const fires = state.buffer === null ? null : `약 ${tokensWord(state.mark - state.buffer, view.language)} 토큰에서 압축됨`
+  const before = compactBeforeClear(state, light, view.language)
+
+  return {
+    label: `${tokensWord(state.mark, view.language)} 토큰 기준`,
+    source: compactSourceWord(state.source, wish, state.mark),
+    toggle: hasSwitch ? '끄기' : null,
+    step: hasStep ? tokensWord(state.mark, view.language) : null,
+    hasReset: hasStep && wish !== null,
+    notice: fires === null ? null : before ? `${fires} — ${before}` : fires,
+  }
+}
+
+// The mark one press away (by: plus or minus a step; 0: the mark itself, put on a step): always a whole step, never
+// under the smallest mark and never over the model window — a window that is no whole step is itself the top.
+export const compactStep = (mark: number, by: number, window: number): number => {
+  const next = by >= 0 ? Math.floor((mark + by) / COMPACT_STEP) * COMPACT_STEP : Math.ceil((mark + by) / COMPACT_STEP) * COMPACT_STEP
+
+  return Math.max(COMPACT_MIN, Math.min(Math.max(window, COMPACT_MIN), next))
+}
+
+// SCV's own settings command that keeps the mark for the project, or (null) forgets it.
+export const compactSaveArgv = (core: string, tokens: number | null): string[] =>
+  tokens === null ? ['bash', `${core}/scripts/settings-set.sh`, '--unset', COMPACT_KEY] : ['bash', `${core}/scripts/settings-set.sh`, `${COMPACT_KEY}=${tokens}`]
+
+// What to do with the environment variable that settles the mark, from the saved mark (wish) and what the variable
+// holds now. The pane writes it only while it is empty or still holds the mark saved before (was: its own earlier
+// write); any other value is the person's own and is kept. set: write the saved mark. unset: the saved mark is gone,
+// so the pane's own write goes too.
+export type CompactEnv = { do: 'set'; value: string } | { do: 'unset' } | { do: 'keep' }
+
+export const compactEnvValue = (wish: number | null, envNow: string | null | undefined, was: number | null = null): CompactEnv => {
+  const now = (envNow ?? '').trim()
+  const isOwn = now === '' || (was !== null && now === String(was))
+  if (!isOwn || now === (wish === null ? '' : String(wish))) return { do: 'keep' }
+
+  return wish === null ? { do: 'unset' } : { do: 'set', value: String(wish) }
 }
 
 // ── where the session works: its folder and branch (pane 0.5.0) ──────────────────
@@ -4628,7 +4789,7 @@ export const nowPlanOf = (plans: readonly Plan[], chosen: string | null, signals
   return plan ? { title: plan.title || plan.slug, done: plan.steps.filter(step => step.mark === 'done').length, total: plan.steps.length } : null
 }
 
-export type NowView = { version: string | null; plan: { title: string; done: number; total: number } | null; context: string | null; light: string | null; folder: string | null; branch: string | null }
+export type NowView = { version: string | null; plan: { title: string; done: number; total: number } | null; context: string | null; light: string | null; compact?: string | null; folder: string | null; branch: string | null }
 
 // The first line of the text state: the app writes the mod's name before an answer's first line, so the values
 // start on the second and line up.
@@ -4644,7 +4805,7 @@ export const nowText = (view: NowView): string =>
     NOW_TITLE,
     view.version ? `버전  ${view.version}` : null,
     view.plan ? `계획  ${view.plan.title} — ${view.plan.done}/${view.plan.total} 단계` : '계획  진행 중인 계획 없음',
-    view.context ? `컨텍스트  ${view.context}${view.light ? ` · 자동 비우기 ${view.light}` : ''}` : null,
+    view.context ? `컨텍스트  ${view.context}${view.light ? ` · 컨텍스트 초기화 ${view.light}` : ''}${view.compact ? ` · 컨텍스트 압축 ${view.compact}` : ''}` : null,
     view.folder ? `폴더  ${view.folder}${view.branch ? ` · 브랜치 ${view.branch}` : ''}` : null,
   ]
     .filter((one): one is string => one !== null)

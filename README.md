@@ -6,7 +6,7 @@ Claude Code mods for the SCV workflow.
 
 - **scv-dashboard** — the SCV dashboard: an "SCV" pane beside the chat in the Claude desktop app. It shows where the plan stands, what Claude is doing now, and what waits on you, without reading the conversation.
 
-<p align="center"><img src="assets/dashboard.png" width="380" alt="Top of the SCV pane: versions, folder, branch, context, usage limits, auto-clear, language, the ask and drafts switches, gears, the plan in progress" /> <img src="assets/dashboard-plan.png" width="380" alt="Lower SCV pane: the plan's step flow, the gallery, the word dictionary" /></p>
+<p align="center"><img src="assets/dashboard.png" width="380" alt="Top of the SCV pane: versions, folder, branch, context, usage limits, context reset, language, the ask and drafts switches, gears, the plan in progress" /> <img src="assets/dashboard-plan.png" width="380" alt="Lower SCV pane: the plan's step flow, the gallery, the word dictionary" /></p>
 
 <p align="center"><sub>A real session, shown in Korean — the pane also speaks English and Japanese.</sub></p>
 
@@ -22,7 +22,8 @@ The project is the nearest folder at or above the session's folder that holds `s
 - the folder and the branch — press the branch name to switch branch (git refuses a switch that would lose uncommitted work; no switch while Claude is working)
 - context used and the usage limits (5-hour and 7-day windows, and when the 5-hour one resets)
 - one card with two switches: ask at every decision (on, or only at the start and the end), and build several drafts to pick from (off by default; when on, the line says how many drafts and about how many times the tokens, e.g. 3 drafts, about 3×)
-- auto-clear: on or off, and the threshold (%) on a slider
+- context reset: on or off, and the threshold (%) on a slider
+- context compaction: where Claude Code's own auto-compact stands (in tokens) and who set it, on or off, and ◀ ▶ to move it
 - the language of the pane: 한국어, English, 日本語, or type another language's name
 - the gears of the project, each with a [Run] button
 - the word dictionary: add, edit, delete
@@ -69,7 +70,9 @@ Sections you do not need now fold under "more"; a blocked card never folds.
 | [Run] on a gear whose file says `confirm: none` | it runs with no question — its line says 확인 없이 |
 | [Stop] | the running gear stops |
 | a switch in the switches card | it takes effect from the next message; the note under the two switches says so |
-| the auto-clear switch · slider | saved in the project's settings |
+| the context reset switch · slider | saved in the project's settings |
+| the context compaction switch | Claude Code's auto-compact goes on or off |
+| ◀ ▶ under context compaction | its window moves by 100,000 tokens — saved in the project's settings, applied at once |
 | a language | the pane's text and Claude's answers follow it |
 | the branch name | a branch list; pick one to switch |
 | the next-step button | its command goes into the prompt box |
@@ -79,7 +82,9 @@ Sections you do not need now fold under "more"; a blocked card never folds.
 | [Update] | SCV and the pane are brought up to date |
 | the reload button | `/reload-plugins` goes into the prompt box |
 
-**Auto-clear.** When a turn ends with the context past the threshold, the pane clears the conversation instead of summarizing it; the new conversation starts from the end of the SCV record. Right after, it shows the last three exchanges again (`/scv-last-talk`) and has Claude bring the task list and the two newest pictures back. The settings are `SCV_CLEAR_AUTO` and `SCV_CLEAR_PERCENT` in `scv/scv_settings.json` (default: on, 50%). A project with no SCV record is summarized as before.
+**Context reset.** When a turn ends with the context past the threshold, the pane clears the conversation instead of summarizing it; the new conversation starts from the end of the SCV record. Right after, it shows the last three exchanges again (`/scv-last-talk`) and has Claude bring the task list and the two newest pictures back. The settings are `SCV_CLEAR_AUTO` and `SCV_CLEAR_PERCENT` in `scv/scv_settings.json` (default: on, 50%). A project with no SCV record is summarized as before.
+
+**Context compaction.** The row under the context reset shows the token count at which Claude Code compacts the conversation by itself, and who set it (Claude Code, the pane, an environment variable, or Claude Code's settings). ◀ ▶ move that window by 100,000 tokens: the pane keeps it as `SCV_COMPACT_WINDOW` in `scv/scv_settings.json`, applies it to the running session, and applies it again when a session starts. A window you set yourself with an environment variable is shown and left alone. When compaction would come before the context reset does, one line says so.
 
 **Language.** The choice is `SCV_LANG` in `scv/scv_settings.json`, the same setting that decides the language Claude answers in. For a language other than the three built in, Claude translates the pane's text once and saves it under `scv/dashboard-lang/`.
 

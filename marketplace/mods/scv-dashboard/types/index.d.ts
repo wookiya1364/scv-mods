@@ -347,6 +347,12 @@ declare module 'claude-code' {
       since: Since | null
       limits: UsageLimit[]
       contextFill?: number | null
+      // the tokens in the context window and the window's own size, read with the fill
+      contextSize: { tokens: number; window: number } | null
+      // Claude Code's own compaction as last read (window: the model's; mark: the compaction window; buffer: the
+      // room kept under the mark; source: how the engine says the mark was settled), and what the last press came to
+      compact: { window: number; mark: number; buffer: number | null; source: string; isOn: boolean; isLocked: boolean } | null
+      compactNote: string | null
       mirror: Mirror | null
       viewers: Viewers
       wordsNote: string | null

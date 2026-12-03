@@ -296,6 +296,8 @@ const engine = (
     const settingsAt = e.argv[1]?.endsWith('/scripts/settings-set.sh') === true && procEnd.exitCode === 0 ? Object.keys(extra).find(end => end.endsWith('scv/scv_settings.json')) : undefined
     const [settingsKey, ...settingsValue] = (e.argv[2] ?? '').split('=')
     if (settingsAt && settingsKey && settingsValue.length > 0) extra[settingsAt] = JSON.stringify({ ...(JSON.parse(extra[settingsAt] ?? '{}') as Record<string, unknown>), [settingsKey]: settingsValue.join('=') })
+    // … and takes one out (`--unset KEY`)
+    if (settingsAt && e.argv[2] === '--unset' && e.argv[3]) extra[settingsAt] = JSON.stringify(Object.fromEntries(Object.entries(JSON.parse(extra[settingsAt] ?? '{}') as Record<string, unknown>).filter(([key]) => key !== e.argv[3])))
     // SCV's variants command writes the two variants keys (as core's variants.sh: on | off | count N)
     const variantsAt = e.argv[1]?.endsWith('/scripts/variants.sh') === true && procEnd.exitCode === 0 ? Object.keys(extra).find(end => end.endsWith('scv/scv_settings.json')) : undefined
     if (variantsAt) {
@@ -1514,7 +1516,7 @@ test('prompt-usage T9 컨텍스트 차오름을 사용 한도 아래 따로 한 
   await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await text(ui, /^컨텍스트$/)).toBe('컨텍스트')
-  expect(await text(ui, /^34%$/)).toBe('34%')
+  expect(await text(ui, /^34% /)).toBe('34% · 7만 / 20만 토큰')
   expect(await text(ui, /^사용 한도$/)).toBe('사용 한도')
   await ui.unmount()
 })
@@ -4007,7 +4009,7 @@ test('light T7 기준 막대 — ◀ ▶ 로 5% 씩 옮기고, 옮긴 기준이 
   await settle()
   expect(await drawnText($)).toContain('"70% 넘으면"')
   expect(settingsOf(kit).SCV_CLEAR_PERCENT).toBe('70')
-  expect((await ui.find({ type: 'Svg' }))?.props.alt).toBe('비우기 기준 70% · 지금 62%')
+  expect((await ui.find({ type: 'Svg' }))?.props.alt).toBe('초기화 기준 70% · 지금 62%')
   await endTurn($)
   await settle()
   expect(kit.compactions).toHaveLength(0)
@@ -5059,7 +5061,7 @@ test('mirror-press T2 누를 수 있다고 말하지 않은 작업 세션(옛 �
   await ui.unmount()
 })
 
-test('mirror-press T3 거울에서 묻기 방식 · 자동 비우기 · 기준 · 브랜치를 누르면 작업 세션으로 ACT 가 가고, 여기서는 아무것도 돌지 않는다', async ($, on) => {
+test('mirror-press T3 거울에서 묻기 방식 · 컨텍스트 초기화 · 기준 · 브랜치를 누르면 작업 세션으로 ACT 가 가고, 여기서는 아무것도 돌지 않는다', async ($, on) => {
   const env = await startPresser($, on)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   const ranBefore = env.runs.length
@@ -5311,7 +5313,7 @@ test('mirror-act T1 작업 세션은 시청자의 ACT 를 자기 버튼과 같�
   expect(settingsOf(kit).SCV_CLEAR_PERCENT).toBe('65')
   expect(kit.store.get('scv-dashboard:light')).toBeUndefined()
   expect(lastSent(kit).light).toEqual({ isOn: false, percent: 65 })
-  expect(await drawnText($)).toContain('거울에서: 비우기 기준 → 65%')
+  expect(await drawnText($)).toContain('거울에서: 초기화 기준 → 65%')
   expect(kit.sent).toHaveLength(5)
 })
 
@@ -5490,7 +5492,7 @@ test('mirror-act T6 다른 세션을 거울로 보는 세션은 받은 ACT 를 �
   expect(env.store.get('scv-dashboard:light')).toBeUndefined()
 })
 
-test('mirror-act T7 거울을 끄면 이 세션의 칸은 제 값으로 돌아온다 — 받아 둔 비우기 기준 · 기어 상태를 쓰지 않는다', async ($, on) => {
+test('mirror-act T7 거울을 끄면 이 세션의 칸은 제 값으로 돌아온다 — 받아 둔 초기화 기준 · 기어 상태를 쓰지 않는다', async ($, on) => {
   on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000, tokens: 80000, percent: 40 }, rateLimits: [] } }) as never)
   const env = await startPresser($, on, { light: { isOn: false, percent: 80 }, paneNote: '작업 세션의 한 줄', gearRuns: { tidy: { startedAt: 1, endedAt: 2, tail: '남의 결과', exitCode: 0, isStopped: false } }, gearOpen: 'tidy' })
   expect(await drawnText($)).toContain('"꺼짐"')
@@ -5604,8 +5606,8 @@ test('clear T1 순수부 — 어느 길로 갈지 · 비워졌는지 · 맡겨 �
   expect(lightNote({ kind: 'records', before: 62, after: 8, ms: 1200, isClearFailed: true })).toBe('마지막 줄이기 62% → 8% · 1초 걸림 · 비우지 못해 기록으로 바꿈')
   expect(lightNote({ kind: 'summary', before: 62, after: 8, ms: 70_000, isClearFailed: true })).toBe('마지막 줄이기 62% → 8% · 70초 걸림 · 비우지 못해 요약함')
   expect(lightNote({ kind: 'skipped', before: 62, after: null, ms: 1, isClearFailed: true })).toBe('비우지 못했고 기록으로 바꿔 끼우지도 못함 — 다음 턴 끝에 다시 봄')
-  expect(actLabel({ do: 'lightSwitch', isOn: false })).toBe('자동 비우기 → 끔')
-  expect(actLabel({ do: 'lightMark', percent: 65 })).toBe('비우기 기준 → 65%')
+  expect(actLabel({ do: 'lightSwitch', isOn: false })).toBe('컨텍스트 초기화 → 끔')
+  expect(actLabel({ do: 'lightMark', percent: 65 })).toBe('초기화 기준 → 65%')
 })
 
 test('clear T6 (가) 턴 끝에 기준을 넘으면 비우기 명령이 한 번 돌고 요약 명령은 돌지 않는다 — 창은 비웠다고 적는다', async ($, on) => {
@@ -5756,12 +5758,12 @@ test('clear T9 창의 글자가 비우기로 보인다 — 스위치 줄 · 기�
   clearEngine($, on, kit)
   await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await text(ui, /^자동 비우기$/)).toBe('자동 비우기')
+  expect(await text(ui, /^컨텍스트 초기화$/)).toBe('컨텍스트 초기화')
   expect(await text(ui, /넘으면$/)).toBe('50% 넘으면')
   // the words before 0.6.2 are gone: the long line, and the mark said a second time beside the bar
   expect(await text(ui, /^컨텍스트가 /)).toBeUndefined()
-  expect(await text(ui, /^비우기 기준 /)).toBeUndefined()
-  expect((await ui.find({ type: 'Svg' }))?.props.alt).toBe('비우기 기준 50% · 지금 62%')
+  expect(await text(ui, /^초기화 기준 /)).toBeUndefined()
+  expect((await ui.find({ type: 'Svg' }))?.props.alt).toBe('초기화 기준 50% · 지금 62%')
   expect(await drawnText($)).not.toContain('요약')
   await endTurn($)
   await settle()
@@ -6264,7 +6266,7 @@ test('mark T1 · T2 · T3 설정 글에서 기준과 켜짐을 읽는다 — 값
   expect(lightFromSettings('{"SCV_CLEAR_PERCENT":70}')).toEqual({ isOn: true, percent: 70 })
   for (const text of ['{"SCV_LANG":"korean"}', '{"SCV_CLEAR_PERCENT":"300"}', '{"SCV_CLEAR_PERCENT":"abc"}', '{"SCV_CLEAR_PERCENT":"","SCV_CLEAR_AUTO":"on"}']) expect(lightFromSettings(text)).toEqual(ON_50)
   for (const text of [null, undefined, '', 'not json', '[]']) expect(lightFromSettings(text)).toBeNull()
-  // the two keys, the command that writes the one that changed, and the words beside '자동 비우기'
+  // the two keys, the command that writes the one that changed, and the words beside '컨텍스트 초기화'
   expect([LIGHT_PERCENT_KEY, LIGHT_AUTO_KEY]).toEqual(['SCV_CLEAR_PERCENT', 'SCV_CLEAR_AUTO'])
   expect(lightSaveArgv('/core', ON_50, { isOn: true, percent: 65 })).toEqual([['bash', '/core/scripts/settings-set.sh', 'SCV_CLEAR_PERCENT=65']])
   expect(lightSaveArgv('/core', ON_50, { isOn: false, percent: 50 })).toEqual([['bash', '/core/scripts/settings-set.sh', 'SCV_CLEAR_AUTO=off']])
@@ -6446,14 +6448,14 @@ test('lang T1 · T2 설정 글에서 언어를 읽는다 — 값이 없으면 �
 
 test('lang T3 영어를 고르면 창의 글 전부가 영어로 보인다 — 한글이 남은 글 0개', async ($, on) => {
   const { drawn } = await drawnOpened($, on, EN)
-  for (const label of ['Folder', 'Branch', 'Context', 'Usage limit', 'Auto-clear', 'Language', 'Ask at every decision  on', 'Test results']) expect(drawn).toContain(`"${label}"`)
+  for (const label of ['Folder', 'Branch', 'Context', 'Usage limit', 'Context reset', 'Language', 'Ask at every decision  on', 'Test results']) expect(drawn).toContain(`"${label}"`)
   // the one Korean text is a language's own name in the list
   expect(koreanLeft(drawn, ['"한국어"'])).toEqual([])
 })
 
 test('lang T4 일본어를 고르면 창의 글 전부가 일본어로 보인다 — 한글이 남은 글 0개', async ($, on) => {
   const { drawn } = await drawnOpened($, on, JA)
-  for (const label of ['フォルダ', 'ブランチ', 'コンテキスト', '使用上限', '自動クリア', '言語']) expect(drawn).toContain(`"${label}"`)
+  for (const label of ['フォルダ', 'ブランチ', 'コンテキスト', '使用上限', 'コンテキスト初期化', '言語']) expect(drawn).toContain(`"${label}"`)
   expect(koreanLeft(drawn, ['"한국어"'])).toEqual([])
 })
 
@@ -6465,8 +6467,8 @@ test('lang T5 · T6 한국어일 때 글은 그대로이고, 언어 칸은 위�
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   const drawn = await drawnText($)
   const at = (label: string) => drawn.indexOf(`"${label}"`)
-  expect(['폴더', '컨텍스트', '자동 비우기', '언어', '결정마다 물어보기  켬'].map(at).every(one => one >= 0)).toBe(true)
-  expect(at('폴더') < at('컨텍스트') && at('컨텍스트') < at('자동 비우기') && at('자동 비우기') < at('언어') && at('언어') < at('결정마다 물어보기  켬')).toBe(true)
+  expect(['폴더', '컨텍스트', '컨텍스트 초기화', '언어', '결정마다 물어보기  켬'].map(at).every(one => one >= 0)).toBe(true)
+  expect(at('폴더') < at('컨텍스트') && at('컨텍스트') < at('컨텍스트 초기화') && at('컨텍스트 초기화') < at('언어') && at('언어') < at('결정마다 물어보기  켬')).toBe(true)
   // the bar's ▶ is drawn before the language row too
   expect(drawn.indexOf('"light-up"') < at('언어')).toBe(true)
   expect(await labelOf(ui, 'lang-open')).toBe('한국어 ▾')
@@ -6589,7 +6591,7 @@ test('lang T10 기타 언어: 저장한 번역이 있으면 그것으로, 없는
   const drawn = await drawnText($)
   expect(drawn).toContain('"Dossier"')
   expect(drawn).toContain('"Contexte"')
-  expect(drawn).toContain('"Auto-clear"')
+  expect(drawn).toContain('"Context reset"')
   expect(koreanLeft(drawn)).toEqual([])
   expect(await labelOf(ui, 'lang-open')).toBe('french ▾')
   expect(await has(ui, 'lang-ask')).toBe(false)
@@ -10825,7 +10827,7 @@ test('version T11 글 상태 명령이 창의 값을 글로 답한다', async ($
   expect((await $.command.run({ command: 'scv-now', args: '' } as never)).text).toContain('계획  버전 줄 — 4/8 단계')
   const marked = parsePlans([{ slug: 'a', ...plan({ title: 'p', status: 'in_progress', steps: ['[x] a', 'b', 'c'] }) }] as never)
   expect(nowPlanOf(marked, null, [{ plan: 'a', step: 2, state: 'done', at: 1 }] as never)?.done).toBe(2)
-  expect(nowText({ version: null, plan: null, context: '31%', light: '50% 넘으면', folder: '~/work', branch: 'main' })).toBe('SCV 지금 상태\n계획  진행 중인 계획 없음\n컨텍스트  31% · 자동 비우기 50% 넘으면\n폴더  ~/work · 브랜치 main')
+  expect(nowText({ version: null, plan: null, context: '31%', light: '50% 넘으면', folder: '~/work', branch: 'main' })).toBe('SCV 지금 상태\n계획  진행 중인 계획 없음\n컨텍스트  31% · 컨텍스트 초기화 50% 넘으면\n폴더  ~/work · 브랜치 main')
   expect(nowPlanOf([], null)).toBe(null)
 })
 
@@ -11930,7 +11932,7 @@ test('gallery T26d 작업 세션은 개수와 주소만 보내고, 보는 세션
 })
 
 test('gallery T26e 보내는 모양 · 받는 모양 — 순수 부분', () => {
-  expect(MIRROR_ACTS).toBe(MIRROR_ACTS_GALLERY)
+  expect(MIRROR_ACTS).toBeGreaterThanOrEqual(MIRROR_ACTS_GALLERY)
   expect(MIRROR_ACTS_GALLERY).toBe(5)
   expect(parseAct('{"do":"galleryOpen","path":"/x"}')).toEqual({ do: 'galleryOpen' })
   expect(actLabel({ do: 'galleryOpen' })).toBe('갤러리 페이지 올리기')
@@ -12778,4 +12780,791 @@ test('step-settle T10 계획의 진행 줄 "확인 기다림"도 같은 상태�
   expect(await text(ui, /^볼 것:/)).toBe('볼 것: 영상 보냄')
   expect(await text(ui, /^완료 \d/)).toContain('확인 기다림 1')
   await ui.unmount()
+})
+
+// ── after pane 0.19.0: '컨텍스트 초기화' (the auto-clear's new name) · the context compaction row under it ────────
+import {
+  COMPACT_KEY,
+  COMPACT_MIN,
+  COMPACT_STEP,
+  MIRROR_ACTS_COMPACT,
+  compactBeforeClear,
+  compactEnvValue,
+  compactOf,
+  compactRowOf,
+  compactSaveArgv,
+  compactSourceWord,
+  compactStep,
+  compactWishFromSettings,
+  tokensWord,
+} from './model'
+
+const MILLION = 1_000_000
+const BUFFER = 33_000
+const QUIET_LIMITS = [
+  { kind: 'five_hour', percentUsed: 42 },
+  { kind: 'seven_day', percentUsed: 18 },
+]
+// what the engine answers a plain usage read with, and one that asked for the window by category: the compaction
+// window, who settled it, and the buffer row among the categories (none: an engine that lists no such row)
+const PLAIN_USAGE = { startedAt: 0, rateLimits: QUIET_LIMITS, context: { window: MILLION, tokens: 310_000, percent: 31 } }
+const brokenDown = (mark: number, source: string, buffer: number | null = BUFFER) => ({
+  ...PLAIN_USAGE,
+  context: {
+    ...PLAIN_USAGE.context,
+    breakdown: {
+      rawMaxTokens: mark,
+      maxTokens: mark,
+      autocompactSource: source,
+      isAutoCompactEnabled: true,
+      categories: [
+        { name: 'Messages', kind: 'used', tokens: 250_000 },
+        ...(buffer === null ? [] : [{ name: 'Autocompact buffer', kind: 'buffer', tokens: buffer }]),
+        { name: 'Free space', kind: 'free', tokens: 1 },
+      ],
+    },
+  },
+})
+// the /config rows: the one that switches auto-compaction among others
+const configRows = (isOn: boolean, isLocked = false) => [
+  { key: 'theme', label: 'Theme', kind: 'choice', value: 'dark', isLocked: false },
+  { key: 'autoCompact', label: 'Auto-compact', kind: 'toggle', value: isOn, isLocked },
+  { key: 'idleCompaction', label: 'Idle compaction', kind: 'toggle', value: true, isLocked: false },
+]
+const CLEAR_60 = '{"SCV_LANG":"korean","SCV_CLEAR_PERCENT":"60","SCV_CLEAR_AUTO":"on"}'
+const withWish = (tokens: number, lang = 'korean') => JSON.stringify({ SCV_LANG: lang, SCV_CLEAR_PERCENT: '60', SCV_CLEAR_AUTO: 'on', SCV_COMPACT_WINDOW: String(tokens) })
+
+type CompactOpts = { mark?: number; source?: string; isOn?: boolean; isLocked?: boolean; deny?: string; env?: string; canRead?: boolean }
+// The engine's side of the compaction row, for a kit: the window as the environment variable settles it (else as
+// Claude Code does), the /config row, and every write the pane made — in the order they happened (`order`: an
+// environment write notes what the settings file held by then, a read by category is 'read').
+const withCompact = (on: On, kit: { env: Record<string, string | undefined>; extra: Record<string, string> }, opts: CompactOpts = {}) => {
+  if (opts.env !== undefined) kit.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = opts.env
+  const seen = { reads: 0, plain: 0, sets: [] as { key: string; value: unknown }[], envs: [] as (string | undefined)[], order: [] as string[] }
+  const config = { isOn: opts.isOn ?? true }
+  on('session.usage', (_, e) => {
+    if (!(e as { breakdown?: string } | undefined)?.breakdown) {
+      seen.plain += 1
+
+      return { value: PLAIN_USAGE } as never
+    }
+    seen.reads += 1
+    seen.order.push('read')
+    if (opts.canRead === false) return { value: PLAIN_USAGE } as never
+    const own = kit.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
+
+    return { value: own ? brokenDown(Number(own), 'env') : brokenDown(opts.mark ?? 400_000, opts.source ?? 'model-default') } as never
+  })
+  on('config.list', () => ({ value: configRows(config.isOn, opts.isLocked) }) as never)
+  on('config.set', (_, e) => {
+    seen.sets.push({ key: e.key, value: e.value })
+    if (opts.deny) return { deny: opts.deny } as never
+    config.isOn = e.value === true
+
+    return { value: e.value } as never
+  })
+  on('env.set', (_, e) => {
+    seen.envs.push(e.value)
+    seen.order.push(`env ${e.value ?? '지움'} · 저장 ${settingsOf(kit).SCV_COMPACT_WINDOW ?? '없음'}`)
+    kit.env[e.name] = e.value
+
+    return { value: {} } as never
+  })
+
+  return seen
+}
+// a project that clears at 60% (as the approved picture has it), with the engine's side of the compaction row
+const compactKit = (on: On, opts: CompactOpts & { settings?: string; index?: string } = {}) => {
+  const kit = engine(on, {})
+  withProject(kit, { settings: opts.settings ?? CLEAR_60, ...(opts.index === undefined ? {} : { index: opts.index }) })
+
+  return { kit, seen: withCompact(on, kit, opts) }
+}
+// the session started, its first read of the compaction window over, and the pane mounted
+const compactPane = async ($: Engine) => {
+  await start($)
+  await settle()
+
+  return $.ui.mount({ ...PANE, surface: 'desktop' })
+}
+type ContextCardNode = string | { type?: string; props?: { label?: string; alt?: string }; children?: ContextCardNode[] } | null
+// The top card from its context row down to (not with) the language row, as a person reads it: each text, each
+// button's label and each picture's words, in the order drawn.
+const contextCard = async ($: Engine): Promise<string[]> => {
+  const walk = (node: ContextCardNode): string[] =>
+    !node || typeof node === 'string'
+      ? []
+      : node.type === 'Text'
+        ? [`글  ${(node.children ?? []).filter((one): one is string => typeof one === 'string').join('')}`]
+        : node.type === 'Button'
+          ? [`단추  ${node.props?.label ?? ''}`]
+          : node.type === 'Svg'
+            ? [`그림  ${node.props?.alt ?? ''}`]
+            : (node.children ?? []).flatMap(walk)
+  const lines = walk((await $.ui.render({ ...PANE, surface: 'desktop' } as never)) as ContextCardNode)
+  const from = lines.findIndex(line => /^글  (컨텍스트|Context|コンテキスト)$/.test(line))
+  const to = lines.findIndex(line => /^글  (언어|Language|言語)$/.test(line))
+
+  return from < 0 ? [] : lines.slice(from, to < 0 ? undefined : to)
+}
+const compactKeys = async (ui: Parameters<typeof has>[0]) => {
+  const shown: string[] = []
+  for (const key of ['compact-toggle', 'compact-down', 'compact-up', 'compact-reset']) if (await has(ui, key)) shown.push(key)
+
+  return shown
+}
+const ON_400 = { window: MILLION, mark: 400_000, buffer: BUFFER, source: 'model-default', isOn: true, isLocked: false }
+// the card above the compaction row, the same in every state below: context · usage limits · the context reset and its bar
+const CARD_HEAD = ['글  컨텍스트', '글  31% · 31만 / 100만 토큰', '글  사용 한도', '글  5시간 42% · 7일 18%', '글  컨텍스트 초기화', '글  60% 넘으면', '단추  끄기', '단추  ◀', '그림  초기화 기준 60% · 지금 31%', '단추  ▶']
+const HERE = { hasControls: true, hasSettings: true, language: 'korean' }
+
+test('compact T1 이름이 바뀌었다 — 칸 · 알림 줄 · 지금 상태 글에 "컨텍스트 초기화" · "초기화 기준"이 있고 옛 이름은 없다', async ($, on) => {
+  compactKit(on)
+  const ui = await compactPane($)
+  expect(await text(ui, /^컨텍스트 초기화$/)).toBe('컨텍스트 초기화')
+  expect(await text(ui, /넘으면$/)).toBe('60% 넘으면')
+  const drawn = await drawnText($)
+  expect(drawn).toContain('"alt":"초기화 기준 60% · 지금 31%"')
+  // the lines a press from a mirror leaves in the working session's pane
+  expect(actLabel({ do: 'lightSwitch', isOn: false })).toBe('컨텍스트 초기화 → 끔')
+  expect(actLabel({ do: 'lightMark', percent: 65 })).toBe('초기화 기준 → 65%')
+  expect(fromMirrorLine({ do: 'lightMark', percent: 65 }, Date.parse('2026-10-23T08:40:00Z'), KST)).toBe('거울에서: 초기화 기준 → 65% · 17:40')
+  // the state as text
+  const said = (await $.command.run({ command: 'scv-now', args: '' } as never)).text ?? ''
+  expect(said).toContain('컨텍스트  31% · 31만 / 100만 토큰 · 컨텍스트 초기화 60% 넘으면 · 컨텍스트 압축 40만 토큰 기준')
+  expect(nowText({ version: null, plan: null, context: '31%', light: '60% 넘으면', compact: '꺼짐', folder: null, branch: null })).toBe('SCV 지금 상태\n계획  진행 중인 계획 없음\n컨텍스트  31% · 컨텍스트 초기화 60% 넘으면 · 컨텍스트 압축 꺼짐')
+  expect(nowText({ version: null, plan: null, context: '31%', light: null, compact: null, folder: null, branch: null })).toBe('SCV 지금 상태\n계획  진행 중인 계획 없음\n컨텍스트  31%')
+  for (const old of ['자동 비우기', '비우기 기준']) {
+    expect(drawn).not.toContain(old)
+    expect(said).not.toContain(old)
+    expect(`${actLabel({ do: 'lightSwitch', isOn: true })} ${actLabel({ do: 'lightMark', percent: 50 })}`).not.toContain(old)
+  }
+  await ui.unmount()
+})
+
+test('compact T2 옛 설정이 그대로 읽힌다 — 열쇠 SCV_CLEAR_PERCENT · SCV_CLEAR_AUTO 의 이름은 그대로다', async ($, on) => {
+  expect(lightFromSettings(CLEAR_60)).toEqual({ isOn: true, percent: 60 })
+  expect([LIGHT_PERCENT_KEY, LIGHT_AUTO_KEY]).toEqual(['SCV_CLEAR_PERCENT', 'SCV_CLEAR_AUTO'])
+  const { kit } = compactKit(on)
+  const ui = await compactPane($)
+  expect(await text(ui, /넘으면$/)).toBe('60% 넘으면')
+  await ui.press({ key: 'light-up' })
+  await settle()
+  await ui.press({ key: 'light-toggle' })
+  await settle()
+  expect(settingsRuns(kit).map(one => one.argv[2])).toEqual(['SCV_CLEAR_PERCENT=65', 'SCV_CLEAR_AUTO=off'])
+  expect(settingsOf(kit)).toEqual({ SCV_LANG: 'korean', SCV_CLEAR_PERCENT: '65', SCV_CLEAR_AUTO: 'off' })
+  await ui.unmount()
+})
+
+test('compact T3 읽은 값을 압축 상태로 바꾼다 — 사용량 넷 × 설정 줄 셋, 범주가 없으면 없음', () => {
+  const usages = [
+    { usage: brokenDown(400_000, 'model-default'), mark: 400_000, source: 'model-default' },
+    { usage: brokenDown(300_000, 'env'), mark: 300_000, source: 'env' },
+    { usage: brokenDown(400_000, 'settings'), mark: 400_000, source: 'settings' },
+    { usage: PLAIN_USAGE, mark: null, source: null },
+  ]
+  const rows = [
+    { rows: configRows(true), isOn: true, isLocked: false },
+    { rows: configRows(false), isOn: false, isLocked: false },
+    { rows: configRows(true, true), isOn: true, isLocked: true },
+  ]
+  let count = 0
+  for (const one of usages) {
+    for (const row of rows) {
+      const want = one.mark === null ? null : { window: MILLION, mark: one.mark, buffer: BUFFER, source: one.source, isOn: row.isOn, isLocked: row.isLocked }
+      expect(compactOf(one.usage, row.rows)).toEqual(want)
+      // the same values in, the same answer out
+      expect(compactOf(one.usage, row.rows)).toEqual(compactOf(one.usage, row.rows))
+      count += 1
+    }
+  }
+  expect(count).toBe(12)
+  // no buffer row: the mark alone — the buffer is never a number written in the code
+  expect(compactOf(brokenDown(400_000, 'auto', null), configRows(true))).toEqual({ ...ON_400, buffer: null, source: 'auto' })
+  expect(compactOf(brokenDown(400_000, 'auto', 3_000), configRows(true))?.buffer).toBe(3_000)
+  // no /config row to switch it (the rows were not read): on as the engine says, and nothing to press
+  expect(compactOf(brokenDown(400_000, 'model-default'), undefined)).toEqual({ ...ON_400, isLocked: true })
+  for (const bad of [undefined, null, {}, { context: {} }, { context: { window: MILLION, breakdown: {} } }, { context: { breakdown: { rawMaxTokens: 400_000 } } }]) expect(compactOf(bad, configRows(true))).toBeNull()
+})
+
+test('compact T4 토큰 수와 정한 쪽을 글로 바꾼다 — 한국어 · 영어 · 일본어, 정한 쪽 일곱 가지', () => {
+  const tokens = [100_000, 367_000, 400_000, MILLION]
+  expect(tokens.map(one => tokensWord(one, 'korean'))).toEqual(['10만', '37만', '40만', '100만'])
+  expect(tokens.map(one => tokensWord(one, 'english'))).toEqual(['100K', '367K', '400K', '1M'])
+  expect(tokens.map(one => tokensWord(one, 'japanese'))).toEqual(['10万', '37万', '40万', '100万'])
+  // no language named: Korean, as the pane draws; a language the pane carries no table for: as English
+  expect(tokensWord(400_000, null)).toBe('40만')
+  expect(tokensWord(400_000, 'french')).toBe('400K')
+  expect([1_500_000, 2_000_000, 950_000].map(one => tokensWord(one, 'english'))).toEqual(['1.5M', '2M', '950K'])
+  const sources = ['env', 'settings', 'clientdata', 'experiment', 'model-default', 'unknown-model', 'auto']
+  // a saved mark the variable holds: the pane's own; any other value of the variable: the person's
+  expect(sources.map(one => compactSourceWord(one, 500_000, 500_000))).toEqual(['SCV 창에서 정함', 'Claude Code 설정에서 정함', 'Claude Code 기본값', 'Claude Code 기본값', 'Claude Code 기본값', 'Claude Code 기본값', 'Claude Code 기본값'])
+  expect(sources.map(one => compactSourceWord(one, null, 500_000))).toEqual(['환경 변수가 정함', 'Claude Code 설정에서 정함', 'Claude Code 기본값', 'Claude Code 기본값', 'Claude Code 기본값', 'Claude Code 기본값', 'Claude Code 기본값'])
+  expect(compactSourceWord('env', 500_000, 300_000)).toBe('환경 변수가 정함')
+})
+
+test('compact T5 압축 줄의 글과 자리 — 컨텍스트 → 사용 한도 → 컨텍스트 초기화 → 컨텍스트 압축, 상태마다 글과 단추', async ($, on) => {
+  // the row decided from values alone
+  expect(compactRowOf(ON_400, { isOn: true, percent: 60 }, null, HERE)).toEqual({
+    label: '40만 토큰 기준',
+    source: 'Claude Code 기본값',
+    toggle: '끄기',
+    step: '40만',
+    hasReset: false,
+    notice: '약 37만 토큰에서 압축됨 — 초기화(60만)보다 먼저 옴',
+  })
+  expect(compactRowOf({ ...ON_400, isOn: false }, { isOn: true, percent: 60 }, 500_000, HERE)).toEqual({ label: '꺼짐', source: null, toggle: '켜기', step: null, hasReset: false, notice: null })
+  expect(compactRowOf({ ...ON_400, mark: 300_000, source: 'env' }, { isOn: true, percent: 60 }, null, HERE)).toMatchObject({ label: '30만 토큰 기준', source: '환경 변수가 정함', toggle: '끄기', step: null, hasReset: false })
+  expect(compactRowOf({ ...ON_400, source: 'settings' }, { isOn: true, percent: 60 }, null, HERE)).toMatchObject({ label: '40만 토큰 기준', source: 'Claude Code 설정에서 정함', toggle: '끄기', step: '40만', hasReset: false })
+  expect(compactRowOf({ ...ON_400, mark: 500_000, source: 'env' }, { isOn: true, percent: 60 }, 500_000, HERE)).toMatchObject({ label: '50만 토큰 기준', source: 'SCV 창에서 정함', toggle: '끄기', step: '50만', hasReset: true, notice: '약 47만 토큰에서 압축됨 — 초기화(60만)보다 먼저 옴' })
+  // a locked row: the words and the mark's buttons, no switch; locked and off: nothing to press
+  expect(compactRowOf({ ...ON_400, isLocked: true }, { isOn: true, percent: 60 }, null, HERE)).toMatchObject({ label: '40만 토큰 기준', source: 'Claude Code 기본값', toggle: null, step: '40만' })
+  expect(compactRowOf({ ...ON_400, isOn: false, isLocked: true }, { isOn: true, percent: 60 }, null, HERE)).toMatchObject({ label: '꺼짐', source: null, toggle: null, step: null })
+  expect(compactRowOf(null, { isOn: true, percent: 60 }, 500_000, HERE)).toEqual({ label: '읽지 못함', source: null, toggle: null, step: null, hasReset: false, notice: null })
+  // a session that only looks: the words, nothing to press; a project with no settings file to keep a mark in: the switch alone
+  expect(compactRowOf({ ...ON_400, mark: 500_000, source: 'env' }, { isOn: true, percent: 60 }, 500_000, { ...HERE, hasControls: false })).toMatchObject({ label: '50만 토큰 기준', source: 'SCV 창에서 정함', toggle: null, step: null, hasReset: false, notice: '약 47만 토큰에서 압축됨 — 초기화(60만)보다 먼저 옴' })
+  expect(compactRowOf(ON_400, { isOn: true, percent: 60 }, null, { ...HERE, hasSettings: false })).toMatchObject({ toggle: '끄기', step: null, hasReset: false })
+  // no buffer row read: the mark only
+  expect(compactRowOf({ ...ON_400, buffer: null }, { isOn: true, percent: 60 }, null, HERE).notice).toBeNull()
+
+  // (a) on · 400,000 · Claude Code's own · the reset on at 60%
+  compactKit(on)
+  const ui = await compactPane($)
+  expect(await contextCard($)).toEqual([
+    ...CARD_HEAD,
+    '글  컨텍스트 압축',
+    '글  40만 토큰 기준',
+    '단추  끄기',
+    '글  Claude Code 기본값',
+    '단추  ◀',
+    '글  40만',
+    '단추  ▶',
+    '글  약 37만 토큰에서 압축됨 — 초기화(60만)보다 먼저 옴',
+  ])
+  expect(await compactKeys(ui)).toEqual(['compact-toggle', 'compact-down', 'compact-up'])
+  expect(await labelOf(ui, 'compact-toggle')).toBe('끄기')
+  await ui.unmount()
+})
+
+const COMPACT_TAIL = (lines: string[]) => lines.slice(lines.indexOf('글  컨텍스트 압축'))
+
+test('compact T5b 꺼짐 — "꺼짐"과 단추 "켜기" 하나', async ($, on) => {
+  compactKit(on, { isOn: false })
+  const ui = await compactPane($)
+  expect(await contextCard($)).toEqual([...CARD_HEAD, '글  컨텍스트 압축', '글  꺼짐', '단추  켜기'])
+  expect(await compactKeys(ui)).toEqual(['compact-toggle'])
+  await ui.unmount()
+})
+
+test('compact T5c 사용자가 둔 환경 변수 30만(저장된 기준 없음) — "환경 변수가 정함", ◀ ▶ 와 기본값으로 없음', async ($, on) => {
+  const { seen } = compactKit(on, { env: '300000' })
+  const ui = await compactPane($)
+  expect(await contextCard($)).toEqual([...CARD_HEAD, '글  컨텍스트 압축', '글  30만 토큰 기준', '단추  끄기', '글  환경 변수가 정함', '글  약 27만 토큰에서 압축됨 — 초기화(60만)보다 먼저 옴'])
+  expect(await compactKeys(ui)).toEqual(['compact-toggle'])
+  expect(seen.envs).toEqual([])
+  await ui.unmount()
+})
+
+test('compact T5d 읽지 못함 — 범주를 주지 않는 Claude Code 에서는 "읽지 못함"만, 단추 없음 · 초기화 줄은 그대로', async ($, on) => {
+  const { kit } = compactKit(on, { canRead: false })
+  const ui = await compactPane($)
+  expect(await contextCard($)).toEqual([...CARD_HEAD, '글  컨텍스트 압축', '글  읽지 못함'])
+  expect(await compactKeys(ui)).toEqual([])
+  await ui.press({ key: 'light-up' })
+  await settle()
+  expect(settingsOf(kit).SCV_CLEAR_PERCENT).toBe('65')
+  await ui.unmount()
+})
+
+test('compact T5e 창이 저장한 기준 50만 — "SCV 창에서 정함", ◀ 50만 ▶ 와 기본값으로', async ($, on) => {
+  const { seen } = compactKit(on, { settings: withWish(500_000), env: '500000' })
+  const ui = await compactPane($)
+  expect(await contextCard($)).toEqual([
+    ...CARD_HEAD,
+    '글  컨텍스트 압축',
+    '글  50만 토큰 기준',
+    '단추  끄기',
+    '글  SCV 창에서 정함',
+    '단추  ◀',
+    '글  50만',
+    '단추  ▶',
+    '단추  기본값으로',
+    '글  약 47만 토큰에서 압축됨 — 초기화(60만)보다 먼저 옴',
+  ])
+  expect(await compactKeys(ui)).toEqual(['compact-toggle', 'compact-down', 'compact-up', 'compact-reset'])
+  expect(seen.envs).toEqual([])
+  await ui.unmount()
+})
+
+test('compact T5g 알림 줄의 색 — 압축이 초기화보다 먼저 오면 노란색, 아니면 흐린 글', async ($, on) => {
+  type Node = string | { type?: string; props?: { color?: string; dimColor?: boolean }; children?: Node[] } | null
+  const noticeOf = (node: Node): { text: string; color: string | null; isDim: boolean }[] =>
+    !node || typeof node === 'string'
+      ? []
+      : node.type === 'Text'
+        ? [{ text: (node.children ?? []).filter((one): one is string => typeof one === 'string').join(''), color: node.props?.color ?? null, isDim: node.props?.dimColor === true }].filter(one => one.text.includes('압축됨'))
+        : (node.children ?? []).flatMap(noticeOf)
+
+  compactKit(on)
+  const ui = await compactPane($)
+  expect(noticeOf((await $.ui.render({ ...PANE, surface: 'desktop' } as never)) as Node)).toEqual([{ text: '약 37만 토큰에서 압축됨 — 초기화(60만)보다 먼저 옴', color: '#e3b341', isDim: false }])
+  await ui.unmount()
+})
+
+test('compact T5h 알림 줄의 색 — 압축이 초기화보다 뒤에 오면(기준 90만) 흐린 글', async ($, on) => {
+  type Node = string | { type?: string; props?: { color?: string; dimColor?: boolean }; children?: Node[] } | null
+  const noticeOf = (node: Node): { text: string; color: string | null; isDim: boolean }[] =>
+    !node || typeof node === 'string'
+      ? []
+      : node.type === 'Text'
+        ? [{ text: (node.children ?? []).filter((one): one is string => typeof one === 'string').join(''), color: node.props?.color ?? null, isDim: node.props?.dimColor === true }].filter(one => one.text.includes('압축됨'))
+        : (node.children ?? []).flatMap(noticeOf)
+
+  compactKit(on, { mark: 900_000 })
+  const ui = await compactPane($)
+  expect(noticeOf((await $.ui.render({ ...PANE, surface: 'desktop' } as never)) as Node)).toEqual([{ text: '약 87만 토큰에서 압축됨', color: null, isDim: true }])
+  await ui.unmount()
+})
+
+test('compact T5f 범주를 세는 읽기는 세션 시작 · 턴 끝 · 누른 뒤에만 한다 — 새로고침마다 하지 않는다', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_000_000 })
+  const kit = engine(on, {}, undefined, {}, true)
+  withProject(kit, { settings: CLEAR_60 })
+  const seen = withCompact(on, kit)
+  on('turn.complete', () => ({ text: '', reason: 'answer' as const }))
+  await start($)
+  await settle()
+  expect(seen.reads).toBe(1)
+  const plainBefore = seen.plain
+  await clock.advance(3000)
+  await settle()
+  await clock.advance(3000)
+  await settle()
+  expect(seen.plain).toBeGreaterThan(plainBefore)
+  expect(seen.reads).toBe(1)
+  await endTurn($)
+  await settle()
+  expect(seen.reads).toBe(2)
+})
+
+test('compact T6 압축이 초기화보다 먼저 오면 알린다 — 기준 40만일 때만', async ($, on) => {
+  const at60 = { isOn: true, percent: 60 }
+  expect(compactBeforeClear(ON_400, at60, 'korean')).toBe('초기화(60만)보다 먼저 옴')
+  expect(compactBeforeClear({ ...ON_400, mark: MILLION }, at60, 'korean')).toBeNull()
+  expect(compactBeforeClear({ ...ON_400, isOn: false }, at60, 'korean')).toBeNull()
+  expect(compactBeforeClear(ON_400, { isOn: false, percent: 60 }, 'korean')).toBeNull()
+  expect(compactBeforeClear(null, at60, 'korean')).toBeNull()
+  // measured where it really fires (the mark less the buffer) against the reset's mark (the model window's percent)
+  expect(compactBeforeClear({ ...ON_400, mark: 620_000 }, at60, 'korean')).toBe('초기화(60만)보다 먼저 옴')
+  expect(compactBeforeClear({ ...ON_400, mark: 640_000 }, at60, 'korean')).toBeNull()
+  expect(compactBeforeClear(ON_400, at60, 'english')).toBe('초기화(600K)보다 먼저 옴')
+
+  const notices = async (opts: CompactOpts & { settings?: string }) => {
+    compactKit(on, opts)
+    await start($)
+    await settle()
+
+    return (await contextCard($)).filter(line => line.includes('먼저 옴'))
+  }
+  expect(await notices({})).toEqual(['글  약 37만 토큰에서 압축됨 — 초기화(60만)보다 먼저 옴'])
+})
+
+test('compact T6b 기준 100만 · 압축 끔 · 초기화 끔이면 "먼저 옴"이 없다', async ($, on) => {
+  compactKit(on, { mark: MILLION })
+  await start($)
+  await settle()
+  expect(COMPACT_TAIL(await contextCard($)).at(-1)).toBe('글  약 97만 토큰에서 압축됨')
+})
+
+test('compact T6c 초기화가 꺼져 있으면 "먼저 옴"이 없다', async ($, on) => {
+  compactKit(on, { settings: '{"SCV_LANG":"korean","SCV_CLEAR_PERCENT":"60","SCV_CLEAR_AUTO":"off"}' })
+  await start($)
+  await settle()
+  const lines = await contextCard($)
+  expect(lines.at(-1)).toBe('글  약 37만 토큰에서 압축됨')
+  expect(lines.filter(line => line.includes('먼저 옴'))).toEqual([])
+})
+
+test('compact T7 끄기 — autoCompact 를 false 로 바꾸는 호출 한 번, 글은 "꺼짐", 알림 줄 "컨텍스트 압축 → 끔"', async ($, on) => {
+  const { seen, kit } = compactKit(on)
+  const ui = await compactPane($)
+  const readsBefore = seen.reads
+  await ui.press({ key: 'compact-toggle' })
+  await settle()
+  expect(seen.sets).toEqual([{ key: 'autoCompact', value: false }])
+  expect(seen.reads).toBe(readsBefore + 1)
+  expect(COMPACT_TAIL(await contextCard($))).toEqual(['글  컨텍스트 압축', '글  꺼짐', '단추  켜기', '글  컨텍스트 압축 → 끔'])
+  // nothing of Claude Code's own files or the environment was written for a switch
+  expect(seen.envs).toEqual([])
+  expect(settingsRuns(kit)).toEqual([])
+  await ui.press({ key: 'compact-toggle' })
+  await settle()
+  expect(seen.sets.at(-1)).toEqual({ key: 'autoCompact', value: true })
+  // switched on again the row is as the picture has it: its words, its buttons and the one notice line
+  expect(COMPACT_TAIL(await contextCard($))).toEqual(['글  컨텍스트 압축', '글  40만 토큰 기준', '단추  끄기', '글  Claude Code 기본값', '단추  ◀', '글  40만', '단추  ▶', '글  약 37만 토큰에서 압축됨 — 초기화(60만)보다 먼저 옴'])
+  await ui.unmount()
+})
+
+test('compact T7b 거절되면 글은 그대로이고 까닭이 한 줄로 보인다', async ($, on) => {
+  const { seen } = compactKit(on, { deny: 'managed by your organization' })
+  const ui = await compactPane($)
+  await ui.press({ key: 'compact-toggle' })
+  await settle()
+  expect(seen.sets).toEqual([{ key: 'autoCompact', value: false }])
+  const lines = COMPACT_TAIL(await contextCard($))
+  expect(lines.slice(0, 4)).toEqual(['글  컨텍스트 압축', '글  40만 토큰 기준', '단추  끄기', '글  Claude Code 기본값'])
+  expect(lines.filter(line => line.includes('managed by your organization'))).toEqual(['글  바꾸지 못함 — managed by your organization'])
+  await ui.unmount()
+})
+
+test('compact T7c 잠긴 설정이면 끄기 · 켜기 단추가 없다', async ($, on) => {
+  const { seen } = compactKit(on, { isLocked: true })
+  const ui = await compactPane($)
+  expect(await compactKeys(ui)).toEqual(['compact-down', 'compact-up'])
+  expect(seen.sets).toEqual([])
+  await ui.unmount()
+})
+
+test('compact T8 ▶ 한 번 — 저장 → 환경 변수 → 다시 읽기의 순서, 글은 "50만 토큰 기준" · "SCV 창에서 정함"; ◀ 여섯 번 — 10만에서 멈춘다', async ($, on) => {
+  const { seen, kit } = compactKit(on)
+  const ui = await compactPane($)
+  seen.order.length = 0
+  await ui.press({ key: 'compact-up' })
+  await settle()
+  expect(settingsRuns(kit).map(one => one.argv)).toEqual([['bash', `${CORE_DIR}/scripts/settings-set.sh`, 'SCV_COMPACT_WINDOW=500000']])
+  expect(settingsRuns(kit)[0]?.cwd).toBe('/work')
+  // the variable was written after the settings file held the mark, and the read came last
+  expect(seen.order).toEqual(['env 500000 · 저장 500000', 'read'])
+  expect(COMPACT_TAIL(await contextCard($))).toEqual([
+    '글  컨텍스트 압축',
+    '글  50만 토큰 기준',
+    '단추  끄기',
+    '글  SCV 창에서 정함',
+    '단추  ◀',
+    '글  50만',
+    '단추  ▶',
+    '단추  기본값으로',
+    '글  약 47만 토큰에서 압축됨 — 초기화(60만)보다 먼저 옴',
+  ])
+  for (let i = 0; i < 6; i += 1) {
+    await ui.press({ key: 'compact-down' })
+    await settle()
+  }
+  const saved = settingsRuns(kit).map(one => one.argv[2])
+  expect(saved).toEqual(['SCV_COMPACT_WINDOW=500000', 'SCV_COMPACT_WINDOW=400000', 'SCV_COMPACT_WINDOW=300000', 'SCV_COMPACT_WINDOW=200000', 'SCV_COMPACT_WINDOW=100000'])
+  expect(seen.envs).toEqual(['500000', '400000', '300000', '200000', '100000'])
+  expect(saved.map(one => Number(one?.split('=')[1])).filter(one => one < COMPACT_MIN)).toEqual([])
+  expect(settingsOf(kit).SCV_COMPACT_WINDOW).toBe('100000')
+  for (const part of ['"10만 토큰 기준"', '"SCV 창에서 정함"']) expect(await drawnText($)).toContain(part)
+  // the other keys are as they were, and the switch of Claude Code's was not touched
+  expect(settingsOf(kit).SCV_CLEAR_PERCENT).toBe('60')
+  expect(seen.sets).toEqual([])
+  await ui.unmount()
+})
+
+test('compact T8b 저장 명령이 실패하면 까닭 한 줄 — 환경 변수는 쓰지 않는다', async ($, on) => {
+  const { seen, kit } = compactKit(on)
+  const ui = await compactPane($)
+  kit.procEnd.exitCode = 1
+  await ui.press({ key: 'compact-up' })
+  await settle()
+  expect(settingsRuns(kit)).toHaveLength(1)
+  expect(seen.envs).toEqual([])
+  const lines = COMPACT_TAIL(await contextCard($))
+  expect(lines.slice(1, 4)).toEqual(['글  40만 토큰 기준', '단추  끄기', '글  Claude Code 기본값'])
+  expect(lines.at(-1)).toBe('글  설정 파일에 저장하지 못함 — 다시 눌러 주세요')
+  await ui.unmount()
+})
+
+test('compact T8c 모델 창 크기에서 ▶ — 글 그대로, 쓰지 않는다', async ($, on) => {
+  const { seen, kit } = compactKit(on, { mark: MILLION })
+  const ui = await compactPane($)
+  await ui.press({ key: 'compact-up' })
+  await settle()
+  expect(settingsRuns(kit)).toEqual([])
+  expect(seen.envs).toEqual([])
+  for (const part of ['"100만 토큰 기준"', '"Claude Code 기본값"']) expect(await drawnText($)).toContain(part)
+  await ui.unmount()
+})
+
+test('compact T9 기준의 끝 — 10만 아래로, 모델 창 위로 가지 않고, 답은 늘 10만 단위다', () => {
+  expect(COMPACT_STEP).toBe(100_000)
+  expect(COMPACT_MIN).toBe(100_000)
+  expect(compactStep(370_000, COMPACT_STEP, MILLION)).toBe(400_000)
+  expect(compactStep(370_000, -COMPACT_STEP, MILLION)).toBe(300_000)
+  expect(compactStep(100_000, -COMPACT_STEP, MILLION)).toBe(100_000)
+  expect(compactStep(100_000, COMPACT_STEP, MILLION)).toBe(200_000)
+  expect(compactStep(950_000, COMPACT_STEP, MILLION)).toBe(MILLION)
+  expect(compactStep(950_000, -COMPACT_STEP, MILLION)).toBe(900_000)
+  expect(compactStep(MILLION, COMPACT_STEP, MILLION)).toBe(MILLION)
+  expect(compactStep(MILLION, -COMPACT_STEP, MILLION)).toBe(900_000)
+  for (const window of [MILLION, 200_000]) {
+    for (const mark of [100_000, 950_000, MILLION, 370_000]) {
+      for (const by of [COMPACT_STEP, -COMPACT_STEP]) {
+        const next = compactStep(mark, by, window)
+        expect(next >= COMPACT_MIN && next <= window).toBe(true)
+        expect(next % COMPACT_STEP === 0 || next === window).toBe(true)
+      }
+    }
+  }
+  // a model window that is no whole step: the window itself is the top
+  expect(compactStep(200_000, COMPACT_STEP, 250_000)).toBe(250_000)
+  expect(compactStep(250_000, -COMPACT_STEP, 250_000)).toBe(200_000)
+})
+
+test('compact T10 기본값으로 — 열쇠를 지우는 명령 → 환경 변수 지움 → 다시 읽기, 글이 Claude Code 의 기준으로 돌아간다', async ($, on) => {
+  expect(COMPACT_KEY).toBe('SCV_COMPACT_WINDOW')
+  expect(compactSaveArgv('/core', 500_000)).toEqual(['bash', '/core/scripts/settings-set.sh', 'SCV_COMPACT_WINDOW=500000'])
+  expect(compactSaveArgv('/core', null)).toEqual(['bash', '/core/scripts/settings-set.sh', '--unset', 'SCV_COMPACT_WINDOW'])
+  expect(compactWishFromSettings(withWish(500_000))).toBe(500_000)
+  expect(compactWishFromSettings('{"SCV_COMPACT_WINDOW":500000}')).toBe(500_000)
+  for (const none of [CLEAR_60, '{"SCV_COMPACT_WINDOW":"abc"}', '{"SCV_COMPACT_WINDOW":"50000"}', '{"SCV_COMPACT_WINDOW":""}', '{"SCV_COMPACT_WINDOW":"400000.5"}', null, undefined, '', 'not json', '[]']) expect(compactWishFromSettings(none)).toBeNull()
+
+  const { seen, kit } = compactKit(on, { settings: withWish(500_000), env: '500000' })
+  const ui = await compactPane($)
+  seen.order.length = 0
+  await ui.press({ key: 'compact-reset' })
+  await settle()
+  expect(settingsRuns(kit).map(one => one.argv)).toEqual([['bash', `${CORE_DIR}/scripts/settings-set.sh`, '--unset', 'SCV_COMPACT_WINDOW']])
+  expect(seen.envs).toEqual([undefined])
+  expect(seen.order).toEqual(['env 지움 · 저장 없음', 'read'])
+  expect('SCV_COMPACT_WINDOW' in settingsOf(kit)).toBe(false)
+  expect(kit.extra['scv/scv_settings.json']).not.toContain('SCV_COMPACT_WINDOW')
+  expect(COMPACT_TAIL(await contextCard($))).toEqual([
+    '글  컨텍스트 압축',
+    '글  40만 토큰 기준',
+    '단추  끄기',
+    '글  Claude Code 기본값',
+    '단추  ◀',
+    '글  40만',
+    '단추  ▶',
+    '글  약 37만 토큰에서 압축됨 — 초기화(60만)보다 먼저 옴',
+  ])
+  expect(await has(ui, 'compact-reset')).toBe(false)
+  await ui.unmount()
+})
+
+test('compact T11 세션을 시작할 때 — 저장된 기준이 있고 환경 변수가 비어 있을 때만 쓴다 (순수 부분)', () => {
+  expect(compactEnvValue(500_000, undefined)).toEqual({ do: 'set', value: '500000' })
+  expect(compactEnvValue(500_000, '')).toEqual({ do: 'set', value: '500000' })
+  expect(compactEnvValue(500_000, '500000')).toEqual({ do: 'keep' })
+  expect(compactEnvValue(null, '300000')).toEqual({ do: 'keep' })
+  expect(compactEnvValue(500_000, '300000')).toEqual({ do: 'keep' })
+  expect(compactEnvValue(null, undefined)).toEqual({ do: 'keep' })
+  // after a press: the variable still holds the mark saved before it, so it is the pane's own to move or take away
+  expect(compactEnvValue(600_000, '500000', 500_000)).toEqual({ do: 'set', value: '600000' })
+  expect(compactEnvValue(null, '500000', 500_000)).toEqual({ do: 'unset' })
+  expect(compactEnvValue(null, '300000', 500_000)).toEqual({ do: 'keep' })
+  expect(compactEnvValue(600_000, '300000', 500_000)).toEqual({ do: 'keep' })
+})
+
+const startedWith = async ($: Engine, on: On, opts: { wish: number | null; env?: string }) => {
+  const { seen } = compactKit(on, { ...(opts.wish === null ? {} : { settings: withWish(opts.wish) }), ...(opts.env === undefined ? {} : { env: opts.env }) })
+  const ui = await compactPane($)
+  // the row's words, and — under its switch — the line that says who settled the mark
+  const lines = COMPACT_TAIL(await contextCard($))
+  const shown = { envs: seen.envs, keys: await compactKeys(ui), text: lines[1], source: lines[3] }
+  await ui.unmount()
+
+  return shown
+}
+
+test('compact T11a 저장된 기준 50만 · 환경 변수 없음 — 500000 을 한 번 쓴다', async ($, on) => {
+  expect(await startedWith($, on, { wish: 500_000 })).toEqual({ envs: ['500000'], keys: ['compact-toggle', 'compact-down', 'compact-up', 'compact-reset'], text: '글  50만 토큰 기준', source: '글  SCV 창에서 정함' })
+})
+
+test('compact T11b 저장된 기준 50만 · 환경 변수 500000 — 그대로 둔다', async ($, on) => {
+  expect(await startedWith($, on, { wish: 500_000, env: '500000' })).toEqual({ envs: [], keys: ['compact-toggle', 'compact-down', 'compact-up', 'compact-reset'], text: '글  50만 토큰 기준', source: '글  SCV 창에서 정함' })
+})
+
+test('compact T11c 저장된 기준 없음 · 환경 변수 300000 — 사용자가 둔 값이라 건드리지 않고, ◀ ▶ 가 없다', async ($, on) => {
+  expect(await startedWith($, on, { wish: null, env: '300000' })).toEqual({ envs: [], keys: ['compact-toggle'], text: '글  30만 토큰 기준', source: '글  환경 변수가 정함' })
+})
+
+test('compact T11d 저장된 기준 50만 · 환경 변수 300000 — 사용자가 둔 값이라 건드리지 않고, ◀ ▶ 와 기본값으로가 없다', async ($, on) => {
+  expect(await startedWith($, on, { wish: 500_000, env: '300000' })).toEqual({ envs: [], keys: ['compact-toggle'], text: '글  30만 토큰 기준', source: '글  환경 변수가 정함' })
+})
+
+const HOST_COMPACT = { compact: ON_400, contextSize: { tokens: 310_000, window: MILLION }, contextFill: 31, light: { isOn: true, percent: 60 } }
+
+test('compact T12 거울 창의 ▶ 와 끄기는 작업 세션으로 간다 — 거울 쪽에서는 설정 · 환경 변수 · 저장을 쓰지 않는다', async ($, on) => {
+  expect(MIRROR_ACTS).toBeGreaterThanOrEqual(MIRROR_ACTS_COMPACT)
+  const writes: string[] = []
+  on('config.set', (_, e) => {
+    writes.push(`config ${e.key}`)
+
+    return { value: e.value } as never
+  })
+  on('env.set', (_, e) => {
+    writes.push(`env ${e.name}`)
+
+    return { value: {} } as never
+  })
+  const env = await startPresser($, on, HOST_COMPACT)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(COMPACT_TAIL(await contextCard($)).slice(0, 4)).toEqual(['글  컨텍스트 압축', '글  40만 토큰 기준', '단추  끄기', '글  Claude Code 기본값'])
+  expect(await compactKeys(ui)).toEqual(['compact-toggle', 'compact-down', 'compact-up'])
+  await ui.press({ key: 'compact-up' })
+  await settle()
+  await ui.press({ key: 'compact-toggle' })
+  await settle()
+  expect(actsOf(env)).toEqual(['{"do":"compactMark","tokens":500000}', '{"do":"compactSwitch","isOn":false}'])
+  expect(await text(ui, /^작업 세션에 보냄/)).toBe(WAITING)
+  expect(writes).toEqual([])
+  expect(settingsRuns(env)).toEqual([])
+  // the working session's answer is drawn as it stands there: the mark the pane saved, and its reset button
+  await hostSends($, HOST_STATE({ ...HOST_COMPACT, compact: { ...ON_400, mark: 500_000, source: 'env' } }, { settingsText: withWish(500_000) }))
+  for (const part of ['"50만 토큰 기준"', '"SCV 창에서 정함"']) expect(await drawnText($)).toContain(part)
+  await ui.press({ key: 'compact-reset' })
+  await settle()
+  expect(actsOf(env).at(-1)).toBe('{"do":"compactMark","tokens":null}')
+  // the mark at the model window: a press would change nothing there, so nothing is sent
+  await hostSends($, HOST_STATE({ ...HOST_COMPACT, compact: { ...ON_400, mark: MILLION } }))
+  await ui.press({ key: 'compact-up' })
+  await settle()
+  expect(actsOf(env)).toHaveLength(3)
+  expect(writes).toEqual([])
+  await ui.unmount()
+})
+
+test('compact T12b 보는 세션(누름을 받지 않는 작업 세션) · 압축 누름을 모르는 옛 작업 세션 — 글만 있고 단추가 없다', async ($, on) => {
+  await startPresser($, on, { ...HOST_COMPACT, acts: 0 })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const lines = COMPACT_TAIL(await contextCard($))
+  expect(lines.slice(0, 3)).toEqual(['글  컨텍스트 압축', '글  40만 토큰 기준', '글  Claude Code 기본값'])
+  expect(lines.filter(line => line.startsWith('단추'))).toEqual([])
+  expect(lines.filter(line => line.includes('토큰에서 압축됨'))).toHaveLength(1)
+  expect(await compactKeys(ui)).toEqual([])
+  // a working session of the version before: it presses the reset's buttons, and sends no compaction state
+  await hostSends($, HOST_STATE({ acts: MIRROR_ACTS_COMPACT - 1, light: { isOn: true, percent: 60 } }))
+  expect(await has(ui, 'light-up')).toBe(true)
+  expect(await compactKeys(ui)).toEqual([])
+  expect(COMPACT_TAIL(await contextCard($))).toEqual(['글  컨텍스트 압축', '글  읽지 못함'])
+  // one that takes the presses but whose row is the person's own variable: the switch alone
+  await hostSends($, HOST_STATE({ ...HOST_COMPACT, compact: { ...ON_400, mark: 300_000, source: 'env' } }))
+  expect(await compactKeys(ui)).toEqual(['compact-toggle'])
+  await ui.unmount()
+})
+
+test('compact T12c 작업 세션은 거울의 누름을 제 단추와 같은 길로 한다 — 저장 → 환경 변수, 설정 줄, 그리고 제 칸에 한 줄', async ($, on) => {
+  expect(parseAct('{"do":"compactSwitch","isOn":false,"x":1}')).toEqual({ do: 'compactSwitch', isOn: false })
+  expect(parseAct('{"do":"compactSwitch","isOn":"no"}')).toBeNull()
+  expect(parseAct('{"do":"compactMark","tokens":500000}')).toEqual({ do: 'compactMark', tokens: 500_000 })
+  expect(parseAct('{"do":"compactMark","tokens":null}')).toEqual({ do: 'compactMark', tokens: null })
+  for (const bad of ['{"do":"compactMark","tokens":"500000"}', '{"do":"compactMark","tokens":50000}', '{"do":"compactMark","tokens":500000.5}', '{"do":"compactMark","tokens":99000000000}', '{"do":"compactMark"}']) expect(parseAct(bad)).toBeNull()
+  expect(actLabel({ do: 'compactSwitch', isOn: false })).toBe('컨텍스트 압축 → 끔')
+  expect(actLabel({ do: 'compactMark', tokens: 500_000 })).toBe('압축 기준 → 50만 토큰')
+  expect(actLabel({ do: 'compactMark', tokens: null })).toBe('압축 기준 → 기본값')
+  expect(actLabel({ do: 'compactMark', tokens: 500_000 }, 'english')).toBe('압축 기준 → 500K 토큰')
+
+  const kit = directKit(on)
+  kit.extra['scv/scv_settings.json'] = CLEAR_60
+  const seen = withCompact(on, kit)
+  await start($)
+  await settle()
+  await $.session.receive(hello())
+  expect(lastSent(kit).acts).toBe(MIRROR_ACTS)
+  expect(lastSent(kit).compact).toEqual(ON_400)
+  expect(lastSent(kit).contextSize).toEqual({ tokens: 310_000, window: MILLION })
+  seen.order.length = 0
+  await actFrom($, { do: 'compactMark', tokens: 500_000 })
+  await settle()
+  expect(settingsOf(kit).SCV_COMPACT_WINDOW).toBe('500000')
+  expect(seen.order).toEqual(['env 500000 · 저장 500000', 'read'])
+  expect(lastSent(kit).compact).toEqual({ ...ON_400, mark: 500_000, source: 'env' })
+  expect(await drawnText($)).toContain('거울에서: 압축 기준 → 50만 토큰')
+  // the same act again changes nothing more
+  await actFrom($, { do: 'compactMark', tokens: 500_000 })
+  await settle()
+  expect(seen.envs).toEqual(['500000'])
+  await actFrom($, { do: 'compactMark', tokens: null })
+  await settle()
+  expect('SCV_COMPACT_WINDOW' in settingsOf(kit)).toBe(false)
+  expect(seen.envs).toEqual(['500000', undefined])
+  expect(lastSent(kit).compact).toEqual(ON_400)
+  expect(await drawnText($)).toContain('거울에서: 압축 기준 → 기본값')
+  await actFrom($, { do: 'compactSwitch', isOn: false })
+  await settle()
+  expect(seen.sets).toEqual([{ key: 'autoCompact', value: false }])
+  expect(lastSent(kit).compact.isOn).toBe(false)
+  expect(await drawnText($)).toContain('거울에서: 컨텍스트 압축 → 끔')
+  await actFrom($, { do: 'compactSwitch', isOn: false })
+  await settle()
+  expect(seen.sets).toHaveLength(1)
+  // switched off, the row has no mark to move: an act for one writes nothing
+  await actFrom($, { do: 'compactMark', tokens: 600_000 })
+  await settle()
+  expect('SCV_COMPACT_WINDOW' in settingsOf(kit)).toBe(false)
+  expect(seen.envs).toEqual(['500000', undefined])
+})
+
+test('compact T12d 영어 · 일본어 — 새 문구에 한글이 남지 않는다', async ($, on) => {
+  const en = toLang(PACKS.english ?? null)
+  const ja = toLang(PACKS.japanese ?? null)
+  const rowIn = (language: string, state = ON_400, wish: number | null = null) => compactRowOf(state, { isOn: true, percent: 60 }, wish, { ...HERE, language })
+  const texts = (language: string) => [
+    '컨텍스트 초기화',
+    '컨텍스트 압축',
+    '기본값으로',
+    '읽지 못함',
+    `초기화 기준 60% · 지금 31%`,
+    contextLine(31, 310_000, MILLION, language) ?? '',
+    rowIn(language).label,
+    rowIn(language).source ?? '',
+    rowIn(language).notice ?? '',
+    rowIn(language, { ...ON_400, mark: 500_000, source: 'env' }, 500_000).source ?? '',
+    rowIn(language, { ...ON_400, mark: 300_000, source: 'env' }).source ?? '',
+    rowIn(language, { ...ON_400, source: 'settings' }).source ?? '',
+    rowIn(language, { ...ON_400, mark: MILLION }).notice ?? '',
+    '바꾸지 못함 — managed by your organization',
+    '설정 파일에 저장하지 못함 — 다시 눌러 주세요',
+    actLabel({ do: 'compactSwitch', isOn: false }, language),
+    actLabel({ do: 'compactSwitch', isOn: true }, language),
+    actLabel({ do: 'compactMark', tokens: null }, language),
+    fromMirrorLine({ do: 'compactMark', tokens: 500_000 }, Date.parse('2026-10-23T08:40:00Z'), KST, language),
+    fromMirrorLine({ do: 'lightSwitch', isOn: false }, Date.parse('2026-10-23T08:40:00Z'), KST, language),
+    fromMirrorLine({ do: 'lightMark', percent: 65 }, Date.parse('2026-10-23T08:40:00Z'), KST, language),
+  ]
+  for (const text of texts('english')) expect(/[가-힣]/.test(en(text)) ? `en: ${text} → ${en(text)}` : '').toBe('')
+  for (const text of texts('japanese')) expect(/[가-힣]/.test(ja(text)) ? `ja: ${text} → ${ja(text)}` : '').toBe('')
+  expect(en('컨텍스트 초기화')).toBe('Context reset')
+  expect(en('컨텍스트 압축')).toBe('Context compaction')
+  expect([rowIn('english').label, rowIn('english').source ?? ''].map(en)).toEqual(['400K-token window', 'Claude Code default'])
+  expect(en(rowIn('english').notice ?? '')).toBe('compacts at about 367K tokens — before the reset (600K)')
+  expect(en(contextLine(31, 310_000, MILLION, 'english') ?? '')).toBe('31% · 310K / 1M tokens')
+  expect([rowIn('japanese').label, rowIn('japanese').source ?? ''].map(ja)).toEqual(['40万 トークン基準', 'Claude Code の既定値'])
+  expect(en(fromMirrorLine({ do: 'compactMark', tokens: 500_000 }, Date.parse('2026-10-23T08:40:00Z'), KST, 'english'))).toBe('From a mirror: Compaction window → 500K tokens · 17:40')
+
+  // the pane itself, drawn in English and (below) in Japanese
+  compactKit(on, { settings: withWish(500_000, 'english'), env: '500000', index: EN_INDEX })
+  const ui = await compactPane($)
+  const drawn = await drawnText($)
+  for (const label of ['Context reset', 'Context compaction', '500K-token window', 'set in the SCV pane', 'Back to default', '500K', '31% · 310K / 1M tokens']) expect(drawn).toContain(`"${label}"`)
+  expect(koreanLeft(drawn, ['"한국어"'])).toEqual([])
+  await ui.press({ key: 'compact-toggle' })
+  await settle()
+  expect(koreanLeft(await drawnText($), ['"한국어"'])).toEqual([])
+  expect(await drawnText($)).toContain('"Context compaction → off"')
+  await ui.unmount()
+})
+
+test('compact T12e 일본어로 그린 칸에도 한글이 남지 않는다', async ($, on) => {
+  compactKit(on, { settings: withWish(500_000, 'japanese'), env: '500000', index: EN_INDEX })
+  const ui = await compactPane($)
+  const drawn = await drawnText($)
+  for (const label of ['コンテキスト初期化', 'コンテキスト圧縮', '50万 トークン基準', 'SCV パネルで設定', '50万']) expect(drawn).toContain(`"${label}"`)
+  expect(koreanLeft(drawn, ['"한국어"'])).toEqual([])
+  await ui.unmount()
+})
+
+test('compact 컨텍스트 줄 — 토큰 수와 모델 창 크기를 알면 같이 보이고, 모르면 % 만 보인다', () => {
+  expect(contextLine(31, 310_000, MILLION)).toBe('31% · 31만 / 100만 토큰')
+  expect(contextLine(33.6, 67_000, 200_000)).toBe('34% · 7만 / 20만 토큰')
+  expect(contextLine(31, 310_000, MILLION, 'english')).toBe('31% · 310K / 1M 토큰')
+  expect(contextLine(31, 310_000, MILLION, 'japanese')).toBe('31% · 31万 / 100万 토큰')
+  expect(contextLine(31)).toBe('31%')
+  expect(contextLine(31, null, MILLION)).toBe('31%')
+  expect(contextLine(31, 310_000, null)).toBe('31%')
+  expect(contextLine(null, 310_000, MILLION)).toBeNull()
 })
