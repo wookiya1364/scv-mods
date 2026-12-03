@@ -6,7 +6,7 @@ Claude Code mods for the SCV workflow.
 
 - **scv-dashboard** — the SCV dashboard: an "SCV" pane beside the chat in the Claude desktop app. It shows where the plan stands, what Claude is doing now, and what waits on you, without reading the conversation.
 
-<p align="center"><img src="assets/dashboard.png" width="420" alt="The SCV pane in the Claude desktop app: folder and branch, context and usage limits, auto-clear, language, ask mode, gears, the plan's step flow, the word dictionary" /></p>
+<p align="center"><img src="assets/dashboard.png" width="380" alt="Top of the SCV pane: versions, folder, branch, context, usage limits, auto-clear, language, the ask and drafts switches, gears, the plan in progress" /> <img src="assets/dashboard-plan.png" width="380" alt="Lower SCV pane: the plan's step flow, the gallery, the word dictionary" /></p>
 
 <p align="center"><sub>A real session, shown in Korean — the pane also speaks English and Japanese.</sub></p>
 
