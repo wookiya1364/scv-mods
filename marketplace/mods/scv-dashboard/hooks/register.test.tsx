@@ -2447,9 +2447,11 @@ const NOTICE = (id: string, status: string, summary: string) =>
 
 // A plan with a step in progress, a turn engine, and tool calls that answer like a command sent to the background.
 // The publishing tool's answer for a test under nowEngine, which answers every tool call itself (set by artifactBy).
-const ARTIFACT_ANSWER: { by: null | ((input: Record<string, unknown>) => Promise<unknown>) } = { by: null }
+// seen: told of every other tool call there, and may answer it (the call that brings the artifact pane into view).
+const ARTIFACT_ANSWER: { by: null | ((input: Record<string, unknown>) => Promise<unknown>); seen: null | ((input: Record<string, unknown>) => unknown) } = { by: null, seen: null }
 const nowEngine = (on: On, isClockMocked = false) => {
   ARTIFACT_ANSWER.by = null
+  ARTIFACT_ANSWER.seen = null
   JOB_OUTPUTS.files = {}
   JOB_OUTPUTS.reads = []
   const outputs = JOB_OUTPUTS.files
@@ -2465,6 +2467,8 @@ const nowEngine = (on: On, isClockMocked = false) => {
   let serial = 0
   on('tool.call', (_, e) => {
     if (e.tool === 'Artifact' && ARTIFACT_ANSWER.by) return ARTIFACT_ANSWER.by(e as never) as never
+    const told = e.tool !== 'Artifact' && ARTIFACT_ANSWER.seen ? ARTIFACT_ANSWER.seen(e as never) : undefined
+    if (told) return told as never
     const input = e as unknown as Record<string, unknown>
     if (e.tool === 'Bash' && input.run_in_background === true) {
       serial += 1
@@ -11273,7 +11277,9 @@ const writesBy = (on: On) => {
 const GAL_URL = 'https://claude.ai/artifact/abc-123'
 const artifactBy = (on: On, isUnderNow = false) => {
   const calls: Record<string, unknown>[] = []
-  const state: { readFirst: number; fail: string | null; openDeny: string | null; held: Promise<void> | null } = { readFirst: 0, fail: null, openDeny: null, held: null }
+  const state: { readFirst: number; fail: string | null; openDeny: string | null; showDeny: string | null; held: Promise<void> | null } = { readFirst: 0, fail: null, openDeny: null, showDeny: null, held: null }
+  // the calls to any other tool (the one that brings the artifact pane into view is among them)
+  const others: Record<string, unknown>[] = []
   const answer = async (input: Record<string, unknown>) => {
     calls.push({ ...input })
     if (state.held) await state.held
@@ -11290,12 +11296,21 @@ const artifactBy = (on: On, isUnderNow = false) => {
     return { result: { url: GAL_URL }, text: `Published /work/scv/.gallery/index.html at ${GAL_URL} (Version 2)` }
   }
   // nowEngine answers tool calls itself: there the answer is handed to it, since an event takes one answer only
-  if (isUnderNow) ARTIFACT_ANSWER.by = answer
-  else on('tool.call', async (_, e) => (e.tool === ARTIFACT_TOOL ? ((await answer(e as unknown as Record<string, unknown>)) as never) : ({ result: {} } as never)))
+  // any other tool's call is kept; the one that brings the artifact pane into view is refused when the test says so
+  const other = (input: Record<string, unknown>) => {
+    others.push({ ...input })
+
+    return input.tool === SHOW_PANE_TOOL && state.showDeny ? { deny: state.showDeny } : undefined
+  }
+  if (isUnderNow) {
+    ARTIFACT_ANSWER.by = answer
+    ARTIFACT_ANSWER.seen = other
+  } else on('tool.call', async (_, e) => (e.tool === ARTIFACT_TOOL ? ((await answer(e as unknown as Record<string, unknown>)) as never) : ((other(e as unknown as Record<string, unknown>) ?? { result: {} }) as never)))
   const publishes = () => calls.filter(one => one.action === 'publish' && String(one.file_path).endsWith('/scv/.gallery/index.html'))
   const opens = () => calls.filter(one => one.action === 'open')
+  const shows = () => others.filter(one => one.tool === SHOW_PANE_TOOL).map(({ tool, pane }) => ({ tool, pane }))
 
-  return { calls, state, publishes, opens }
+  return { calls, state, publishes, opens, shows }
 }
 
 // The waits the mod asked the clock for, each run as soon as it is asked — a prompt the gallery sends goes out from one.
@@ -11706,7 +11721,7 @@ test('gallery T23 여는 주소 · 올리기의 결과 읽기 — 순수 부분'
   expect(page).not.toContain('hashchange')
 })
 
-import { MIRROR_ACTS_GALLERY, galleryControl, galleryOpenInput, galleryOpenOutcome, galleryWire, takeGalleryWire } from './model'
+import { MIRROR_ACTS_GALLERY, SHOW_PANE_TOOL, galleryControl, galleryOpenInput, galleryOpenOutcome, galleryShowInput, galleryWire, takeGalleryWire } from './model'
 
 // A page up and the desktop app drawing: "크게 보기" opens it inside the app — one open call, no publish.
 const galleryPressKit = async ($: Engine, on: On) => {
@@ -11734,6 +11749,8 @@ test('gallery T24 데스크톱 앱에서 "크게 보기"는 앱 안의 아티팩
   await settle()
   expect(a.tool.publishes()).toHaveLength(1)
   expect(a.tool.opens().map(({ tool, action, url }) => ({ tool, action, url }))).toEqual([{ tool: 'Artifact', action: 'open', url: GAL_URL }])
+  // then the pane that shows artifacts is brought into view, once
+  expect(a.tool.shows()).toEqual([{ tool: 'mcp__ccd_view__show_pane', pane: 'artifact' }])
   // a successful open says nothing and leaves no line
   expect(await drawnText($)).not.toContain('앱에서 열지 못함')
   expect(a.submitted).toEqual([])
@@ -11761,11 +11778,29 @@ test('gallery T24c 앱이 여는 것을 거절하면 칸은 링크가 되고 까
   await ui.press({ key: 'gallery-open' })
   await settle()
   expect(c.tool.opens()).toHaveLength(1)
+  // a refused open brings no pane into view
+  expect(c.tool.shows()).toEqual([])
   expect((await ui.find({ type: 'Link', text: '크게 보기' }))?.props.href).toBe(GAL_URL)
   expect(await ui.find({ type: 'Button', key: 'gallery-open' })).toBeFalsy()
   const drawn = await drawnText($)
   expect(drawn).toContain('앱에서 열지 못함 — Artifact open is not available here')
   expect(drawn).not.toContain('second line')
+  await ui.unmount()
+})
+
+test('gallery T24e 아티팩트 칸을 보이는 호출이 거절돼도 여는 일은 실패가 아니다 — 단추가 남고 까닭 줄이 없다', async ($, on) => {
+  const e = await galleryPressKit($, on)
+  await $.command.run({ command: 'scv-gallery', args: '' } as never)
+  await settle()
+  e.tool.state.showDeny = 'No such tool available: mcp__ccd_view__show_pane'
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'gallery-open' })
+  await settle()
+  expect(e.tool.opens()).toHaveLength(1)
+  expect(e.tool.shows()).toHaveLength(1)
+  expect(await ui.find({ type: 'Button', key: 'gallery-open' })).toBeTruthy()
+  expect(await drawnText($)).not.toContain('앱에서 열지 못함')
+  expect(galleryShowInput()).toEqual({ tool: 'mcp__ccd_view__show_pane', pane: 'artifact' })
   await ui.unmount()
 })
 

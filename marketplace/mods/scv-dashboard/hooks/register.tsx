@@ -290,6 +290,7 @@ import {
   galleryLink,
   galleryOpenInput,
   galleryOpenOutcome,
+  galleryShowInput,
   galleryControl,
   galleryWire,
   takeGalleryWire,
@@ -696,7 +697,7 @@ const refreshGallery = async ($: Api) => {
   if (galleryStale(await syncGallery($))) await runGallery($)
 }
 
-// Shows the gallery's page inside the app, with the tool's open action. A refusal (denied, thrown, or an error
+// Shows the gallery's page inside the app: the tool's open action, then the pane that shows artifacts. A refusal (denied, thrown, or an error
 // answer) is remembered with its reason, so the card turns into a link; an open that went through clears it.
 const openGalleryInApp = async ($: Api, url: string): Promise<GalleryOpened> => {
   const ended = await $.tool.call(galleryOpenInput(url) as never).then(
@@ -704,6 +705,8 @@ const openGalleryInApp = async ($: Api, url: string): Promise<GalleryOpened> => 
     thrown => galleryOpenOutcome({ deny: String(thrown instanceof Error ? thrown.message : thrown) }),
   )
   await update($, galleryOpenFail, () => (ended.kind === 'failed' ? ended.why : null))
+  // the pane that shows it, brought into view; a refusal of this one (an app without the tool) is not a failed open
+  if (ended.kind === 'opened') await Promise.resolve($.tool.call(galleryShowInput() as never)).catch(() => undefined)
 
   return ended
 }

@@ -4893,6 +4893,12 @@ export const galleryPublishOutcome = (answer: { deny?: unknown; text?: unknown; 
 // What the mod itself sends the publishing tool to show a page that is up inside the app, in place of the web browser.
 export const galleryOpenInput = (url: string): Record<string, unknown> => ({ tool: ARTIFACT_TOOL, action: 'open', url })
 
+// What the mod sends the desktop app right after an open that went through: the pane that shows artifacts, brought
+// into view. The open tells the app which page; in the real app the page came before the person only after this
+// call (seen with two sessions side by side, 2026-12-03). An app without the tool refuses it, and nothing is lost.
+export const SHOW_PANE_TOOL = 'mcp__ccd_view__show_pane'
+export const galleryShowInput = (): Record<string, unknown> => ({ tool: SHOW_PANE_TOOL, pane: 'artifact' })
+
 // How an open ended, read from the tool's answer: opened, or failed with the reason's first line (a refusal, a
 // throw the caller turned into a refusal, or an answer that says it is an error).
 export type GalleryOpened = { kind: 'opened' } | { kind: 'failed'; why: string }
