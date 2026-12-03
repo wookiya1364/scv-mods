@@ -21,7 +21,7 @@ The project is the nearest folder at or above the session's folder that holds `s
 - the versions of SCV and of the pane, with an [Update] button that lights up when a newer version is out, and a reload button
 - the folder and the branch — press the branch name to switch branch (git refuses a switch that would lose uncommitted work; no switch while Claude is working)
 - context used and the usage limits (5-hour and 7-day windows, and when the 5-hour one resets)
-- the ask mode (ask everywhere, or only at the start and the end) with a button that switches it
+- one card with two switches: ask at every decision (on, or only at the start and the end), and build several drafts to pick from (off by default; when on, the line says how many drafts and about how many times the tokens, e.g. 3 drafts, about 3×)
 - auto-clear: on or off, and the threshold (%) on a slider
 - the language of the pane: 한국어, English, 日本語, or type another language's name
 - the gears of the project, each with a [Run] button
@@ -68,7 +68,7 @@ Sections you do not need now fold under "more"; a blocked card never folds.
 | [Run] on a gear that reaches outside | it shows the step and waits for [Run] · [Cancel] |
 | [Run] on a gear whose file says `confirm: none` | it runs with no question — its line says 확인 없이 |
 | [Stop] | the running gear stops |
-| the ask-mode button | the mode switches from the next message |
+| a switch in the switches card | it takes effect from the next message; the note under the two switches says so |
 | the auto-clear switch · slider | saved in the project's settings |
 | a language | the pane's text and Claude's answers follow it |
 | the branch name | a branch list; pick one to switch |
