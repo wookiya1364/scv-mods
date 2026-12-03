@@ -4203,17 +4203,19 @@ export const register: Register = on => {
                 <Text dimColor>{said.value}</Text>
               ) : null}
               {context ? (
-                <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+                <Box flexDirection="row" justifyContent="space-between" alignItems="flex-start">
                   <Box flexDirection="row" gap={1}>
                     <Text bold>컨텍스트 압축</Text>
-                    <Text dimColor>{compactRow.label}</Text>
+                    <Box flexDirection="column">
+                      <Text dimColor>{compactRow.label}</Text>
+                      {compactRow.source !== null ? <Text dimColor>{compactRow.source}</Text> : null}
+                    </Box>
                   </Box>
                   <Box flexDirection="row">
                     {compactRow.toggle ? [<Button key="compact-toggle" label={compactRow.toggle} onPress={() => void pressCompact().catch(() => undefined)} />] : []}
                   </Box>
                 </Box>
               ) : null}
-              {context && compactRow.source !== null ? <Text dimColor>{compactRow.source}</Text> : null}
               {context && compactRow.step !== null ? (
                 <Box flexDirection="row" gap={1} alignItems="center">
                   <Button key="compact-down" label="◀" onPress={() => void stepCompact(-COMPACT_STEP).catch(() => undefined)} />

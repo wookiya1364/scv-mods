@@ -13035,8 +13035,8 @@ test('compact T5 압축 줄의 글과 자리 — 컨텍스트 → 사용 한도 
     ...CARD_HEAD,
     '글  컨텍스트 압축',
     '글  40만 토큰 기준',
-    '단추  끄기',
     '글  Claude Code 기본값',
+    '단추  끄기',
     '단추  ◀',
     '글  40만',
     '단추  ▶',
@@ -13060,7 +13060,7 @@ test('compact T5b 꺼짐 — "꺼짐"과 단추 "켜기" 하나', async ($, on) 
 test('compact T5c 사용자가 둔 환경 변수 30만(저장된 기준 없음) — "환경 변수가 정함", ◀ ▶ 와 기본값으로 없음', async ($, on) => {
   const { seen } = compactKit(on, { env: '300000' })
   const ui = await compactPane($)
-  expect(await contextCard($)).toEqual([...CARD_HEAD, '글  컨텍스트 압축', '글  30만 토큰 기준', '단추  끄기', '글  환경 변수가 정함', '글  약 27만 토큰에서 압축됨 — 초기화(60만)보다 먼저 옴'])
+  expect(await contextCard($)).toEqual([...CARD_HEAD, '글  컨텍스트 압축', '글  30만 토큰 기준', '글  환경 변수가 정함', '단추  끄기', '글  약 27만 토큰에서 압축됨 — 초기화(60만)보다 먼저 옴'])
   expect(await compactKeys(ui)).toEqual(['compact-toggle'])
   expect(seen.envs).toEqual([])
   await ui.unmount()
@@ -13084,8 +13084,8 @@ test('compact T5e 창이 저장한 기준 50만 — "SCV 창에서 정함", ◀ 
     ...CARD_HEAD,
     '글  컨텍스트 압축',
     '글  50만 토큰 기준',
-    '단추  끄기',
     '글  SCV 창에서 정함',
+    '단추  끄기',
     '단추  ◀',
     '글  50만',
     '단추  ▶',
@@ -13202,7 +13202,7 @@ test('compact T7 끄기 — autoCompact 를 false 로 바꾸는 호출 한 번, 
   await settle()
   expect(seen.sets.at(-1)).toEqual({ key: 'autoCompact', value: true })
   // switched on again the row is as the picture has it: its words, its buttons and the one notice line
-  expect(COMPACT_TAIL(await contextCard($))).toEqual(['글  컨텍스트 압축', '글  40만 토큰 기준', '단추  끄기', '글  Claude Code 기본값', '단추  ◀', '글  40만', '단추  ▶', '글  약 37만 토큰에서 압축됨 — 초기화(60만)보다 먼저 옴'])
+  expect(COMPACT_TAIL(await contextCard($))).toEqual(['글  컨텍스트 압축', '글  40만 토큰 기준', '글  Claude Code 기본값', '단추  끄기', '단추  ◀', '글  40만', '단추  ▶', '글  약 37만 토큰에서 압축됨 — 초기화(60만)보다 먼저 옴'])
   await ui.unmount()
 })
 
@@ -13213,7 +13213,7 @@ test('compact T7b 거절되면 글은 그대로이고 까닭이 한 줄로 보�
   await settle()
   expect(seen.sets).toEqual([{ key: 'autoCompact', value: false }])
   const lines = COMPACT_TAIL(await contextCard($))
-  expect(lines.slice(0, 4)).toEqual(['글  컨텍스트 압축', '글  40만 토큰 기준', '단추  끄기', '글  Claude Code 기본값'])
+  expect(lines.slice(0, 4)).toEqual(['글  컨텍스트 압축', '글  40만 토큰 기준', '글  Claude Code 기본값', '단추  끄기'])
   expect(lines.filter(line => line.includes('managed by your organization'))).toEqual(['글  바꾸지 못함 — managed by your organization'])
   await ui.unmount()
 })
@@ -13239,8 +13239,8 @@ test('compact T8 ▶ 한 번 — 저장 → 환경 변수 → 다시 읽기의 �
   expect(COMPACT_TAIL(await contextCard($))).toEqual([
     '글  컨텍스트 압축',
     '글  50만 토큰 기준',
-    '단추  끄기',
     '글  SCV 창에서 정함',
+    '단추  끄기',
     '단추  ◀',
     '글  50만',
     '단추  ▶',
@@ -13272,7 +13272,7 @@ test('compact T8b 저장 명령이 실패하면 까닭 한 줄 — 환경 변수
   expect(settingsRuns(kit)).toHaveLength(1)
   expect(seen.envs).toEqual([])
   const lines = COMPACT_TAIL(await contextCard($))
-  expect(lines.slice(1, 4)).toEqual(['글  40만 토큰 기준', '단추  끄기', '글  Claude Code 기본값'])
+  expect(lines.slice(1, 4)).toEqual(['글  40만 토큰 기준', '글  Claude Code 기본값', '단추  끄기'])
   expect(lines.at(-1)).toBe('글  설정 파일에 저장하지 못함 — 다시 눌러 주세요')
   await ui.unmount()
 })
@@ -13334,8 +13334,8 @@ test('compact T10 기본값으로 — 열쇠를 지우는 명령 → 환경 변�
   expect(COMPACT_TAIL(await contextCard($))).toEqual([
     '글  컨텍스트 압축',
     '글  40만 토큰 기준',
-    '단추  끄기',
     '글  Claude Code 기본값',
+    '단추  끄기',
     '단추  ◀',
     '글  40만',
     '단추  ▶',
@@ -13362,9 +13362,9 @@ test('compact T11 세션을 시작할 때 — 저장된 기준이 있고 환경 
 const startedWith = async ($: Engine, on: On, opts: { wish: number | null; env?: string }) => {
   const { seen } = compactKit(on, { ...(opts.wish === null ? {} : { settings: withWish(opts.wish) }), ...(opts.env === undefined ? {} : { env: opts.env }) })
   const ui = await compactPane($)
-  // the row's words, and — under its switch — the line that says who settled the mark
+  // the row's words, and — right under the mark — the line that says who settled it
   const lines = COMPACT_TAIL(await contextCard($))
-  const shown = { envs: seen.envs, keys: await compactKeys(ui), text: lines[1], source: lines[3] }
+  const shown = { envs: seen.envs, keys: await compactKeys(ui), text: lines[1], source: lines[2] }
   await ui.unmount()
 
   return shown
@@ -13403,7 +13403,7 @@ test('compact T12 거울 창의 ▶ 와 끄기는 작업 세션으로 간다 —
   })
   const env = await startPresser($, on, HOST_COMPACT)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(COMPACT_TAIL(await contextCard($)).slice(0, 4)).toEqual(['글  컨텍스트 압축', '글  40만 토큰 기준', '단추  끄기', '글  Claude Code 기본값'])
+  expect(COMPACT_TAIL(await contextCard($)).slice(0, 4)).toEqual(['글  컨텍스트 압축', '글  40만 토큰 기준', '글  Claude Code 기본값', '단추  끄기'])
   expect(await compactKeys(ui)).toEqual(['compact-toggle', 'compact-down', 'compact-up'])
   await ui.press({ key: 'compact-up' })
   await settle()

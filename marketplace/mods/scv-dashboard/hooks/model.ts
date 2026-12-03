@@ -3922,7 +3922,7 @@ export const compactBeforeClear = (state: CompactState | null, light: LightSetti
 // How the pane stands toward the row: whether its buttons are drawn at all (a viewer whose working session takes no
 // such press draws none), whether the project has a settings file to keep a mark in, and the language counts are in.
 export type CompactView = { hasControls: boolean; hasSettings: boolean; language: string | null }
-// label: the mark, '꺼짐' or '읽지 못함'. source: who settled the mark, a line of its own under the row (null: off, or
+// label: the mark, '꺼짐' or '읽지 못함'. source: who settled the mark, a line of its own right under the mark (null: off, or
 // nothing read). toggle: the switch button's label (null: none). step: the word between ◀ and ▶ (null: no such
 // line). hasReset: the '기본값으로' button. notice: where compaction really fires, and that it comes before the reset
 // when it does.
