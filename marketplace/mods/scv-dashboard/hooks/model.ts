@@ -127,14 +127,14 @@ export const pauseNoteOf = (planText: string): { day: string; why: string } => {
   return { day: stamp.match(/(\d{2})-(\d{2})$/)?.[0] ?? stamp, why: why.trim() }
 }
 
-// Step marks from the plan's own progress lines ("- **<day> 진행** — <n>단계 시작|끝|막힘: …"), oldest first so the
+// Step marks from the plan's own progress lines ("- **<day> 진행** — <n>단계 시작|끝|막힘|확인 기다림: …"), oldest first so the
 // latest line for a step wins. A step the plan already marks keeps that mark; the mod's own step signals still apply
 // on top (mergeMarks). This is what keeps the pane right when a step report was missed, and without the step tool.
-const PROGRESS_STATE: Record<string, 'doing' | 'done' | 'blocked'> = { 시작: 'doing', 끝: 'done', 막힘: 'blocked' }
-export const progressMarks = (planText: string): Map<number, 'doing' | 'done' | 'blocked'> => {
-  const marks = new Map<number, 'doing' | 'done' | 'blocked'>()
+const PROGRESS_STATE: Record<string, 'doing' | 'done' | 'blocked' | 'review'> = { 시작: 'doing', 끝: 'done', 막힘: 'blocked', '확인 기다림': 'review' }
+export const progressMarks = (planText: string): Map<number, 'doing' | 'done' | 'blocked' | 'review'> => {
+  const marks = new Map<number, 'doing' | 'done' | 'blocked' | 'review'>()
   for (const line of section(planText, ['변경 이력'])) {
-    const hit = line.match(/^- \*\*\S+ 진행\*\* — (\d+)단계 (시작|끝|막힘):/)
+    const hit = line.match(/^- \*\*\S+ 진행\*\* — (\d+)단계 (시작|끝|막힘|확인 기다림):/)
     if (hit) marks.set(Number(hit[1]), PROGRESS_STATE[hit[2] ?? '끝'] ?? 'done')
   }
 
@@ -237,13 +237,16 @@ export const deriveStages = (plan: Plan, stale: readonly number[] = []): { stage
   // and only that step may be doing or blocked: a mark left by hand on a later step says nothing, it is still waiting.
   // After a join that added a step to do changed results again, work stands at that step until it is done.
   const redoAt = (Number(plan.joinedRedo) || 0) - 1
-  const current = redoAt >= 0 && plan.steps[redoAt] && plan.steps[redoAt]?.mark !== 'done' ? redoAt : plan.steps.findIndex(step => step.mark !== 'done')
+  // (a step that awaits a person's look is past its work: the work stands at the next step)
+  const current = redoAt >= 0 && plan.steps[redoAt] && plan.steps[redoAt]?.mark !== 'done' ? redoAt : plan.steps.findIndex(step => step.mark !== 'done' && step.mark !== 'review')
   const isReportedOpen = (step: StepMark) => step.isReported === true && (step.mark === 'doing' || step.mark === 'blocked')
   const hasReportedOpen = plan.steps.some(isReportedOpen)
   const stages: Stage[] = plan.steps.map((step, i) => {
     const state: StageState =
       step.mark === 'done'
         ? 'done'
+        : step.mark === 'review' && step.isReported === true
+          ? 'review'
         : isReportedOpen(step) && stale.includes(i + 1)
           ? 'unsure'
           : isReportedOpen(step)
@@ -270,6 +273,7 @@ export const countStages = (stages: readonly Stage[]) => ({
   blocked: stages.filter(stage => stage.state === 'blocked').length,
   waiting: stages.filter(stage => stage.state === 'waiting').length,
   unsure: stages.filter(stage => stage.state === 'unsure').length,
+  review: stages.filter(stage => stage.state === 'review').length,
   total: stages.length,
 })
 
@@ -707,9 +711,10 @@ export const ancestorsOf = (dir: string): string[] => {
 
 export const STEP_TOOL = 'mcp__scv-dashboard__scv_step'
 
-const SIGNAL_STATES = ['doing', 'done', 'blocked'] as const
+const SIGNAL_STATES = ['doing', 'done', 'blocked', 'review'] as const
 
-export type SignalInput = { plan: string; step: number; state: string; note?: string; evidence?: Evidence; source?: StepSource; background?: boolean; by?: string }
+// name · total: the step's name and the plan's step count as the plan has them now (kept on the signal, so it can follow its step).
+export type SignalInput = { plan: string; step: number; state: string; note?: string; evidence?: Evidence; source?: StepSource; background?: boolean; by?: string; name?: string; total?: number }
 
 export type SignalCheck = { isOk: true } | { isOk: false; reason: string }
 
@@ -739,13 +744,14 @@ export const checkSignal = (input: SignalInput, plans: readonly Plan[], signals:
   if (!Number.isInteger(input.step) || input.step < 1 || input.step > plan.steps.length) {
     return { isOk: false, reason: `단계는 1~${plan.steps.length} 입니다 (받은 값: ${String(input.step)})` }
   }
-  if (!(SIGNAL_STATES as readonly string[]).includes(input.state)) return { isOk: false, reason: 'state 는 doing · done · blocked 중 하나입니다' }
+  if (!(SIGNAL_STATES as readonly string[]).includes(input.state)) return { isOk: false, reason: 'state 는 doing · done · blocked · review 중 하나입니다' }
   if (input.state === 'blocked' && !input.note?.trim()) return { isOk: false, reason: '막힘에는 이유(note)가 필요합니다' }
+  if (input.state === 'review' && !input.note?.trim()) return { isOk: false, reason: '확인 기다림에는 무엇을 볼지(note)가 필요합니다' }
   if (input.state !== 'done') {
     const steps = mergeMarks(plan, signals).steps
     if (steps.every(step => step.mark === 'done')) return { isOk: false, reason: '모든 단계가 이미 끝났습니다' }
     if (steps[input.step - 1]?.mark === 'done') {
-      return { isOk: false, reason: `${input.step}단계는 이미 끝났습니다 — ${input.state === 'blocked' ? '막힘' : '진행'}은 끝나지 않은 단계에만 보낼 수 있습니다` }
+      return { isOk: false, reason: `${input.step}단계는 이미 끝났습니다 — ${input.state === 'blocked' ? '막힘' : input.state === 'review' ? '확인 기다림' : '진행'}은 끝나지 않은 단계에만 보낼 수 있습니다` }
     }
   }
 
@@ -761,7 +767,7 @@ export const nextStarted = (started: readonly { plan: string; step: number }[], 
   return signal.state === 'doing' ? [...others, { plan: signal.plan, step: signal.step }] : others
 }
 
-const SIGNAL_WORD: Record<string, string> = { doing: '시작', done: '끝', blocked: '막힘' }
+const SIGNAL_WORD: Record<string, string> = { doing: '시작', done: '끝', blocked: '막힘', review: '확인 기다림' }
 
 // What a step in progress is called: work that runs behind the conversation says so.
 export const doingWord = (isBackground: boolean) => (isBackground ? '진행 중(백그라운드)' : '진행 중')
@@ -780,15 +786,40 @@ export const backgroundSteps = (signals: readonly StepSignal[], plan: string): n
 // What a taken signal answers: the step and its new state, how many steps are done, and every step now in
 // progress — so a sender that named the wrong step sees it at once. stages: the plan's stages after the signal.
 // background: the steps running behind the conversation, named apart from those worked on in it.
-export const signalAnswer = (signal: { plan: string; step: number; state: string }, stages: readonly Stage[] | undefined, background: readonly number[] = []) => {
+// quiet: this session's open steps with no word for long (see quietOpenSteps), named with how to settle them — the
+// answer only says so; the signal was taken. A review signal says to go on to the next step: nobody is asked now.
+export const signalAnswer = (signal: { plan: string; step: number; state: string }, stages: readonly Stage[] | undefined, background: readonly number[] = [], quiet: readonly QuietStep[] = []) => {
   const said = `기록함: ${signal.plan} ${signal.step}단계 ${SIGNAL_WORD[signal.state] ?? signal.state}`
-  if (!stages) return said
+  const tail = [
+    ...(signal.state === 'review' ? ['확인 기다림은 일을 세우지 않음 — 다음 단계로 계속(사람에게 묻지 말 것, 계획의 끝 질문에서 한 번에 확인받음)'] : []),
+    ...(quiet.length > 0
+      ? [`소식 없는 열린 단계: ${quiet.map(one => `${one.plan === signal.plan ? '' : `${one.plan} `}${one.step}단계가 ${stoppedAgo(one.ageMs)} 시작 뒤 소식 없음`).join(' · ')} — 끝났으면 done · 사람을 기다리면 review · 못 가면 blocked · 같이 하는 중이면 그대로 둠`]
+      : []),
+  ]
+  const rest = tail.length > 0 ? `\n${tail.join('\n')}` : ''
+  if (!stages) return `${said}${rest}`
   const doing = stages.flatMap((stage, i) => (stage.state === 'doing' ? [i + 1] : []))
   const groups = [doing.filter(step => !background.includes(step)), doing.filter(step => background.includes(step))]
   const where = groups.map((steps, i) => (steps.length > 0 ? ` · ${doingWord(i === 1)}: ${stepRanges(steps)}단계` : '')).join('')
 
-  return `${said} — 진행 ${stages.filter(stage => stage.state === 'done').length}/${stages.length}${where}`
+  return `${said} — 진행 ${stages.filter(stage => stage.state === 'done').length}/${stages.length}${where}${rest}`
 }
+
+// An open step of this session with no word for this long is named in the answer to its next signal.
+export const QUIET_OPEN_MS = 30 * 60_000
+
+export type QuietStep = { plan: string; step: number; ageMs: number }
+
+// The steps this session started (its newest signal for the step is a start, with its own session's mark) and has not
+// reported since for QUIET_OPEN_MS: not another session's, not one that runs behind the conversation. The oldest first.
+// Only said back in an answer — it refuses nothing, so steps worked on side by side are never held up.
+export const quietOpenSteps = (signals: readonly StepSignal[], session: string | null, now: number): QuietStep[] =>
+  session === null
+    ? []
+    : signals
+        .filter(signal => signal.state === 'doing' && signal.by === session && !isBackgroundSignal(signal) && lastSignalOf(signals, signal.plan, signal.step) === signal && now - signal.at >= QUIET_OPEN_MS)
+        .map(signal => ({ plan: signal.plan, step: signal.step, ageMs: now - signal.at }))
+        .sort((a, b) => b.ageMs - a.ageMs || a.plan.localeCompare(b.plan) || a.step - b.step)
 
 // The newest signal for a step replaces the one before it; a step still open keeps the time it started.
 export const applySignal = (signals: readonly StepSignal[], input: SignalInput, at: number): StepSignal[] => {
@@ -808,9 +839,36 @@ export const applySignal = (signals: readonly StepSignal[], input: SignalInput, 
       ...(input.state === 'doing' && input.source && (input.source.log || input.source.url) ? { source: input.source } : {}),
       ...(input.state === 'doing' && input.background === true ? { background: true } : {}),
       ...(input.by ? { by: input.by } : {}),
+      ...(input.name ? { name: input.name } : {}),
+      ...(Number.isInteger(input.total) && (input.total ?? 0) > 0 ? { total: input.total } : {}),
     },
   ].slice(-300)
 }
+
+// A plan's signals put on the plan's steps by the step's name. A signal that carries a name goes to the step that has
+// it now (the nearest to its old number when two have it); when no step has it, a plan whose step count is the same
+// was only reworded and the number is kept, and one whose count changed lost the step: the signal goes to step 0,
+// which is no step's — it stays in the record and shows on nothing. A signal with no name (an older pane's) keeps its
+// number. No signal is dropped or changed but in its step number.
+export const rematchSignals = (plan: Plan, signals: readonly StepSignal[]): StepSignal[] => {
+  const names = plan.steps.map(step => step.name)
+
+  return signals.map(signal => {
+    if (signal.plan !== plan.slug || !signal.name) return signal
+    const at = names.flatMap((name, i) => (name === signal.name ? [i + 1] : []))
+    if (at.length > 0) {
+      const step = at.includes(signal.step) ? signal.step : at.reduce((best, one) => (Math.abs(one - signal.step) < Math.abs(best - signal.step) ? one : best))
+
+      return step === signal.step ? signal : { ...signal, step }
+    }
+    if (signal.total === undefined || signal.total === plan.steps.length) return signal
+
+    return signal.step === 0 ? signal : { ...signal, step: 0 }
+  })
+}
+
+// rematchSignals for every plan of a list.
+export const rematchAll = (plans: readonly Plan[], signals: readonly StepSignal[]): StepSignal[] => plans.reduce<StepSignal[]>((kept, plan) => rematchSignals(plan, kept), [...signals])
 
 // What the file system says of one path a step sent as evidence or as its log: found, inside the project, when it last changed.
 export type FileFact = { path: string; isFound: boolean; isInside: boolean; mtimeMs: number; size: number }
@@ -979,7 +1037,7 @@ export const buildStepPrompt = (plans: readonly Plan[], tool = STEP_TOOL): strin
 
   return [
     `SCV step signal (scv-dashboard mod): while you implement one of this project's SCV plans, report each step of its Suggested path with the ${tool} tool`,
-    '— state "doing" when you start a step, "done" when you finish it, "blocked" with a one-line reason in note when you cannot go on.',
+    '— state "doing" when you start a step, "done" when you finish it, "blocked" with a one-line reason in note when you cannot go on, "review" with a one-line note of what to look at when the work is done and only a person\'s look is awaited (the pane shows 확인 기다림; go on to the next step at once and do not ask the person mid-work — the awaiting steps are settled together at the plan\'s end question).',
     'A "done" needs proof a person can look at: evidence — project files this step made or changed that show the result (a screenshot, a video, a chart as an image or html: png jpg jpeg gif webp svg, mp4 webm mov, html pdf). Any other file (source code, text, settings, a script) is refused.',
     'A step whose plan line names pure functions (— `fn`, `fn`) may finish with no file: that list is its proof and stays in the pane. A step that names none needs a file. output (the command output excerpt that shows the result) is shown beside the proof but passes nothing by itself.',
     'A "doing" for work that runs behind the conversation sets background: true and names log (the project file it writes) and url (a page showing its progress), so the pane says 진행 중(백그라운드) and shows its real progress.',
@@ -992,12 +1050,12 @@ export const buildStepPrompt = (plans: readonly Plan[], tool = STEP_TOOL): strin
 // ── what the pane shows against what is really going on ──
 
 // The newest progress line of each step: its mark, the day it was written (month-day) and what it says.
-export type ProgressNote = { mark: 'doing' | 'done' | 'blocked'; day: string; note: string }
+export type ProgressNote = { mark: 'doing' | 'done' | 'blocked' | 'review'; day: string; note: string }
 
 export const progressNotes = (planText: string): Map<number, ProgressNote> => {
   const notes = new Map<number, ProgressNote>()
   for (const line of section(planText, ['변경 이력'])) {
-    const hit = line.match(/^- \*\*(\S+) 진행\*\* — (\d+)단계 (시작|끝|막힘):\s*(.*)$/)
+    const hit = line.match(/^- \*\*(\S+) 진행\*\* — (\d+)단계 (시작|끝|막힘|확인 기다림):\s*(.*)$/)
     if (hit) notes.set(Number(hit[2]), { mark: PROGRESS_STATE[hit[3] ?? '끝'] ?? 'done', day: (hit[1] ?? '').replace(/^\d{4}-/, ''), note: (hit[4] ?? '').trim() })
   }
 
@@ -1069,6 +1127,9 @@ export const SIGNAL_FRESH_MS = 60_000
 
 export type NowLineInput = { word: string; state: StageState; note: string; at: number | null; day: string; now: number; offsetMinutes: number; stale?: StaleStep | undefined }
 
+// The line under a step awaiting review: what the person is to look at, from the signal's note ('' when it said none).
+export const reviewLookLine = (note: string): string => (note.trim() ? `볼 것: ${note.trim()}` : '')
+
 // What stands under a step's name. A step in progress says when its last signal came and what it said; a step to
 // confirm says which signal it has been quiet since. Any other step keeps its word.
 export const stepNowLine = ({ word, state, note, at, day, now, offsetMinutes, stale }: NowLineInput): string => {
@@ -1077,6 +1138,7 @@ export const stepNowLine = ({ word, state, note, at, day, now, offsetMinutes, st
 
     return stale.mark === 'blocked' ? `확인 필요 — ${when} 막힘 신호 뒤 소식 없음${stale.isLaterDone ? ' · 뒤 단계는 끝남' : ''}` : `확인 필요 — ${when} 시작 신호 뒤 끝 신호 없음`
   }
+  if (state === 'review') return [word, at !== null && now - at >= SIGNAL_FRESH_MS ? whenWords(at, now, offsetMinutes) : at === null ? day : ''].filter(part => part !== '').join(' · ')
   if (state !== 'doing') return word
   const when = at !== null ? (now - at >= SIGNAL_FRESH_MS ? whenWords(at, now, offsetMinutes) : '') : day
 
@@ -1226,6 +1288,60 @@ export const staleNoticeText = (found: readonly { slug: string; steps: readonly 
   const more = all.length > STALE_NOTICE_MAX ? ` and ${all.length - STALE_NOTICE_MAX} more` : ''
 
   return `SCV steps to confirm (scv-dashboard mod): the pane shows these steps as 확인 필요 — each was reported started or blocked, then later steps moved on with no word of it: ${all.slice(0, STALE_NOTICE_MAX).join(', ')}${more}. For each, send ${tool} once: done (with its proof) if it is finished, doing if it is still going, blocked with the reason if it still cannot go on.`
+}
+
+// ── steps awaiting review · work behind the conversation that ended ──
+
+// A plan's steps that await a person's look, from its stages: each with its name, and how many steps of the plan are
+// still to work on (neither done nor awaiting) — when none is, the plan has come to its end question.
+export type ReviewFound = { slug: string; steps: readonly { step: number; name: string }[]; remaining: number }
+
+export const reviewStepsOf = (plan: Plan, stages: readonly Stage[]): ReviewFound => ({
+  slug: plan.slug,
+  steps: stages.flatMap((stage, i) => (stage.state === 'review' ? [{ step: i + 1, name: stage.name }] : [])),
+  remaining: stages.filter(stage => stage.state !== 'done' && stage.state !== 'review').length,
+})
+
+// The one line added to the person's message for steps awaiting review; null when there is none. Mid-work (a plan
+// still has steps to work on) it says to go on and not to ask; the awaiting steps are settled only when the
+// message itself names one. When every plan is at its end it says to settle them once, at the end question, with one
+// answer for all. It never tells Claude to ask the person while work remains.
+export const reviewNoticeText = (found: readonly ReviewFound[], tool = STEP_TOOL): string | null => {
+  const all = found.flatMap(one => one.steps.map(step => `${one.slug} ${step.step}단계`))
+  if (all.length === 0) return null
+  const more = all.length > STALE_NOTICE_MAX ? ` 외 ${all.length - STALE_NOTICE_MAX}개` : ''
+  const list = `${all.slice(0, STALE_NOTICE_MAX).join(' · ')}${more}`
+  const isMidWork = found.some(one => one.steps.length > 0 && one.remaining > 0)
+
+  return isMidWork
+    ? `[SCV] 확인 기다림: ${list} — 묻지 말고 계속. 이 메시지가 그 단계를 말할 때만 ${tool} 로 done 또는 doing 을 보낼 것`
+    : `[SCV] 확인 기다림: ${list} — 남은 단계가 없음. 끝 질문에서 한 번에 확인받고 ${tool} 로 done (고칠 것을 말한 단계만 doing)`
+}
+
+// A step of a plan, with nothing else of it.
+export type StepRef = { plan: string; step: number }
+
+const sameStep = (a: StepRef, b: StepRef) => a.plan === b.plan && a.step === b.step
+
+// The steps that owned work behind the conversation and no longer do, whose newest signal still says started: the
+// job ended and nobody reported the step. was: steps seen owning such work. now: those owning it now.
+export const endedBehindSteps = (was: readonly StepRef[], now: readonly StepRef[], signals: readonly StepSignal[]): StepRef[] =>
+  was.filter((one, i) => was.findIndex(other => sameStep(other, one)) === i && !now.some(other => sameStep(other, one)) && lastSignalOf(signals, one.plan, one.step)?.state === 'doing')
+
+// What the pane remembers of such steps from one look to the next: those owning work now, and those whose work ended
+// and are not reported yet (so the line keeps coming until the step is settled).
+export const nextBehindMemory = (was: readonly StepRef[], now: readonly StepRef[], signals: readonly StepSignal[]): StepRef[] => [
+  ...now.map(one => ({ plan: one.plan, step: one.step })),
+  ...endedBehindSteps(was, now, signals),
+]
+
+// The line added to the person's message for steps whose work behind the conversation ended; null when none.
+export const behindEndNoticeText = (ended: readonly StepRef[], tool = STEP_TOOL): string | null => {
+  if (ended.length === 0) return null
+  const all = ended.map(one => `${one.plan} ${one.step}단계`)
+  const more = all.length > STALE_NOTICE_MAX ? ` 외 ${all.length - STALE_NOTICE_MAX}개` : ''
+
+  return `[SCV] 뒤 일이 끝남: ${all.slice(0, STALE_NOTICE_MAX).join(' · ')}${more} — 뒤 일이 끝났으면 결과를 읽고 ${tool} 로 done · blocked · review 중 하나로 정리할 것`
 }
 
 // A refused signal whose reason may only be that the plans the pane read are old: the plan folder is read again and
@@ -1407,9 +1523,10 @@ export const countLine = (stages: readonly Stage[], held: readonly boolean[]): s
   const still = stages.filter((_, i) => held[i] === true).length
   const middle = still > 0 ? ` · 멈춤 ${still}` : ''
 
+  const review = count.review > 0 ? ` · 확인 기다림 ${count.review}` : ''
   const unsure = count.unsure > 0 ? ` · 확인 필요 ${count.unsure}` : ''
 
-  return `완료 ${count.done} · 진행 ${count.doing}${middle}${unsure} · 막힘 ${count.blocked} · 대기 ${count.waiting} — 단계를 누르면 자세히`
+  return `완료 ${count.done} · 진행 ${count.doing}${middle}${review}${unsure} · 막힘 ${count.blocked} · 대기 ${count.waiting} — 단계를 누르면 자세히`
 }
 
 // Where a press takes the pane: a plan, and the step of it to open (0 = its first step; null: the step it is at).
@@ -2064,7 +2181,7 @@ export const formatDuration = (ms: number) => {
   return `${Math.floor(minutes / 60)}시간 ${minutes % 60}분`
 }
 
-export const NODE_COLOR: Record<StageState, string> = { done: '#3fb950', doing: '#e3b341', blocked: '#f85149', waiting: '#6e7681', yourTurn: '#a371f7', unsure: '#8b949e' }
+export const NODE_COLOR: Record<StageState, string> = { done: '#3fb950', doing: '#e3b341', blocked: '#f85149', waiting: '#6e7681', yourTurn: '#a371f7', unsure: '#8b949e', review: '#58a6ff' }
 
 // ── the line from one step to the next ──
 
@@ -2876,33 +2993,22 @@ const GEAR_TITLE_MAX = 34
 // A line cut to at most max characters, the cut marked with an ellipsis.
 export const cutLine = (text: string, max: number) => (text.length > max ? `${text.slice(0, Math.max(1, max - 1)).trimEnd()}…` : text)
 
-const VALUE_WORD: Record<string, string> = { none: '없음', '*': '아무 값' }
-const MARK_WORD: Record<string, string> = {
-  pure: '밖으로 영향 없음',
-  effect: '이 컴퓨터에 영향 있음',
-  outward: '밖으로 나감 — 돌리기 전에 확인',
-  judge: 'Claude 가 판단하는 단계 있음',
-}
-
 export type GearRow = {
   name: string
   // what the folded line says: the gear's role in plain words, cut short (its name when it has no role line)
   title: string
-  // the words a request for this work would use, as the gear's own file lists them
-  words: string
-  flow: string
   does: string
-  argsLine: string | null
-  markLine: string | null
-  // 확인 없이: the gear reaches outside and its confirmation is switched off — said on the folded line too
+  // 묻지 않음: the gear reaches outside and its confirmation is switched off — said on the folded line too
   tag: string | null
+  // whether the gear has a step that reaches outside, and whether its confirmation is switched off (its switch row's facts)
+  isOutward: boolean
+  isConfirmOff: boolean
   // run: the pane handles the gear itself — its line's button runs it (at once, or after its values or its
   // question: runPlan's to say); null: the gear goes to the conversation, and its line's button says so
   direct: 'run' | null
 }
 
-const NO_CONFIRM_TAG = '확인 없이'
-const NO_CONFIRM_LINE = '밖으로 나감 — 확인 없이 돎(기어 글의 confirm: none)'
+const NO_CONFIRM_TAG = '묻지 않음'
 
 const RUN_MARKS = new Set(['pure', 'effect', 'outward'])
 
@@ -2912,12 +3018,10 @@ export const gearRows = (gears: readonly Gear[], hasCore: boolean): GearRow[] =>
   gears.map(gear => ({
     name: gear.name,
     title: cutLine(gear.does || gear.name, GEAR_TITLE_MAX),
-    words: [...new Set(gear.words)].join(' · '),
-    flow: `${VALUE_WORD[gear.takes] ?? gear.takes} → ${VALUE_WORD[gear.gives] ?? gear.gives}`,
     does: gear.does,
-    argsLine: gear.args.length > 0 ? `인자 ${gear.args.join(' · ')}` : null,
-    markLine: gear.mark === 'outward' && gear.isConfirmOff ? NO_CONFIRM_LINE : (MARK_WORD[gear.mark] ?? null),
     tag: gear.mark === 'outward' && gear.isConfirmOff ? NO_CONFIRM_TAG : null,
+    isOutward: gear.mark === 'outward',
+    isConfirmOff: gear.mark === 'outward' && gear.isConfirmOff,
     direct: hasCore && RUN_MARKS.has(gear.mark) ? 'run' : null,
   }))
 
@@ -3346,12 +3450,42 @@ export const gearRunOf = (rows: readonly GearRunRow[], gear: string): GearRunRow
 export const gearDropArgv = (core: string, token: string) => (RUN_TOKEN.test(token) ? ['bash', `${core}/scripts/gear.sh`, 'drop', token] : null)
 export const gearRemoveArgv = (core: string, name: string) => (GEAR_NAME.test(name) ? ['bash', `${core}/scripts/gear.sh`, 'remove', name] : null)
 
+// The command the confirmation switch of a gear runs: SCV's own set-confirm, to ask (the line leaves the gear's
+// file) or none (the line goes in). null for a name that is no gear's.
+export const gearSetConfirmArgv = (core: string, name: string, to: 'ask' | 'none') => (GEAR_NAME.test(name) ? ['bash', `${core}/scripts/gear.sh`, 'set-confirm', name, to] : null)
+
+export type GearSwitch = { kind: 'none' } | { kind: 'text'; line: string } | { kind: 'button'; line: string; label: string; to: 'ask' | 'none' }
+
+// The switch row of an opened gear: none for a gear with no step that reaches outside (nothing to ask) and for a
+// gear that runs or has a question open (its setting does not change meanwhile); its words alone for a viewer's
+// session or an SCV that lacks the command; else the words with the button that flips them — same spacing as the
+// ask-mode switch.
+export const gearSwitchOf = (input: { isOutward: boolean; isConfirmOff: boolean; hasCommand: boolean; isBusy: boolean; isViewer: boolean }): GearSwitch => {
+  if (!input.isOutward || input.isBusy) return { kind: 'none' }
+  const line = `밖으로 나갈 때 물어보기  ${input.isConfirmOff ? '끔' : '켬'}`
+  if (input.isViewer || !input.hasCommand) return { kind: 'text', line }
+
+  return { kind: 'button', line, label: input.isConfirmOff ? '켜기' : '끄기', to: input.isConfirmOff ? 'ask' : 'none' }
+}
+
+// The lines of a run the card shows. Without the row's own line: all of them. With it: none once the run's folder
+// is gone and it ended; for a failed run the last five of its error lines (SCV's line that names the failed step is
+// said by the row's line); else all after the first. SCV's own unconfirmed-step lines never show: the row's line says them.
+export const gearOutLines = (said: readonly string[], input: { hasNow: boolean; isEndedWithRow: boolean; isFailed: boolean }): string[] => {
+  const own = said.filter(line => !/^GEAR_NO_CONFIRM: /.test(line))
+  if (!input.hasNow) return own
+  if (input.isEndedWithRow) return []
+  const rest = said.slice(1).filter(line => !/^GEAR_NO_CONFIRM: /.test(line))
+
+  return input.isFailed ? rest.filter(line => !/^GEAR_ERROR: [0-9]+단계 /.test(line)).slice(-5) : rest
+}
+
 // The gear sub-commands only a newer SCV has, of those the pane's buttons call: read from the usage lines at the
 // top of the installed gear.sh (`#   gear.sh drop <…>`). An older SCV, or a file that cannot be read, has none.
 export const gearActsOf = (gearScript: string | null | undefined): string[] => {
   const head = (gearScript ?? '').split('\n').slice(0, 80)
 
-  return ['drop', 'remove'].filter(act => head.some(line => new RegExp(`^#\\s+gear\\.sh ${act}(\\s|$)`).test(line)))
+  return ['drop', 'remove', 'set-confirm'].filter(act => head.some(line => new RegExp(`^#\\s+gear\\.sh ${act}(\\s|$)`).test(line)))
 }
 
 // What SCV said after a drop or a removal: its own line when it did it, else the reason it gave (its error line).
@@ -3556,7 +3690,7 @@ export const flowNowLine = (steps: readonly FlowStep[], input: { elapsedMs: numb
   if (running >= 0) {
     const isJudge = steps[running]?.mark === TOOTH_MARK.judge
 
-    return { kind: 'running', text: `지금: ${place(running)}${took(input.elapsedMs)}`, note: isJudge ? 'Claude 가 앞 단계 결과를 읽는 중' : `표시: ${steps[running]?.mark ?? ''}`, color: FLOW_COLOR.running }
+    return { kind: 'running', text: `지금: ${place(running)}${took(input.elapsedMs)}`, note: isJudge ? 'Claude 가 앞 단계 결과를 읽는 중' : null, color: FLOW_COLOR.running }
   }
   const ended = input.ended
   if (!ended || steps.length === 0) return null

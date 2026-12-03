@@ -863,8 +863,8 @@ test('step-signal T3 틀린 신호는 거절하고 이유를 돌려준다', asyn
   expect((await signal($, 1, 'blocked', '막힘')).deny).toContain('1단계는 이미 끝났습니다')
   expect((await signal($, 1, 'doing')).deny).toContain('1단계는 이미 끝났습니다')
   expect((await signal($, 2, 'blocked')).deny).toContain('이유(note)')
-  expect((await signal($, 2, 'paused')).deny).toContain('doing · done · blocked')
-  expect(store.get('signals:/work')).toEqual([{ plan: 'a', step: 1, state: 'done', note: '', at: 1_000_000, by: 'local-id', evidence: { files: [], output: DONE_OUTPUT } }])
+  expect((await signal($, 2, 'paused')).deny).toContain('doing · done · blocked · review')
+  expect(store.get('signals:/work')).toEqual([{ plan: 'a', step: 1, state: 'done', note: '', at: 1_000_000, by: 'local-id', name: 'a', total: 5, evidence: { files: [], output: DONE_OUTPUT } }])
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await text(ui, /^1\/5$/)).toBe('1/5')
@@ -2880,7 +2880,7 @@ test('parallel-steps T3 이미 끝난 단계에 시작 · 막힘을 보내면 �
 
   expect((await signal($, 1, 'doing')).deny).toContain('1단계는 이미 끝났습니다')
   expect((await signal($, 1, 'blocked', '이유')).deny).toContain('1단계는 이미 끝났습니다')
-  expect(store.get('signals:/work')).toEqual([{ plan: 'a', step: 1, state: 'done', note: '', at: 1_000_000, by: 'local-id', evidence: { files: [], output: DONE_OUTPUT } }])
+  expect(store.get('signals:/work')).toEqual([{ plan: 'a', step: 1, state: 'done', note: '', at: 1_000_000, by: 'local-id', name: 'a', total: 5, evidence: { files: [], output: DONE_OUTPUT } }])
 })
 
 test('parallel-steps T4 뒤 단계의 막힘도 받는다 — 진행 중인 다른 단계는 그대로', async ($, on) => {
@@ -3497,7 +3497,7 @@ test('pane T18b 본체 설치를 못 찾으면 명령을 돌리지 않고 입력
   await ui.unmount()
 })
 
-test('pane T19 기어 목록 — 기어만(톱니 제외), 접힌 줄은 역할 문장, 펼치면 이름 · 값 · 정할 값', async ($, on) => {
+test('pane T19 기어 목록 — 기어만(톱니 제외), 접힌 줄은 역할 문장, 펼친 칸에는 정보 줄이 없다', async ($, on) => {
   expect(parseGears(GEAR_INDEX).map(one => one.name)).toEqual(['group-subjects', 'make-list', 'release-ci'])
   expect(parseGears(GEAR_INDEX)[2]).toEqual({ name: 'release-ci', mark: 'effect', takes: 'none', gives: 'verdict', does: '릴리스 전 CI 를 다 돌림', args: ['repo=core', 'os=mac', 'jobs=4'], words: ['릴리스'], isConfirmOff: false })
   expect(parseGears(null)).toEqual([])
@@ -3515,12 +3515,10 @@ test('pane T19 기어 목록 — 기어만(톱니 제외), 접힌 줄은 역할 
   expect(folded).not.toContain('ci-run')
   await ui.press({ key: 'gear-open-release-ci' })
   const opened = await drawnText($)
-  expect(opened).toContain('이름 release-ci')
-  expect(opened).toContain('없음 → verdict')
-  expect(opened).toContain('정할 값 repo=core · os=mac · jobs=4')
-  expect(opened).toContain('이럴 때: 릴리스')
+  expect(await labelOf(ui, 'gear-open-release-ci')).toBe('▾ 릴리스 전 CI 를 다 돌림')
+  for (const gone of ['이름 release-ci', '받는 값', '없음 → verdict', '정할 값', 'repo=core', '이럴 때', '릴리스 · ', '밖으로 나감 —', '이 컴퓨터에 영향']) expect(opened).not.toContain(gone)
   await ui.press({ key: 'gear-open-release-ci' })
-  expect(await drawnText($)).not.toContain('정할 값')
+  expect(await labelOf(ui, 'gear-open-release-ci')).toBe('▸ 릴리스 전 CI 를 다 돌림')
   await ui.unmount()
 })
 
@@ -3562,7 +3560,7 @@ test('pane T20 기어 줄의 버튼 — 창이 돌릴 수 있으면 [실행], �
   await ui.unmount()
 })
 
-test('pane T19c 확인 없이 도는 기어는 접힌 줄에 꼬리표가, 펼친 칸에 설명 줄이 보인다', async ($, on) => {
+test('pane T19c 묻지 않고 도는 기어는 접힌 줄에 꼬리표가 보이고, 펼친 칸에는 설명 줄이 없다', async ($, on) => {
   const kit = engine(on, {})
   withProject(kit, { index: ['deploy\tgear\toutward\ttext\ttext\t시험 서버에 배포\t배포\t\tconfirm=none', 'push-it\tgear\toutward\ttext\ttext\t저장소에 올림\t'].join('\n') })
   await start($)
@@ -3571,16 +3569,18 @@ test('pane T19c 확인 없이 도는 기어는 접힌 줄에 꼬리표가, 펼�
 
   // the tag is its own piece of text beside the gear's line: one gear has it, so it is drawn once
   expect(folded).toContain('시험 서버에 배포')
-  expect(folded.split(' · 확인 없이').length - 1).toBe(1)
+  expect(folded.split(' · 묻지 않음').length - 1).toBe(1)
+  expect(folded).not.toContain('확인 없이')
   await ui.press({ key: 'gear-open-deploy' })
-  expect(await drawnText($)).toContain('밖으로 나감 — 확인 없이 돎(기어 글의 confirm: none)')
+  expect(await drawnText($)).not.toContain('밖으로 나감 —')
+  expect(await drawnText($)).not.toContain('확인 없이')
   await ui.press({ key: 'gear-open-deploy' })
   await ui.press({ key: 'gear-open-push-it' })
-  expect(await drawnText($)).toContain('밖으로 나감 — 돌리기 전에 확인')
+  expect(await drawnText($)).not.toContain('밖으로 나감 —')
   await ui.unmount()
 })
 
-test('pane T20b 확인 없이 도는 기어 — 사전 줄의 끝 칸(confirm=none)을 읽어 꼬리표와 설명 줄에 보인다', () => {
+test('pane T20b 묻지 않는 기어 — 사전 줄의 끝 칸(confirm=none)을 읽어 꼬리표와 스위치의 모습에 보인다', () => {
   // core 0.113.0+: a gear whose own file carries `confirm: none` gets a ninth column; the eighth (arguments) may be empty
   const index = ['deploy\tgear\toutward\ttext\ttext\t시험 서버에 배포\t배포\t\tconfirm=none', 'push\tgear\toutward\ttext\ttext\t올린다\t', 'calm\tgear\teffect\ttext\ttext\t파일만\t\t\tconfirm=none'].join('\n')
   expect(gearConfirmOff('deploy\tgear\toutward\ttext\ttext\t시험 서버에 배포\t배포\t\tconfirm=none'.split('\t'))).toBe(true)
@@ -3588,8 +3588,8 @@ test('pane T20b 확인 없이 도는 기어 — 사전 줄의 끝 칸(confirm=no
   expect(gearConfirmOff('x\tgear\toutward\ttext\ttext\t올린다\t\tconfirm=none'.split('\t'))).toBe(false)
   expect(parseGears(index).map(one => one.isConfirmOff)).toEqual([true, false, true])
   const rows = gearRows(parseGears(index), true)
-  expect(rows.map(one => one.tag)).toEqual(['확인 없이', null, null])
-  expect(rows.map(one => one.markLine)).toEqual(['밖으로 나감 — 확인 없이 돎(기어 글의 confirm: none)', '밖으로 나감 — 돌리기 전에 확인', '이 컴퓨터에 영향 있음'])
+  expect(rows.map(one => one.tag)).toEqual(['묻지 않음', null, null])
+  expect(rows.map(one => [one.isOutward, one.isConfirmOff])).toEqual([[true, true], [true, false], [false, false]])
   expect(rows.map(one => one.direct)).toEqual(['run', 'run', 'run'])
 })
 
@@ -4230,10 +4230,10 @@ test('direct T9 값이 없는 기어는 누르는 즉시 창이 돌린다 — �
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   // the gear's line is folded: its one button is 실행, and a press runs the gear and opens the line to show the result
   expect(await labelOf(ui, 'gear-run-tidy')).toBe('실행')
-  expect(await drawnText($)).not.toContain('이름 tidy')
+  expect(await labelOf(ui, 'gear-open-tidy')).toMatch(/^▸ /)
   await ui.press({ key: 'gear-run-tidy' })
 
-  expect(await drawnText($)).toContain('이름 tidy')
+  expect(await labelOf(ui, 'gear-open-tidy')).toMatch(/^▾ /)
   expect(kit.spawns).toEqual([{ argv: gearLaunchArgv(['bash', GEAR_SH, 'run', 'tidy']), cwd: '/work', input: '' }])
   expect(fills).toHaveLength(0)
   expect(went).toHaveLength(0)
@@ -9101,7 +9101,7 @@ const DEPLOY_GEAR = 'flow: build | verify | @ | swap | check-url\nin: server\nou
 const DEPLOY_STEPS = 'tooth\tbuild\ntooth\tverify\ntext\tsample-deploy\ntooth\tswap\ntooth\tcheck-url\n'
 const CHECK_STEPS = 'tooth\tbuild\ntooth\tverify\ntooth\tcheck-url\n'
 // the usage lines at the top of a gear script that has the newer sub-commands
-const NEW_GEAR_SH = ['#!/usr/bin/env bash', '#   gear.sh list', '#   gear.sh runs                         멈췄거나 돌고 있는 실행', '#   gear.sh drop <표>                     멈춘 실행을 버린다', '#   gear.sh remove <이름>                 기어 하나를 지운다', 'set -uo pipefail', ''].join('\n')
+const NEW_GEAR_SH = ['#!/usr/bin/env bash', '#   gear.sh list', '#   gear.sh runs                         멈췄거나 돌고 있는 실행', '#   gear.sh drop <표>                     멈춘 실행을 버린다', '#   gear.sh remove <이름>                 기어 하나를 지운다', '#   gear.sh set-confirm <이름> ask|none   밖으로 나갈 때 묻는지 정한다', 'set -uo pipefail', ''].join('\n')
 const OLD_GEAR_SH = ['#!/usr/bin/env bash', '#   gear.sh list', '#   gear.sh confirm --question <글> --answer <글>', 'set -uo pipefail', 'drop() { :; }', ''].join('\n')
 type FlowKit = ReturnType<typeof engine>
 const RUN_DIRS = 'scv/journal/.gear-run'
@@ -9355,12 +9355,12 @@ test('gear-pane T18 이어가기 — 그 기어가 펼쳐지고 확인 블록이
   runFolder(kit, 'aaaa0001', waitingAt(4, 12 * MINUTE))
   await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await drawnText($)).not.toContain('이름 sample-deploy')
+  expect(await labelOf(ui, 'gear-open-sample-deploy')).toMatch(/^▸ /)
   await ui.press({ key: 'gear-goon-aaaa0001' })
   await settle()
 
   const asked = await drawnText($)
-  expect(asked).toContain('이름 sample-deploy')
+  expect(await labelOf(ui, 'gear-open-sample-deploy')).toMatch(/^▾ /)
   expect(asked).toContain('밖으로 나가는 일 — 확인')
   expect(asked).toContain('이 단계 앞에서 멈춰 있음 — 4/5 swap — 서버의 판을 바꾼다')
   expect(asked).toContain('  rsync -a out/ server:/srv/app')
@@ -9557,8 +9557,8 @@ test('gear-pane T22 흐름 한 줄 — 톱니 다섯이 흐름의 차례대로, 
   // not running: no line under the row, and the gear's own lines are as before
   const drawn = await drawnText($)
   expect(drawn).not.toContain('지금:')
-  expect(drawn).toContain('이름 sample-deploy · 받는 값 → 돌려주는 값: server → url')
-  expect(drawn).toContain('이럴 때: 시험 · 서버 · 올리기')
+  expect(drawn).not.toContain('받는 값')
+  expect(drawn).not.toContain('이럴 때')
   expect(kit.gearCalls).toHaveLength(0)
   await ui.unmount()
 })
@@ -9581,7 +9581,7 @@ test('gear-pane T23 도는 동안의 상태 — 지금 단계 앞은 끝남, 그
   const at2 = gearRunRows([fileOf('aaaa0001', { name: 'sample-deploy\n', steps: DEPLOY_STEPS, at: '2' }, { atMs: FLOW_NOW - 12_000 })])[0]!
   expect(flowStates(teeth, at3, null).map(step => step.state)).toEqual(RUNNING_AT_3)
   expect(flowStates(teeth, at2, null).map(step => step.state)).toEqual(['done', 'running', 'waiting', 'waiting', 'waiting'])
-  expect(flowNowLine(flowStates(teeth, at2, null), { elapsedMs: 12_000, ended: null })).toEqual({ kind: 'running', text: '지금: 2/5 verify — 결과물을 검사한다 · 12초', note: '표시: 순수', color: '#e3b341' })
+  expect(flowNowLine(flowStates(teeth, at2, null), { elapsedMs: 12_000, ended: null })).toEqual({ kind: 'running', text: '지금: 2/5 verify — 결과물을 검사한다 · 12초', note: null, color: '#e3b341' })
   expect(flowNowLine(flowStates(teeth, at3, null), { elapsedMs: 400, ended: null })).toEqual({ kind: 'running', text: '지금: 3/5 @ 판단 — Claude 가 앞 단계 결과를 읽고 정함', note: 'Claude 가 앞 단계 결과를 읽는 중', color: '#e3b341' })
   expect(flowNowLine(flowStates(teeth, null, null), { elapsedMs: null, ended: null })).toBe(null)
   // the run to draw when a gear has several: the running one first
@@ -9806,7 +9806,7 @@ test('gear-pane T27 대화에서 돌린 기어도 보인다 — 그 기어의 �
   expect(flow.links[0]).toBe('────')
   expect(flow.links[1]).toMatch(/^─*●─*$/)
   expect(await text(ui, /^지금:/)).toBe('지금: 2/3 verify — 결과물을 검사한다')
-  expect(await text(ui, /^표시:/)).toBe('표시: 순수')
+  expect(await drawnText($)).not.toContain('표시:')
   // it is not this pane's to stop
   expect(await has(ui, 'gear-stop-pre-release')).toBe(false)
   expect(kit.gearCalls).toHaveLength(0)
@@ -9904,7 +9904,7 @@ test('gear-pane T28c 창에서 멈춘 실행 — 남은 실행 폴더를 도는 
 })
 
 test('gear-pane T29 옛 본체와 만난 새 창 — 지금 단계 값이 없으면 모두 대기로 그리고, 버리기 · 지우기는 보이지 않는다', async ($, on) => {
-  expect(gearActsOf(NEW_GEAR_SH)).toEqual(['drop', 'remove'])
+  expect(gearActsOf(NEW_GEAR_SH)).toEqual(['drop', 'remove', 'set-confirm'])
   expect(gearActsOf(OLD_GEAR_SH)).toEqual([])
   expect(gearActsOf('#   gear.sh dropped <x>\n#   gear.sh remove\n')).toEqual(['remove'])
   expect(gearActsOf(null)).toEqual([])
@@ -9929,7 +9929,7 @@ test('gear-pane T29 옛 본체와 만난 새 창 — 지금 단계 값이 없으
   expect(flow.links).toEqual(['────', '────'])
   expect(await drawnText($)).not.toContain('지금:')
   expect(await has(ui, 'gear-remove-pre-release')).toBe(false)
-  expect(await drawnText($)).toContain('이럴 때: 내보내기 · 검사')
+  expect(await drawnText($)).not.toContain('이럴 때')
   await ui.unmount()
 })
 
@@ -10027,7 +10027,7 @@ test('gear-pane T30c 작업 세션은 거울의 이어가기 · 버리기 · 지
   await $.session.receive(hello())
   const state = lastSent(kit)
   expect(state.acts).toBe(MIRROR_ACTS)
-  expect(state.snapshot.gearActs).toEqual(['drop', 'remove'])
+  expect(state.snapshot.gearActs).toEqual(['drop', 'remove', 'set-confirm'])
   expect(state.snapshot.gearWaits).toBe(1)
   expect(state.snapshot.gearFlows['sample-deploy']).toBe('build | verify | @ | swap | check-url')
   expect((state.snapshot.gearRunFiles as GearRunFile[]).map(file => file.token)).toEqual(['aaaa0001'])
@@ -10150,7 +10150,6 @@ test('gear-pane T32 영어 — 새 글에 한국어가 남지 않는다', async 
     'Cannot delete — the flow of release-all uses this gear',
     'Stopped before this step — 4/5 swap — swap the live version',
     'Now: 2/3 verify — check the bundle',
-    'Mark: pure',
     'Dropped — the stopped run of lower-number (that step did not run)',
     "Delete lower-number? The gear's text is deleted (its teeth stay)",
     'Failed: 2/3 verify — exit code 3',
@@ -10196,7 +10195,6 @@ test('gear-pane T32b 번역표 — 새 글의 줄이 영어 · 일본어에 모�
     '멈춤: 2/5 verify — 창이 다시 불리면서 끊김',
     '밖으로 나가는 단계 — 실행이라고 답해야 돕니다',
     'Claude 가 앞 단계 결과를 읽는 중',
-    '표시: 파일 바꿈',
     '돌려준 값:',
     '돌려준 값 없음',
     '이 단계 앞에서 멈춰 있음 — 4/5 swap — swap it',
@@ -10220,6 +10218,12 @@ test('gear-pane T32b 번역표 — 새 글의 줄이 영어 · 일본어에 모�
     '지울 수 없음 — 기어 글이 없다: x',
     '지우지 못함 — 종료 코드 2',
     '지움: sample-deploy — 기어 글을 지움(톱니는 남음)',
+    '밖으로 나갈 때 물어보기  켬',
+    '밖으로 나갈 때 물어보기  끔',
+    '바꾸지 못함 — 종료 코드 2',
+    'deploy-site: 밖으로 나갈 때 묻지 않음',
+    'deploy-site: 밖으로 나갈 때 물어봄',
+    ' · 묻지 않음',
     '거울에서: 멈춘 기어 실행 이어가기 — aaaa0001 · 17:40',
     '거울에서: 멈춘 기어 실행 버리기 — aaaa0001 · 17:40',
     '거울에서: 기어 지우기 — sample-deploy · 17:40',
@@ -12300,5 +12304,478 @@ test('variants T13b 거른 결과가 없으면 줄도 버튼도 없다', async (
 
   expect(await text(ui, /^시안 [0-9]+개 · 통과/)).toBeUndefined()
   expect(await labelOf(ui, 'variants-board')).toBeUndefined()
+  await ui.unmount()
+})
+
+// ── after pane 0.19.0: the gear card made clean — the confirmation switch · no info lines · the switch row under the title ─────────
+import { cutLine, gearOutLines, gearSetConfirmArgv, gearSwitchOf } from './model'
+
+const SWITCH_DOES = '지금 작업 폴더를 서버에 올리고 주소가 열리는지 확인한 뒤 결과를 알려 주는 일'
+const SWITCH_INDEX = [
+  `deploy-site\tgear\toutward\ttext\ttext\t${SWITCH_DOES}\t배포\t\t`,
+  `deploy-quiet\tgear\toutward\ttext\ttext\t${SWITCH_DOES}\t조용히 배포\t\tconfirm=none`,
+  `tidy-up\tgear\teffect\ttext\ttext\t${SWITCH_DOES}\t정리\t`,
+  FLOW_INDEX,
+].join('\n')
+const QUIET_INDEX = SWITCH_INDEX.replace('deploy-site\tgear\toutward\ttext\ttext\t' + SWITCH_DOES + '\t배포\t\t', 'deploy-site\tgear\toutward\ttext\ttext\t' + SWITCH_DOES + '\t배포\t\tconfirm=none')
+const SWITCH_ASKS = 'GEAR_CONFIRM_SET: deploy-site ask\n'
+const SWITCH_QUIET = 'GEAR_CONFIRM_SET: deploy-site none\n'
+// the kit's gear card as it draws, with a project of outward gears
+const switchKit = (on: On, opts: { isNewCore?: boolean; settings?: string; gearSh?: string } = {}) => {
+  const kit = flowKit(on, { index: SWITCH_INDEX, ...(opts.settings ? { settings: opts.settings } : {}) })
+  for (const name of ['deploy-site', 'deploy-quiet', 'tidy-up']) kit.extra[`scv/gears/${name}/GEAR.md`] = 'flow: build | swap | check-url\n\n# gear\n'
+  if (opts.gearSh) kit.extra[`${CORE_DIR}/scripts/gear.sh`] = opts.gearSh
+
+  return kit
+}
+const NO_SWITCH_SH = NEW_GEAR_SH.split('\n').filter(line => !line.includes('set-confirm')).join('\n')
+const indexOf = (drawn: string, piece: string) => drawn.indexOf(piece)
+
+test('gear-switch T4 펼친 기어에는 정보 줄이 없고 설명 줄과 단계 그림은 있다', async ($, on) => {
+  const kit = switchKit(on)
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'gears-all' })
+  for (const name of ['deploy-site', 'tidy-up', 'sample-deploy']) {
+    await ui.press({ key: `gear-open-${name}` })
+    const opened = await drawnText($)
+    for (const gone of ['이름 ', '받는 값', '정할 값', '이럴 때', '밖으로 나감 —', '이 컴퓨터에 영향', '밖으로 영향 없음']) expect(opened).not.toContain(gone)
+    await ui.press({ key: `gear-open-${name}` })
+  }
+  await ui.press({ key: 'gear-open-deploy-site' })
+  const drawn = await drawnText($)
+  expect(drawn.split(SWITCH_DOES).length - 1).toBe(1)
+  expect((await drawnFlow($)).cells.length).toBe(3)
+  expect(kit.gearCalls).toHaveLength(0)
+  await ui.unmount()
+})
+
+test('gear-switch T5 스위치 줄 — 이름 줄 다음 · 설명 줄 앞, 글과 단추, 오른쪽에 지우기. 접힌 줄의 꼬리표는 묻지 않음', async ($, on) => {
+  expect(gearSetConfirmArgv(CORE_DIR, 'deploy-site', 'none')).toEqual(['bash', GEAR_SH, 'set-confirm', 'deploy-site', 'none'])
+  expect(gearSetConfirmArgv(CORE_DIR, 'deploy-site', 'ask')).toEqual(['bash', GEAR_SH, 'set-confirm', 'deploy-site', 'ask'])
+  expect(gearSetConfirmArgv(CORE_DIR, '../x', 'none')).toBeNull()
+  expect(gearSetConfirmArgv(CORE_DIR, 'a b', 'ask')).toBeNull()
+  expect(gearActsOf(NEW_GEAR_SH)).toEqual(['drop', 'remove', 'set-confirm'])
+  expect(gearActsOf(NO_SWITCH_SH)).toEqual(['drop', 'remove'])
+  const kit = switchKit(on)
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const folded = await drawnText($)
+  expect(folded.split(' · 묻지 않음').length - 1).toBe(1)
+  expect(folded).not.toContain('확인 없이')
+  expect(await has(ui, 'gear-switch-btn-deploy-site')).toBe(false)
+
+  await ui.press({ key: 'gear-open-deploy-site' })
+  expect(await text(ui, /^밖으로 나갈 때 물어보기/)).toBe('밖으로 나갈 때 물어보기  켬')
+  expect(await labelOf(ui, 'gear-switch-btn-deploy-site')).toBe('끄기')
+  expect(await labelOf(ui, 'gear-remove-deploy-site')).toBe('지우기')
+  expect(await labelOf(ui, 'gear-run-deploy-site')).toBe('실행')
+  const drawn = await drawnText($)
+  const at = (piece: string) => indexOf(drawn, piece)
+  // the title line (with its 실행) → the switch row → the description → the flow picture
+  expect(at('"gear-open-deploy-site"')).toBeLessThan(at('"gear-run-deploy-site"'))
+  expect(at('"gear-run-deploy-site"')).toBeLessThan(at('밖으로 나갈 때 물어보기  켬'))
+  expect(at('밖으로 나갈 때 물어보기  켬')).toBeLessThan(at('"gear-switch-btn-deploy-site"'))
+  expect(at('"gear-switch-btn-deploy-site"')).toBeLessThan(at('"gear-remove-deploy-site"'))
+  expect(at('"gear-remove-deploy-site"')).toBeLessThan(at(`"${SWITCH_DOES}"`, ))
+  expect(at(`"${SWITCH_DOES}"`)).toBeLessThan(at('"gear-flow-deploy-site-0"'))
+  await ui.press({ key: 'gear-open-deploy-site' })
+  await ui.press({ key: 'gear-open-deploy-quiet' })
+  expect(await text(ui, /^밖으로 나갈 때 물어보기/)).toBe('밖으로 나갈 때 물어보기  끔')
+  expect(await labelOf(ui, 'gear-switch-btn-deploy-quiet')).toBe('켜기')
+  expect(await labelOf(ui, 'gear-remove-deploy-quiet')).toBe('지우기')
+  expect(kit.gearCalls).toHaveLength(0)
+  await ui.unmount()
+})
+
+test('gear-switch T6 끄기를 누르면 본체 명령이 한 번 돌고 줄이 바뀐다 — 켜기를 누르면 처음으로. 한 번 더 묻지 않는다', async ($, on) => {
+  const kit = switchKit(on)
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'gear-open-deploy-site' })
+  // SCV puts the line into the gear's text and writes the index again
+  kit.proc.stdout = SWITCH_QUIET
+  kit.extra['scv/gears/INDEX.tsv'] = QUIET_INDEX
+  await ui.press({ key: 'gear-switch-btn-deploy-site' })
+  await settle()
+  expect(kit.gearCalls).toEqual(['run set-confirm deploy-site none'])
+  expect(kit.runs.find(one => one.argv[2] === 'set-confirm')?.cwd).toBe('/work')
+  expect(await text(ui, /^밖으로 나갈 때 물어보기/)).toBe('밖으로 나갈 때 물어보기  끔')
+  expect(await labelOf(ui, 'gear-switch-btn-deploy-site')).toBe('켜기')
+  expect(await labelOf(ui, 'gear-open-deploy-site')).toBe(`▾ ${cutLine(SWITCH_DOES, 34)}`)
+  expect((await drawnText($)).split(' · 묻지 않음').length - 1).toBe(2)
+  expect(await drawnText($)).not.toContain('물어보기를')
+
+  kit.proc.stdout = SWITCH_ASKS
+  kit.extra['scv/gears/INDEX.tsv'] = SWITCH_INDEX
+  await ui.press({ key: 'gear-switch-btn-deploy-site' })
+  await settle()
+  expect(kit.gearCalls).toEqual(['run set-confirm deploy-site none', 'run set-confirm deploy-site ask'])
+  expect(await text(ui, /^밖으로 나갈 때 물어보기/)).toBe('밖으로 나갈 때 물어보기  켬')
+  expect(await labelOf(ui, 'gear-switch-btn-deploy-site')).toBe('끄기')
+  expect((await drawnText($)).split(' · 묻지 않음').length - 1).toBe(1)
+  await ui.unmount()
+})
+
+test('gear-switch T7 스위치가 없거나 글만 있는 경우 — 밖으로 나가지 않는 기어 · 명령이 없는 본체 · 돌고 있는 기어 · 보는 세션', async ($, on) => {
+  const base = { isOutward: true, isConfirmOff: false, hasCommand: true, isBusy: false, isViewer: false }
+  expect(gearSwitchOf(base)).toEqual({ kind: 'button', line: '밖으로 나갈 때 물어보기  켬', label: '끄기', to: 'none' })
+  expect(gearSwitchOf({ ...base, isConfirmOff: true })).toEqual({ kind: 'button', line: '밖으로 나갈 때 물어보기  끔', label: '켜기', to: 'ask' })
+  expect(gearSwitchOf({ ...base, isOutward: false })).toEqual({ kind: 'none' })
+  expect(gearSwitchOf({ ...base, hasCommand: false })).toEqual({ kind: 'text', line: '밖으로 나갈 때 물어보기  켬' })
+  expect(gearSwitchOf({ ...base, isViewer: true, isConfirmOff: true })).toEqual({ kind: 'text', line: '밖으로 나갈 때 물어보기  끔' })
+  expect(gearSwitchOf({ ...base, isBusy: true })).toEqual({ kind: 'none' })
+
+  // (가) a gear that does not reach outside: no switch, its row has 지우기 alone
+  const kit = switchKit(on)
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'gears-all' })
+  await ui.press({ key: 'gear-open-tidy-up' })
+  expect(await text(ui, /^밖으로 나갈 때 물어보기/)).toBeUndefined()
+  expect(await has(ui, 'gear-switch-btn-tidy-up')).toBe(false)
+  expect(await labelOf(ui, 'gear-remove-tidy-up')).toBe('지우기')
+  await ui.press({ key: 'gear-open-tidy-up' })
+
+  // (다) running: no switch row, no 지우기, the line of the run and nothing to press
+  runFolder(kit, 'cccc0003', { name: 'deploy-site\n', steps: 'tooth\tbuild\ntooth\tswap\ntooth\tcheck-url\n', at: '2' })
+  await ui.unmount()
+  await start($)
+  const ui2 = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui2.press({ key: 'gear-open-deploy-site' })
+  expect(await text(ui2, /^지금:/)).toBe('지금: 2/3 swap — 서버의 판을 바꾼다')
+  expect(await text(ui2, /^밖으로 나갈 때 물어보기/)).toBeUndefined()
+  expect(await has(ui2, 'gear-switch-btn-deploy-site')).toBe(false)
+  expect(await has(ui2, 'gear-remove-deploy-site')).toBe(false)
+  await ui2.unmount()
+  expect(kit.gearCalls).toHaveLength(0)
+})
+
+test('gear-switch T7b 명령이 없는 본체 — 글은 있고 단추는 없다', async ($, on) => {
+  const kit = switchKit(on, { gearSh: NO_SWITCH_SH })
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'gear-open-deploy-site' })
+  expect(await text(ui, /^밖으로 나갈 때 물어보기/)).toBe('밖으로 나갈 때 물어보기  켬')
+  expect(await has(ui, 'gear-switch-btn-deploy-site')).toBe(false)
+  expect(await labelOf(ui, 'gear-remove-deploy-site')).toBe('지우기')
+  await ui.press({ key: 'gear-open-deploy-site' })
+  await ui.press({ key: 'gear-open-deploy-quiet' })
+  expect(await text(ui, /^밖으로 나갈 때 물어보기/)).toBe('밖으로 나갈 때 물어보기  끔')
+  expect(kit.gearCalls).toHaveLength(0)
+  await ui.unmount()
+})
+
+test('gear-switch T7c 보는 세션 — 글은 보이고 단추도 ACT 도 없다', async ($, on) => {
+  const env = await startViewer($, on)
+  await hostSends($, FLOW_HOST({}, { gearsText: SWITCH_INDEX, gearActs: ['drop', 'remove', 'set-confirm'], gearFlows: { 'deploy-site': 'build | swap | check-url', 'deploy-quiet': 'build | swap' } }))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'gear-open-deploy-site' })
+  expect(await text(ui, /^밖으로 나갈 때 물어보기/)).toBe('밖으로 나갈 때 물어보기  켬')
+  expect(await has(ui, 'gear-switch-btn-deploy-site')).toBe(false)
+  await ui.press({ key: 'gear-open-deploy-site' })
+  await ui.press({ key: 'gear-open-deploy-quiet' })
+  expect(await text(ui, /^밖으로 나갈 때 물어보기/)).toBe('밖으로 나갈 때 물어보기  끔')
+  expect(await has(ui, 'gear-switch-btn-deploy-quiet')).toBe(false)
+  expect(actsOf(env)).toHaveLength(0)
+  expect(env.gearCalls).toHaveLength(0)
+  await ui.unmount()
+})
+
+test('gear-switch T8 본체가 거절하면 까닭 한 줄이 나오고 스위치는 그대로다', async ($, on) => {
+  const kit = switchKit(on)
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'gear-open-deploy-site' })
+  kit.procEnd.exitCode = 1
+  kit.procEnd.stderr = 'GEAR_ERROR: 돌고 있는 기어다\n'
+  await ui.press({ key: 'gear-switch-btn-deploy-site' })
+  await settle()
+  expect(kit.gearCalls).toEqual(['run set-confirm deploy-site none'])
+  expect(await ui.findAll({ type: 'Text', text: /^바꾸지 못함/ })).toHaveLength(1)
+  expect(await text(ui, /^바꾸지 못함/)).toBe('바꾸지 못함 — 돌고 있는 기어다')
+  expect(await text(ui, /^밖으로 나갈 때 물어보기/)).toBe('밖으로 나갈 때 물어보기  켬')
+  expect(await labelOf(ui, 'gear-switch-btn-deploy-site')).toBe('끄기')
+  await ui.unmount()
+})
+
+test('gear-switch T9 도는 중의 겹치는 줄 — 표시 줄과 SCV 의 GEAR_NO_CONFIRM 줄은 없고, 오류 마지막 다섯 줄과 돌려준 값은 그대로', async ($, on) => {
+  const teeth = gearFlowOf(FLOW_INDEX, DEPLOY_GEAR, 'sample-deploy', parseRunSteps(DEPLOY_STEPS))
+  const running = flowStates(teeth, gearRunRows([fileOf('aaaa0001', { name: 'sample-deploy\n', steps: DEPLOY_STEPS, at: '2' }, { atMs: FLOW_NOW - 12_000 })])[0]!, null)
+  expect(flowNowLine(running, { elapsedMs: 12_000, ended: null })?.note).toBeNull()
+  expect(flowNowLine(running, { elapsedMs: 12_000, ended: null })?.text).toBe('지금: 2/5 verify — 결과물을 검사한다 · 12초')
+  const lines = ['실행 중', 'GEAR_NO_CONFIRM: 3/4 swap — 새 서버로 교체', 'https://sample.test/']
+  expect(gearOutLines(lines, { hasNow: false, isEndedWithRow: false, isFailed: false })).toEqual(['실행 중', 'https://sample.test/'])
+  expect(gearOutLines(lines, { hasNow: true, isEndedWithRow: false, isFailed: false })).toEqual(['https://sample.test/'])
+  expect(gearOutLines(lines, { hasNow: true, isEndedWithRow: true, isFailed: false })).toEqual([])
+  const failed = ['실행 중', 'GEAR_NO_CONFIRM: 3/4 swap — 새 서버로 교체', 'GEAR_ERROR: 3단계 swap — 종료 코드 1', 'e1', 'e2', 'e3', 'e4', 'e5', 'e6']
+  expect(gearOutLines(failed, { hasNow: true, isEndedWithRow: false, isFailed: true })).toEqual(['e2', 'e3', 'e4', 'e5', 'e6'])
+  // the judgment step keeps its note
+  const judging = flowStates(teeth, gearRunRows([fileOf('aaaa0001', { name: 'sample-deploy\n', steps: DEPLOY_STEPS, at: '3' }, { atMs: FLOW_NOW - 400 })])[0]!, null)
+  expect(flowNowLine(judging, { elapsedMs: 400, ended: null })?.note).toBe('Claude 가 앞 단계 결과를 읽는 중')
+
+  // the pane's own run: SCV's line is not drawn, what the run gave back is
+  const kit = switchKit(on)
+  kit.spawnPlans.push({ pieces: ['GEAR_NO_CONFIRM: 3/3 check-url — 주소 확인\n', 'https://sample.test/\n'], code: 0 })
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'gear-run-pre-release' })
+  await settle()
+  const drawn = await drawnText($)
+  expect(drawn).not.toContain('GEAR_NO_CONFIRM')
+  expect(drawn).not.toContain('표시:')
+  expect(drawn).toContain('돌려준 값:')
+  expect(drawn).toContain('│ https://sample.test/')
+  await ui.unmount()
+})
+
+const switchIn = async ($: Engine, on: On, settings: string, want: readonly string[]) => {
+  switchKit(on, { settings })
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'gear-open-deploy-site' })
+  const drawn = await drawnText($)
+  for (const piece of want) expect(drawn).toContain(JSON.stringify(piece))
+  await ui.unmount()
+}
+
+test('gear-switch T10 영어로 볼 때 스위치 줄 · 단추 · 꼬리표의 글이 영어로 나온다', async ($, on) => {
+  await switchIn($, on, EN, ['Ask before reaching outside  on', 'Turn off', ' · not asked'])
+})
+
+test('gear-switch T10b 일본어로 볼 때 스위치 줄 · 단추 · 꼬리표의 글이 일본어로 나온다', async ($, on) => {
+  await switchIn($, on, JA, ['外に出る前に聞く  オン', 'オフにする', ' · 聞かない'])
+})
+
+// ── after pane 0.19.0: step signals settle — 확인 기다림 · behind work that ended · quiet open steps · follow by name ─────────
+import {
+  QUIET_OPEN_MS,
+  applySignal as applySignalBy,
+  behindEndNoticeText,
+  countLine as countLineOf,
+  endedBehindSteps,
+  nextBehindMemory,
+  progressMarks,
+  quietOpenSteps,
+  rematchAll,
+  rematchSignals,
+  reviewLookLine,
+  reviewNoticeText,
+  reviewStepsOf,
+  signalAnswer as signalAnswerOf,
+} from './model'
+import type { StepSignal } from '../types'
+
+const SIX = ['a — `fa`', 'b — `fb`', 'c — `fc`', 'd — `fd`', 'e — `fe`', 'f — `ff`']
+const sg = (step: number, state: StepSignal['state'], at: number, more: Partial<StepSignal> = {}): StepSignal => ({ plan: 'a', step, state, note: '', at, ...more })
+const marksOf = (steps: string[], signals: StepSignal[]) => {
+  const parsed = parsePlan({ slug: 'a', ...plan({ title: 'p', status: 'in_progress', steps }) })
+
+  return mergeMarks(parsed, rematchSignals(parsed, signals)).steps.map(step => step.mark)
+}
+
+test('step-settle T1 확인 기다림 신호 — 메모가 있으면 받고, 없거나 끝난 단계면 거절한다', async ($, on) => {
+  const { store } = engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: FIVE }) })
+  await start($)
+  await signal($, 1, 'done')
+  await signal($, 3, 'doing')
+  expect((await signal($, 3, 'review', '설정 화면 영상 보냄')).deny).toBeUndefined()
+  expect((await signal($, 3, 'review')).deny).toBe('확인 기다림에는 무엇을 볼지(note)가 필요합니다')
+  expect((await signal($, 1, 'review', '영상 보냄')).deny).toContain('1단계는 이미 끝났습니다')
+  const saved = (store.get('signals:/work') as { step: number; state: string; note: string }[]).find(one => one.step === 3)
+  expect(saved).toMatchObject({ state: 'review', note: '설정 화면 영상 보냄' })
+  expect(checkSignal({ plan: 'a', step: 3, state: 'review', note: ' ' }, [parsePlan({ slug: 'a', ...plan({ title: 'p', status: 'in_progress', steps: FIVE }) })], [])).toEqual({ isOk: false, reason: '확인 기다림에는 무엇을 볼지(note)가 필요합니다' })
+})
+
+test('step-settle T2 확인 기다림 단계는 확인 필요로 빠지지 않고, 제 모습과 한 줄 요약에 따로 선다', async ($, on) => {
+  const HOUR = 60 * 60_000
+  const parsed = parsePlan({ slug: 'a', ...plan({ title: 'p', status: 'in_progress', steps: FIVE }) })
+  const reviewed = [sg(3, 'review', 0, { note: '설정 화면 영상 보냄' }), sg(4, 'doing', 2 * HOUR)]
+  const stale = (signals: StepSignal[]) => staleStepsOf({ plan: mergeMarks(parsed, signals), signals, notes: new Map(), now: 4 * HOUR, offsetMinutes: 0, behind: [] }).map(one => one.step)
+  expect(stale(reviewed)).toEqual([])
+  // the same place with the step only started: the step to confirm, as before
+  expect(stale([sg(3, 'doing', 0), sg(4, 'doing', 2 * HOUR)])).toEqual([3])
+  const stages = deriveStages(mergeMarks(parsed, reviewed)).stages
+  expect(stages.map(stage => stage.state)).toEqual(['waiting', 'waiting', 'review', 'doing', 'waiting'])
+  expect(stages[2]?.note).toBe('설정 화면 영상 보냄')
+  const line = countLineOf(stages, [])
+  expect(line).toBe('완료 0 · 진행 1 · 확인 기다림 1 · 막힘 0 · 대기 3 — 단계를 누르면 자세히')
+  expect(line).not.toContain('확인 필요')
+  expect(reviewLookLine('설정 화면 영상 보냄')).toBe('볼 것: 설정 화면 영상 보냄')
+  expect(reviewLookLine('')).toBe('')
+
+  engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: FIVE }) })
+  await start($)
+  await signal($, 1, 'done')
+  await signal($, 2, 'done')
+  await signal($, 3, 'doing')
+  await signal($, 3, 'review', '설정 화면 영상 보냄')
+  await signal($, 4, 'doing')
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await text(ui, /^완료 \d/)).toBe('완료 2 · 진행 1 · 확인 기다림 1 · 막힘 0 · 대기 1 — 단계를 누르면 자세히')
+  expect(await text(ui, /^볼 것:/)).toBe('볼 것: 설정 화면 영상 보냄')
+  expect(await text(ui, /^확인 기다림/)).toBe('확인 기다림')
+  await ui.unmount()
+})
+
+test('step-settle T3 확인 기다림의 글 — 일하는 도중에는 묻지 말고 계속, 계획의 끝에서는 끝 질문 한 번에. 5개까지만 이름을 댄다', async ($, on) => {
+  const step = (n: number) => ({ step: n, name: `단계 ${n}` })
+  const twoAndSix = [
+    { slug: 'a', steps: [1, 2].map(step), remaining: 3 },
+    { slug: 'b', steps: [1, 2, 3, 4, 5, 6].map(step), remaining: 1 },
+  ]
+  const mid = reviewNoticeText(twoAndSix)
+  expect(mid).toContain('a 1단계 · a 2단계 · b 1단계 · b 2단계 · b 3단계 외 3개')
+  expect(mid).toContain('묻지 말고 계속')
+  expect(mid).toContain('이 메시지가 그 단계를 말할 때만')
+  expect(mid).toContain('done 또는 doing')
+  for (const asking of ['물어', '물으', '확인받']) expect(mid).not.toContain(asking)
+  const end = reviewNoticeText(twoAndSix.map(one => ({ ...one, remaining: 0 })))
+  expect(end).toContain('끝 질문에서 한 번에 확인받고')
+  expect(end).toContain('외 3개')
+  expect(end).not.toContain('묻지 말고')
+  expect(reviewNoticeText([{ slug: 'a', steps: [], remaining: 2 }])).toBeNull()
+  expect(reviewNoticeText([])).toBeNull()
+  expect(signalAnswerOf({ plan: 'a', step: 3, state: 'review' }, undefined)).toContain('다음 단계로 계속')
+  expect(signalAnswerOf({ plan: 'a', step: 3, state: 'doing' }, undefined)).not.toContain('계속')
+
+  // what the message gets, from the plan's stages: a plan with steps left, then one at its end
+  const parsed = parsePlan({ slug: 'a', ...plan({ title: 'p', status: 'in_progress', steps: ['a', 'b', 'c'] }) })
+  const found = (signals: StepSignal[]) => reviewStepsOf(parsed, deriveStages(mergeMarks(parsed, signals)).stages)
+  expect(found([sg(1, 'done', 0), sg(2, 'review', 1, { note: '영상' })])).toEqual({ slug: 'a', steps: [{ step: 2, name: 'b' }], remaining: 1 })
+  expect(found([sg(1, 'done', 0), sg(2, 'review', 1, { note: '영상' }), sg(3, 'done', 2)]).remaining).toBe(0)
+
+  engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: FIVE }) })
+  on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'base', scope: 'shared' as const }] }))
+  await start($)
+  await signal($, 1, 'done')
+  expect((await $.prompt.compose(COMPOSE)).sections.map(section => section.id)).not.toContain('scv-dashboard:steps-in-review')
+  await signal($, 2, 'review', '영상 보냄')
+  const added = (await $.prompt.compose(COMPOSE)).sections.find(section => section.id === 'scv-dashboard:steps-in-review')
+  expect(added?.scope).toBe('session')
+  expect(added?.text).toContain('a 2단계')
+  expect(added?.text).toContain('묻지 말고 계속')
+})
+
+test('step-settle T4 뒤 일이 끝난 단계 — 끝났는데 아직 진행 중일 때만 한 줄이 실린다', () => {
+  const at4 = { plan: 'a', step: 4 }
+  const doing = [sg(4, 'doing', 0, { background: true })]
+  expect(endedBehindSteps([at4], [], doing)).toEqual([at4])
+  expect(endedBehindSteps([at4], [at4], doing)).toEqual([])
+  for (const state of ['done', 'blocked', 'review'] as const) expect(endedBehindSteps([at4], [], [...doing, sg(4, state, 1, { note: '메모' })])).toEqual([])
+  expect(endedBehindSteps([at4, at4], [], doing)).toEqual([at4])
+  // the memory keeps an ended step until it is reported, and takes up the steps owning work now
+  expect(nextBehindMemory([at4], [], doing)).toEqual([at4])
+  expect(nextBehindMemory([at4], [{ plan: 'a', step: 5 }], [...doing, sg(5, 'doing', 0, { background: true })])).toEqual([{ plan: 'a', step: 5 }, at4])
+  expect(nextBehindMemory([at4], [], [...doing, sg(4, 'done', 1)])).toEqual([])
+  const text = behindEndNoticeText([at4])
+  expect(text).toContain('a 4단계')
+  expect(text).toContain('뒤 일이 끝났으면 결과를 읽고')
+  expect(text).toContain('done · blocked · review')
+  expect(behindEndNoticeText([])).toBeNull()
+})
+
+test('step-settle T5 신호의 답에 소식 없는 열린 단계가 실린다 — 30분 넘은 이 세션의 것만, 신호는 언제나 받는다', async ($, on) => {
+  const MIN = 60_000
+  const kit = engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: SIX }) })
+  await start($)
+  kit.clock.at = 1_000_000
+  await signal($, 2, 'doing')
+  // another session's step and a step behind the conversation stay out of the answer
+  const stored = kit.store.get('signals:/work') as StepSignal[]
+  kit.store.set('signals:/work', [...stored, sg(3, 'doing', 1_000_000 - 90 * MIN, { by: 'other-session' }), sg(6, 'doing', 1_000_000 - 60 * MIN, { by: 'local-id', background: true })])
+  await start($)
+  kit.clock.at = 1_000_000 + 31 * MIN
+  const late = await signal($, 5, 'doing')
+  expect(late.deny).toBeUndefined()
+  expect(String(late.result)).toContain('소식 없는 열린 단계: 2단계가 31분 전 시작 뒤 소식 없음')
+  expect(String(late.result)).toContain('끝났으면 done · 사람을 기다리면 review · 못 가면 blocked · 같이 하는 중이면 그대로')
+  expect(String(late.result)).not.toContain('3단계가')
+  expect(String(late.result)).not.toContain('6단계가')
+  kit.clock.at = 1_000_000 + 29 * MIN
+  kit.store.set('signals:/work', (kit.store.get('signals:/work') as StepSignal[]).filter(one => one.step !== 5))
+  await start($)
+  const early = await signal($, 5, 'doing')
+  expect(String(early.result)).not.toContain('소식 없는')
+  expect(quietOpenSteps([sg(2, 'doing', 0, { by: 's' })], 's', QUIET_OPEN_MS)).toEqual([{ plan: 'a', step: 2, ageMs: QUIET_OPEN_MS }])
+  expect(quietOpenSteps([sg(2, 'doing', 0, { by: 's' })], 's', QUIET_OPEN_MS - 1)).toEqual([])
+  expect(quietOpenSteps([sg(2, 'doing', 0, { by: 's' })], null, QUIET_OPEN_MS)).toEqual([])
+  expect(quietOpenSteps([sg(2, 'doing', 0, { by: 's' }), sg(2, 'done', 1, { by: 's' })], 's', QUIET_OPEN_MS * 3)).toEqual([])
+})
+
+test('step-settle T6 여러 단계를 나란히 시작해도 거절하지 않는다 — 소식 없는 앞 단계가 있어도', async ($, on) => {
+  const kit = engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: SIX }) })
+  await start($)
+  kit.clock.at = 1_000_000
+  await signal($, 2, 'doing')
+  kit.clock.at = 1_000_000 + 60 * 60_000
+  for (const step of [3, 4, 5]) expect((await signal($, step, 'doing')).deny).toBeUndefined()
+  const open = (kit.store.get('signals:/work') as StepSignal[]).filter(one => one.state === 'doing').map(one => one.step)
+  expect(open.sort()).toEqual([2, 3, 4, 5])
+})
+
+test('step-settle T7 계획 가운데에 단계를 넣거나 지워도 신호가 제 단계에 붙는다', () => {
+  const signals = [sg(2, 'done', 0, { name: 'B', total: 4 }), sg(3, 'doing', 1, { name: 'C', total: 4 })]
+  // (가) a step put between A and B
+  expect(marksOf(['A', 'X', 'B', 'C', 'D'], signals)).toEqual([undefined, undefined, 'done', 'doing', undefined])
+  // (나) B removed: its signal sticks to no step, C's follows
+  expect(marksOf(['A', 'C', 'D'], signals)).toEqual([undefined, 'doing', undefined])
+  // (다) C only reworded, the count unchanged: the number is kept
+  expect(marksOf(['A', 'B', "C'", 'D'], signals)).toEqual([undefined, 'done', 'doing', undefined])
+  const parsed = (steps: string[]) => parsePlan({ slug: 'a', ...plan({ title: 'p', status: 'in_progress', steps }) })
+  for (const steps of [['A', 'X', 'B', 'C', 'D'], ['A', 'C', 'D'], ['A', 'B', "C'", 'D']]) expect(rematchSignals(parsed(steps), signals)).toHaveLength(2)
+  expect(rematchSignals(parsed(['A', 'C', 'D']), signals).map(one => one.step)).toEqual([0, 2])
+  // another plan's signals are left alone, and every plan of a list is followed
+  const other = { ...sg(2, 'done', 0, { name: 'B', total: 4 }), plan: 'z' }
+  expect(rematchSignals(parsed(['A', 'X', 'B', 'C', 'D']), [other])).toEqual([other])
+  expect(rematchAll([parsed(['A', 'X', 'B', 'C', 'D'])], signals).map(one => one.step)).toEqual([3, 4])
+})
+
+test('step-settle T8 단계 이름이 없는 옛 신호는 지금처럼 번호로 붙는다', () => {
+  const old = [sg(2, 'done', 0), sg(3, 'doing', 1)]
+  expect(marksOf(['A', 'X', 'B', 'C', 'D'], old)).toEqual([undefined, 'done', 'doing', undefined, undefined])
+  const parsed = parsePlan({ slug: 'a', ...plan({ title: 'p', status: 'in_progress', steps: ['A', 'B', 'C'] }) })
+  expect(rematchSignals(parsed, old)).toEqual(old)
+})
+
+test('step-settle T9 새 신호에는 단계 이름과 단계 수가 적힌다 — 열린 단계의 시작 시각은 이어진다', async ($, on) => {
+  const first = applySignalBy([], { plan: 'a', step: 2, state: 'doing', name: 'B', total: 5 }, 10)
+  const second = applySignalBy(first, { plan: 'a', step: 2, state: 'done', name: 'B', total: 5 }, 20)
+  expect(first[0]).toMatchObject({ name: 'B', total: 5, at: 10 })
+  expect(second[0]).toMatchObject({ name: 'B', total: 5, at: 20, startedAt: 10 })
+  expect(applySignalBy([], { plan: 'a', step: 2, state: 'doing' }, 10)[0]).toEqual({ plan: 'a', step: 2, state: 'doing', note: '', at: 10 })
+
+  const { store } = engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: SIX }) })
+  await start($)
+  await signal($, 2, 'doing')
+  expect(store.get('signals:/work')).toEqual([{ plan: 'a', step: 2, state: 'doing', note: '', at: 1_000_000, by: 'local-id', name: 'b', total: 6 }])
+})
+
+test('step-settle T10 계획의 진행 줄 "확인 기다림"도 같은 상태로 읽는다 — 옛 줄은 그대로', async ($, on) => {
+  const planText = [
+    '---', 'title: a', 'status: in_progress', '---', '',
+    '## Suggested path', '', '1. 하나', '2. 둘', '3. 셋', '4. 넷', '',
+    '## 변경 이력', '',
+    '- **2026-11-09 진행** — 1단계 시작: a',
+    '- **2026-11-09 진행** — 1단계 끝: a',
+    '- **2026-11-09 진행** — 3단계 확인 기다림: 영상 보냄',
+    '- **2026-11-09 진행** — 4단계 시작: 측정',
+    '',
+    '## Links', '',
+  ].join('\n')
+  expect([...progressMarks(planText)]).toEqual([[1, 'done'], [3, 'review'], [4, 'doing']])
+  expect(progressNotes(planText).get(3)).toEqual({ mark: 'review', day: '11-09', note: '영상 보냄' })
+  const [parsed] = parsePlans([{ slug: 'p', planText, testsText: '' }])
+  expect(parsed!.steps.map(step => step.mark)).toEqual(['done', undefined, 'review', 'doing'])
+  const found = staleStepsOf({ plan: parsed!, signals: [], notes: progressNotes(planText), now: Date.UTC(2026, 11, 3), offsetMinutes: 0, behind: [] })
+  // the review step is never one to confirm; the last step has no later one that moved on
+  expect(found).toEqual([])
+  expect(deriveStages(parsed!, [3]).stages.map(stage => stage.state)).toEqual(['done', 'waiting', 'review', 'doing'])
+
+  engine(on, { p: { planText, testsText: '' } })
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await text(ui, /^볼 것:/)).toBe('볼 것: 영상 보냄')
+  expect(await text(ui, /^완료 \d/)).toContain('확인 기다림 1')
   await ui.unmount()
 })
