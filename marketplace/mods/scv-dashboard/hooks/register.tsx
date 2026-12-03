@@ -345,8 +345,20 @@ import {
   submitWithGear,
   usedGear,
   MIRROR_ACTS,
+  MIRROR_ACTS_COMPACT,
   MIRROR_ACTS_LANG,
   MIRROR_ACTS_MIN,
+  COMPACT_ROW,
+  COMPACT_STEP,
+  actLabel,
+  compactBeforeClear,
+  compactEnvValue,
+  compactOf,
+  compactRowOf,
+  compactSaveArgv,
+  compactStep,
+  compactWishFromSettings,
+  parseCompact,
   fromMirrorLine,
   isActText,
   parseAct,
@@ -363,7 +375,7 @@ import {
   wordsRemoveCommand,
   wordsSaid,
 } from './model'
-import type { AskMode, BranchNow, ClearKept, Talk, Visual, Gallery, GalleryItem, GalleryOpened, GalleryPublished, GalleryWire, ConfirmStop, Flight, FlowEnd, FlowScene, GearRunRow, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
+import type { AskMode, BranchNow, ClearKept, CompactState, Talk, Visual, Gallery, GalleryItem, GalleryOpened, GalleryPublished, GalleryWire, ConfirmStop, Flight, FlowEnd, FlowScene, GearRunRow, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
 
 const PANE = 'scv-dashboard'
 const TITLE = 'SCV'
@@ -850,6 +862,13 @@ const since = atom({ plugin: 'scv-dashboard', key: 'since' } as const, null as S
 const limits = atom({ plugin: 'scv-dashboard', key: 'limits' } as const, [] as UsageLimit[])
 // How full the context window is, 0 to 100, from the same free usage read; null before the first reply.
 const contextFill = atom({ plugin: 'scv-dashboard', key: 'contextFill' } as const, null as number | null)
+// The tokens in the context window and the window's own size, from that same read; null while either is unknown.
+const contextSize = atom({ plugin: 'scv-dashboard', key: 'contextSize' } as const, null as { tokens: number; window: number } | null)
+// Claude Code's own compaction as last read (null: not read yet, or an engine that gives no breakdown), and what
+// the last press in its row came to. compactWrite.tail: the presses of the row, each after the one before it.
+const compact = atom({ plugin: 'scv-dashboard', key: 'compact' } as const, null as CompactState | null)
+const compactNote = atom({ plugin: 'scv-dashboard', key: 'compactNote' } as const, null as string | null)
+const compactWrite = { tail: Promise.resolve() as Promise<unknown> }
 const mirror = atom({ plugin: 'scv-dashboard', key: 'mirror' } as const, null as Mirror | null)
 const viewers = atom({ plugin: 'scv-dashboard', key: 'viewers' } as const, {} as Viewers)
 // The word dictionary card: what SCV's command said after the last save or removal, and how the person left the card.
@@ -1400,13 +1419,16 @@ const agentStatus = async ($: Api, id: string): Promise<string | undefined> => {
 const nowAnswer = async ($: Api) => {
   const shot = await read($, snapshot)
   const where = await read($, place)
-  const context = contextLine((await read($, contextFill)) ?? null)
+  const size = await read($, contextSize)
+  const context = contextLine((await read($, contextFill)) ?? null, size?.tokens ?? null, size?.window ?? null)
+  const compactNow = await read($, compact)
 
   return nowText({
     version: versionText(await read($, versions)),
     plan: nowPlanOf(parsePlans(shot.plans), await read($, chosen), ownSignals(rematchAll(parsePlans(shot.plans), await read($, signals)), (await read($, sessionsSeen)).own)),
     context,
     light: context ? lightLabel(await read($, light)) : null,
+    compact: compactNow ? compactRowOf(compactNow, await read($, light), null, { hasControls: false, hasSettings: false, language: null }).label : null,
     folder: shot.root ? shortPath(shot.root, where.home) : null,
     branch: where.branch?.name ?? null,
   })
@@ -1465,6 +1487,8 @@ const checkUsage = async ($: Api, at: number) => {
   const windows: UsageLimit[] = (usage?.rateLimits ?? []).map(limit => ({ kind: limit.kind, percentUsed: limit.percentUsed, ...(limit.resetsAt ? { resetsAt: limit.resetsAt } : {}) }))
   await update($, limits, () => windows)
   await update($, contextFill, () => (typeof usage?.context?.percent === 'number' ? usage.context.percent : null))
+  const size = typeof usage?.context?.tokens === 'number' && typeof usage.context.window === 'number' ? { tokens: usage.context.tokens, window: usage.context.window } : null
+  await update($, contextSize, was => (was?.tokens === size?.tokens && was?.window === size?.window ? was : size))
   if (!windows.some(limit => limit.percentUsed >= 90)) return
   const kept = await $.store.get('usageAlerted').catch(() => undefined)
   const due = usageAlerts(windows, Array.isArray(kept) ? (kept as string[]) : [], offsetAt(at))
@@ -1631,6 +1655,80 @@ const setLight = async ($: Api, change: (one: LightSettings) => LightSettings) =
   await lightWrite.tail
   lightWrite.pending -= 1
 }
+
+// ── context compaction (after 0.19.0): Claude Code's own auto-compact, read, switched and moved ──────────────
+
+// The environment variable that settles the compaction window for the running session, read and written here only
+// (its name is spelled at each call, as the engine asks). An engine with no such call answers nothing.
+const compactEnvNow = async ($: Api) => (async () => $.env.get('CLAUDE_CODE_AUTO_COMPACT_WINDOW'))().catch(() => undefined)
+const setCompactEnv = async ($: Api, value: string | undefined): Promise<{ deny?: string }> =>
+  (async () => $.env.set('CLAUDE_CODE_AUTO_COMPACT_WINDOW', value))().catch((error: unknown) => ({ deny: String(error) }))
+
+// Reads Claude Code's compaction as it stands: the window by category (the engine counts it on this machine, which
+// is not free — so only at a session's start, when a turn ends and after a press in the row, never on the refresh
+// timer) and the /config rows. An engine that gives neither leaves the row at '읽지 못함'. A viewer session keeps
+// what its working session sent.
+const readCompact = async ($: Api) => {
+  if (await read($, mirror)) return
+  const usage = await (async () => $.session.usage({ breakdown: 'summary' }))().catch(() => undefined)
+  const rows = await (async () => $.config.list())().catch(() => undefined)
+  const next = compactOf(usage, rows)
+  await update($, compact, was => (JSON.stringify(was) === JSON.stringify(next) ? was : next))
+}
+
+// The mark the pane saved for this project — only where the project keeps its settings in a file SCV's command writes.
+const compactWish = (shot: Pick<Snapshot, 'core' | 'settingsText'>) => (lightInFile(shot) ? compactWishFromSettings(shot.settingsText) : null)
+
+// At a session's start the saved mark goes back into the environment — only while the variable is empty: a value
+// already there is the pane's own from before, or the person's, and is left as it is. Then the first read.
+const startCompact = async ($: Api) => {
+  if (await read($, mirror)) return
+  await update($, compactNote, () => null)
+  const to = compactEnvValue(compactWish(await read($, snapshot)), await compactEnvNow($))
+  if (to.do === 'set') await setCompactEnv($, to.value)
+  await readCompact($)
+}
+
+// One press of the row after another: each begins when the one before it is over, with the state as it then stands.
+const inCompactTurn = async (press: () => Promise<void>) => {
+  const job = compactWrite.tail.then(press)
+  compactWrite.tail = job.catch(() => undefined)
+  await compactWrite.tail
+}
+
+// 끄기 · 켜기: Claude Code's own /config row, changed as its menu would change it (no settings file is written
+// here). A refusal leaves the row as it was and its reason shows on one line; switched off, one line says so (the
+// row then shows no more than '꺼짐'). Then the row is read again.
+const switchCompact = ($: Api, isOn: boolean) =>
+  inCompactTurn(async () => {
+    const now = await read($, compact)
+    if (!now || now.isLocked || now.isOn === isOn) return
+    const set = await (async () => $.config.set({ key: COMPACT_ROW, value: isOn }))().catch((error: unknown) => ({ deny: String(error) }))
+    await update($, compactNote, () => (typeof set.deny === 'string' ? `바꾸지 못함 — ${cutLine(set.deny, 160)}` : isOn ? null : actLabel({ do: 'compactSwitch', isOn })))
+    await readCompact($)
+  })
+
+// ◀ ▶ · 기본값으로 (to: the mark to end at from the state as it stands; null: the saved mark forgotten). The project's
+// SCV settings first, then the running session's environment variable, then a fresh read — in that order, so a mark
+// that could not be saved never reaches the session. Nothing is written where the row has no ◀ ▶ (the person's own
+// variable settled the mark, compaction is off, the project keeps no settings file) or the press changes nothing.
+const moveCompact = ($: Api, to: (now: CompactState) => number | null) =>
+  inCompactTurn(async () => {
+    const now = await read($, compact)
+    const shot = await read($, snapshot)
+    const core = shot.core
+    const was = compactWish(shot)
+    if (!now || !core || compactRowOf(now, await read($, light), was, { hasControls: true, hasSettings: lightInFile(shot) !== null, language: null }).step === null) return
+    const next = to(now)
+    if (next === null ? was === null : next === now.mark) return
+    const ran = await $.process.run(compactSaveArgv(core, next), { ...(shot.cwd ? { cwd: shot.cwd } : {}), timeoutMs: 15_000 }).catch(() => undefined)
+    if (ran?.exitCode !== 0) return void (await update($, compactNote, () => LIGHT_UNSAVED))
+    const env = compactEnvValue(next, await compactEnvNow($), was)
+    const set: { deny?: string } = env.do === 'keep' ? {} : await setCompactEnv($, env.do === 'set' ? env.value : undefined)
+    await update($, compactNote, () => (typeof set.deny === 'string' ? `바꾸지 못함 — ${cutLine(set.deny, 160)}` : null))
+    await refresh($)
+    await readCompact($)
+  })
 
 // ── the word dictionary (after 0.5.0) ──────────────────────────────────────────────
 
@@ -1935,6 +2033,10 @@ const mirrorState = async ($: Api) => ({
   since: await read($, since),
   limits: await read($, limits),
   contextFill: await read($, contextFill),
+  // After 0.19.0: the tokens beside the fill, and Claude Code's compaction as read here with what the last press came to.
+  contextSize: await read($, contextSize),
+  compact: await read($, compact),
+  compactNote: await read($, compactNote),
   place: await read($, place),
   hostName: sessionName(await sessionFiles($), await $.session.id()),
   inView: (await planInView($))?.slug ?? null,
@@ -1982,6 +2084,7 @@ const takeControls = async ($: Api, state: Partial<MirrorState>) => {
   await update($, paneNote, () => textOrNull(state.paneNote))
   await update($, toggleNote, () => textOrNull(state.toggleNote))
   await update($, wordsNote, () => textOrNull(state.wordsNote))
+  await update($, compactNote, () => textOrNull(state.compactNote))
   await update($, gearRuns, () => (isRecord(state.gearRuns) ? (state.gearRuns as Record<string, GearRun>) : {}))
   await update($, gearForms, () => (isRecord(state.gearForms) ? (state.gearForms as Record<string, GearForm>) : {}))
   await update($, gearAsks, () => ({ index: state.snapshot?.gearsText ?? null, byName: isRecord(state.gearAsks) ? (state.gearAsks as Record<string, string>) : {} }))
@@ -2016,6 +2119,8 @@ const dropControls = async ($: Api, isOwnAgain: boolean) => {
   await update($, toggleNote, () => null)
   await update($, wordsNote, () => null)
   await update($, lightSaid, () => null)
+  await update($, compact, () => null)
+  await update($, compactNote, () => null)
   await update($, wordsView, () => NO_WORDS_VIEW)
   await update($, gearsView, () => NO_GEARS_VIEW)
   clearWordsTyped()
@@ -2024,6 +2129,7 @@ const dropControls = async ($: Api, isOwnAgain: boolean) => {
   const keptLight = await $.store.get(LIGHT_KEY).catch(() => undefined)
   const inFile = lightInFile(await read($, snapshot))
   await update($, light, () => inFile ?? parseLight(keptLight))
+  await readCompact($)
 }
 
 // Takes a state another session sent, while this session is mirroring; anything else is dropped.
@@ -2061,6 +2167,9 @@ const takeMirror = async ($: Api, body: string) => {
   await update($, since, () => state.since ?? null)
   await update($, limits, () => state.limits ?? [])
   await update($, contextFill, () => (typeof state.contextFill === 'number' ? state.contextFill : null))
+  const size = state.contextSize
+  await update($, contextSize, () => (isRecord(size) && typeof size.tokens === 'number' && typeof size.window === 'number' ? { tokens: size.tokens, window: size.window } : null))
+  await update($, compact, () => parseCompact(state.compact))
   await update($, place, () => (state.place && typeof state.place === 'object' ? state.place : NO_PLACE))
   await update($, hostInView, () => (typeof state.inView === 'string' ? state.inView : null))
   await takeControls($, state)
@@ -2128,6 +2237,13 @@ const doAct = async ($: Api, act: Exclude<MirrorAct, { do: 'fill' }>) => {
       return setLight($, one => ({ ...one, isOn: act.isOn }))
     case 'lightMark':
       return setLight($, one => moveLight(one, act.percent))
+    case 'compactSwitch':
+      return switchCompact($, act.isOn)
+    case 'compactMark': {
+      const tokens = act.tokens
+
+      return moveCompact($, now => (tokens === null ? null : compactStep(tokens, 0, now.window)))
+    }
     case 'gearPress':
       return isListed(act.name) ? pressRun($, act.name, act.canType) : undefined
     case 'gearSubmit':
@@ -2179,7 +2295,8 @@ const takeAct = async ($: Api, address: string, act: MirrorAct) => {
   if (await read($, mirror)) return
   await doAct($, act).catch(() => undefined)
   const at = await $.clock.now()
-  await update($, fromMirror, () => fromMirrorLine(act, at, offsetAt(at)))
+  const language = langFromSettings((await read($, snapshot)).settingsText)
+  await update($, fromMirror, () => fromMirrorLine(act, at, offsetAt(at), language))
   await pushMirror($, address)
 }
 
@@ -2773,6 +2890,8 @@ export const register: Register = on => {
     await syncGallery($).catch(() => undefined)
     await readVersionsNow($).catch(() => undefined)
     void checkLatest($).catch(() => undefined)
+    // Claude Code's compaction: the saved mark back into the environment, then the first read — behind the start.
+    void startCompact($).catch(() => undefined)
     $.clock.every(VERSION_CHECK_MS, () => void checkLatest($).catch(() => undefined))
     $.clock.every(REFRESH_MS, () => {
       void refresh($).then(() => readJobTails($)).then(() => flushRuns($)).then(() => pushMirror($)).catch(() => undefined)
@@ -3012,6 +3131,8 @@ export const register: Register = on => {
       await alert($, buildAlertText(['끝났어요', formatDuration(e.durationMs), plan && count ? `${plan.title} ${count.done}/${count.total}` : null]))
     }
     await readTabs($).catch(() => undefined)
+    // Where compaction stands is read anew once a turn (behind this hook's answer): the person may have changed it.
+    void readCompact($).catch(() => undefined)
     // The turn is over: a conversation grown past the mark is made light now, apart from this hook's answer.
     // Then the gallery's page: one that is up goes up again with what this turn made. Not when the conversation was
     // just cleared (the turn the clear starts comes first; what is new still goes up when that turn ends), and not
@@ -3563,7 +3684,10 @@ export const register: Register = on => {
     }
 
     const usage = usageLine(await read($, limits), offsetAt(at))
-    const context = contextLine(await read($, contextFill))
+    // The language counts of tokens are written in: the project's own (a viewer draws its working session's).
+    const paneLang = langFromSettings(shot.settingsText)
+    const sizeNow = await read($, contextSize)
+    const context = contextLine(await read($, contextFill), sizeNow?.tokens ?? null, sizeNow?.window ?? null, paneLang)
     const Input = 'Input' in elements ? elements.Input : undefined
     const askView = askModeView(parseAskMode(shot.settingsText))
     const openGear = await read($, gearOpen)
@@ -3851,6 +3975,27 @@ export const register: Register = on => {
       const next = moveLight(lightState, lightState.percent + by).percent
       if (next !== lightState.percent) await pressAct('limits', { do: 'lightMark', percent: next })
     }
+    // The compaction row under it: Claude Code's own auto-compact as last read. A viewer's presses go to the working
+    // session, and only to one that says it takes them; a press that would change nothing there sends nothing.
+    const compactNow = await read($, compact)
+    const compactLine = await read($, compactNote)
+    const canActCompact = hasControls && (!mirrored || (await read($, hostActs)) >= MIRROR_ACTS_COMPACT)
+    const compactRow = compactRowOf(compactNow, lightState, compactWish(shot), { hasControls: canActCompact, hasSettings: lightInFile(shot) !== null, language: paneLang })
+    // the notice stands out (the pane's yellow) while compaction comes before the reset does
+    const compactWarns = compactBeforeClear(compactNow, lightState, paneLang) !== null
+    const pressCompact = async () => {
+      if (!compactNow) return
+      if (!mirrored) return switchCompact($, !compactNow.isOn)
+      await pressAct('limits', { do: 'compactSwitch', isOn: !compactNow.isOn })
+    }
+    // ◀ · ▶: the mark one step down or up, never under the smallest mark or over the model window.
+    const stepCompact = async (by: number) => {
+      if (!compactNow) return
+      if (!mirrored) return moveCompact($, now => compactStep(now.mark, by, now.window))
+      const next = compactStep(compactNow.mark, by, compactNow.window)
+      if (next !== compactNow.mark) await pressAct('limits', { do: 'compactMark', tokens: next })
+    }
+    const resetCompact = async () => (mirrored ? void (await pressAct('limits', { do: 'compactMark', tokens: null })) : moveCompact($, () => null))
     const where = await read($, place)
     const picking = await read($, branchPick)
     const pressBranches = async () => (mirrored ? void (await pressAct('limits', { do: 'branchList', isOpen: !picking })) : openBranches($))
@@ -4034,7 +4179,7 @@ export const register: Register = on => {
               {context ? (
                 <Box flexDirection="row" justifyContent="space-between" alignItems="center">
                   <Box flexDirection="row" gap={1}>
-                    <Text bold>자동 비우기</Text>
+                    <Text bold>컨텍스트 초기화</Text>
                     <Text dimColor>{lightLabel(lightState)}</Text>
                   </Box>
                   <Box flexDirection="row">
@@ -4045,7 +4190,7 @@ export const register: Register = on => {
               {context && lightState.isOn && hasControls ? (
                 <Box flexDirection="row" gap={1} alignItems="center">
                   <Button key="light-down" label="◀" onPress={() => void stepLight(-LIGHT_STEP).catch(() => undefined)} />
-                  {Svg ? <Svg source={lightBarSvg(lightState.percent, fillNow)} alt={`비우기 기준 ${lightState.percent}% · 지금 ${context}`} /> : null}
+                  {Svg ? <Svg source={lightBarSvg(lightState.percent, fillNow)} alt={`초기화 기준 ${lightState.percent}% · 지금 ${contextLine(fillNow ?? null)}`} /> : null}
                   <Button key="light-up" label="▶" onPress={() => void stepLight(LIGHT_STEP).catch(() => undefined)} />
                 </Box>
               ) : null}
@@ -4057,6 +4202,30 @@ export const register: Register = on => {
               ) : said ? (
                 <Text dimColor>{said.value}</Text>
               ) : null}
+              {context ? (
+                <Box flexDirection="row" justifyContent="space-between" alignItems="flex-start">
+                  <Box flexDirection="row" gap={1}>
+                    <Text bold>컨텍스트 압축</Text>
+                    <Box flexDirection="column">
+                      <Text dimColor>{compactRow.label}</Text>
+                      {compactRow.source !== null ? <Text dimColor>{compactRow.source}</Text> : null}
+                    </Box>
+                  </Box>
+                  <Box flexDirection="row">
+                    {compactRow.toggle ? [<Button key="compact-toggle" label={compactRow.toggle} onPress={() => void pressCompact().catch(() => undefined)} />] : []}
+                  </Box>
+                </Box>
+              ) : null}
+              {context && compactRow.step !== null ? (
+                <Box flexDirection="row" gap={1} alignItems="center">
+                  <Button key="compact-down" label="◀" onPress={() => void stepCompact(-COMPACT_STEP).catch(() => undefined)} />
+                  <Text>{compactRow.step}</Text>
+                  <Button key="compact-up" label="▶" onPress={() => void stepCompact(COMPACT_STEP).catch(() => undefined)} />
+                  {compactRow.hasReset ? [<Button key="compact-reset" label="기본값으로" onPress={() => void resetCompact().catch(() => undefined)} />] : []}
+                </Box>
+              ) : null}
+              {context && compactRow.notice ? compactWarns ? <Text color="#e3b341">{compactRow.notice}</Text> : <Text dimColor>{compactRow.notice}</Text> : null}
+              {context && compactLine ? <Text dimColor>{compactLine}</Text> : null}
               {langRows()}
               {sentNote('limits')}
             </Box>,
