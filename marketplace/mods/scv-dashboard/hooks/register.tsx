@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderChildren } from 'claude-code'
 
 import type { ActNote, AgentState, BigProof, CardExtra, DoneEntry, Evidence, Expanded, GearAsks, GearForm, GearRun, GearRunFile, GearWait, GearsView, JobBoard, Live, Mirror, Permit, Plan, PlanFile, Since, Snapshot, StageState, StepFunctions, StepSignal, Stopped, TestRun, UsageLimit, ViewPicks, Viewers, WordsView, WorkEntry, OpenQuestion } from '../types'
-import type { FileFact, KnownSession, MirrorAct, UpdateRun, Versions } from './model'
+import type { FileFact, KnownSession, MirrorAct, StepRef, UpdateRun, Versions } from './model'
 import { LANG_OPTIONS, cleanLang, langChoice, langFromSettings, langSaveArgv, packFile, packFor, packRequest, parsePack, sayElements, toLang } from './lang'
 import {
   NO_VERSIONS,
@@ -129,6 +129,14 @@ import {
   logWork,
   mergeMarks,
   signalAnswer,
+  behindEndNoticeText,
+  endedBehindSteps,
+  nextBehindMemory,
+  quietOpenSteps,
+  rematchAll,
+  reviewLookLine,
+  reviewNoticeText,
+  reviewStepsOf,
   backgroundSteps,
   doingWord,
   proofView,
@@ -235,7 +243,10 @@ import {
   gearRemoveArgv,
   gearRunOf,
   gearRunRows,
+  gearOutLines,
   gearSaid,
+  gearSetConfirmArgv,
+  gearSwitchOf,
   gearUsers,
   goOnLines,
   parseRunSteps,
@@ -827,6 +838,9 @@ const stepFunctions = atom({ plugin: 'scv-dashboard', key: 'stepFunctions' } as 
 const showCalls = atom({ plugin: 'scv-dashboard', key: 'showCalls' } as const, false)
 // The steps this session said it started (scv_step doing) and has not yet said are done or blocked, oldest first;
 // its work goes to the last one. Steps worked on at the same time are all here.
+// The steps seen owning work behind the conversation (and not yet reported once it ended): the pane's memory for the
+// line that asks Claude to settle a step whose work has ended. Kept for the session only.
+const behindMemory = atom({ plugin: 'scv-dashboard', key: 'behindMemory' } as const, [] as StepRef[])
 const startedSteps = atom({ plugin: 'scv-dashboard', key: 'startedSteps' } as const, [] as { plan: string; step: number }[])
 const signals = atom({ plugin: 'scv-dashboard', key: 'signals' } as const, [] as StepSignal[])
 const permit = atom({ plugin: 'scv-dashboard', key: 'permit' } as const, null as Permit | null)
@@ -861,9 +875,9 @@ const hostGear = { open: undefined as string | null | undefined }
 // A working session: what a mirror last had it do, as its own pane says it.
 const fromMirror = atom({ plugin: 'scv-dashboard', key: 'fromMirror' } as const, null as string | null)
 
-const STATE_LABEL: Record<StageState, string> = { done: '완료', doing: '진행 중', blocked: '막힘', waiting: '대기', yourTurn: '사용자 차례', unsure: '확인 필요' }
-const STATE_MARK: Record<StageState, string> = { done: '●', doing: '◉', blocked: '●', waiting: '○', yourTurn: '◉', unsure: '?' }
-const STATE_COLOR: Record<StageState, string> = { done: '#3fb950', doing: '#e3b341', blocked: '#f85149', waiting: '#8b949e', yourTurn: '#a371f7', unsure: '#8b949e' }
+const STATE_LABEL: Record<StageState, string> = { done: '완료', doing: '진행 중', blocked: '막힘', waiting: '대기', yourTurn: '사용자 차례', unsure: '확인 필요', review: '확인 기다림' }
+const STATE_MARK: Record<StageState, string> = { done: '●', doing: '◉', blocked: '●', waiting: '○', yourTurn: '◉', unsure: '?', review: '◐' }
+const STATE_COLOR: Record<StageState, string> = { done: '#3fb950', doing: '#e3b341', blocked: '#f85149', waiting: '#8b949e', yourTurn: '#a371f7', unsure: '#8b949e', review: '#58a6ff' }
 // The blue of work under way (a job's sign after a join, the state of its redo) and the grey of a note.
 const ACCENT = '#4f8cff'
 const NOTE_COLOR = '#8b949e'
@@ -1099,9 +1113,10 @@ const loadSignals = async ($: Api, cwd: string) => {
 
 // The plan on screen (or the one named) with Claude's step signals merged into its marks.
 const planInView = async ($: Api, slug?: string): Promise<Plan | undefined> => {
-  const plan = pickPlan(parsePlans((await read($, snapshot)).plans), slug ?? (await chosenSlug($)))
+  const plans = parsePlans((await read($, snapshot)).plans)
+  const plan = pickPlan(plans, slug ?? (await chosenSlug($)))
 
-  return plan && mergeMarks(plan, await read($, signals))
+  return plan && mergeMarks(plan, rematchAll(plans, await read($, signals)))
 }
 
 // The session's root does not move with a shell `cd`, only with /cd or the host; the project is looked up again then.
@@ -1172,7 +1187,7 @@ const ownersOf = (reported: readonly StepSignal[], board: JobBoard, agentCount: 
 
 // The line that asks Claude to settle the steps to confirm, over every plan being worked on; null when none is.
 const staleTextOf = async ($: Api, shot: Snapshot, plans: readonly Plan[]) => {
-  const reported = await read($, signals)
+  const reported = rematchAll(plans, await read($, signals))
   if (reported.length === 0) return null
   const at = await $.clock.now()
   const owners = ownersOf(reported, await read($, jobs), agentsAtWork(await read($, agents)).length, (await read($, live)).background === true)
@@ -1192,6 +1207,35 @@ const staleTextOf = async ($: Api, shot: Snapshot, plans: readonly Plan[]) => {
         }),
       })),
   )
+}
+
+// The plans being worked on, as steps with their stages after the signals — for what is said to Claude.
+const worked = (plans: readonly Plan[]) => plans.filter(plan => !plan.isArchived && (plan.status === 'in_progress' || plan.status === 'testing'))
+
+// The line that tells Claude which steps await a person's look; null when none does.
+const reviewTextOf = async ($: Api, plans: readonly Plan[]) => {
+  const reported = rematchAll(plans, await read($, signals))
+
+  return reviewNoticeText(worked(plans).map(plan => reviewStepsOf(plan, deriveStages(mergeMarks(plan, reported)).stages)))
+}
+
+// The steps that own work behind the conversation now (see ownersOf), from the board as it stands.
+const ownersNow = async ($: Api, reported: readonly StepSignal[]) =>
+  ownersOf(reported, await read($, jobs), agentsAtWork(await read($, agents)).length, (await read($, live)).background === true)
+
+// Remembers the steps that own work behind the conversation now, and keeps those whose work ended and are not reported
+// yet. Called where the board changes — before a job is taken off it — so an end is never missed between two messages.
+const rememberBehind = async ($: Api) => {
+  const reported = rematchAll(parsePlans((await read($, snapshot)).plans), await read($, signals))
+  const owners = await ownersNow($, reported)
+  await update($, behindMemory, was => nextBehindMemory(was, owners, reported))
+}
+
+// The line that tells Claude which steps' work behind the conversation has ended and are not reported; null when none.
+const behindEndTextOf = async ($: Api, plans: readonly Plan[]) => {
+  const reported = rematchAll(plans, await read($, signals))
+
+  return behindEndNoticeText(endedBehindSteps(await read($, behindMemory), await ownersNow($, reported), reported))
 }
 
 // ── version row · update · reload ────────────────────────────────────────────
@@ -1360,7 +1404,7 @@ const nowAnswer = async ($: Api) => {
 
   return nowText({
     version: versionText(await read($, versions)),
-    plan: nowPlanOf(parsePlans(shot.plans), await read($, chosen), ownSignals(await read($, signals), (await read($, sessionsSeen)).own)),
+    plan: nowPlanOf(parsePlans(shot.plans), await read($, chosen), ownSignals(rematchAll(parsePlans(shot.plans), await read($, signals)), (await read($, sessionsSeen)).own)),
     context,
     light: context ? lightLabel(await read($, light)) : null,
     folder: shot.root ? shortPath(shot.root, where.home) : null,
@@ -1705,14 +1749,14 @@ const STEP_TOOL_NAME = new RegExp(`^${STEP_TOOL}$`)
 const STEP_TOOL_SPEC = {
   name: 'scv_step',
   description:
-    "Report a step of an SCV plan's Suggested path so the SCV pane shows real progress: state doing (started), done (finished) or blocked (cannot go on — give the reason in note). done needs proof a person can look at: evidence, project files this step made or changed that show the result — a picture (png, jpg, jpeg, gif, webp, svg), a video (mp4, webm, mov) or a page to open (html, pdf). Any other file (source code, text, settings, a script) is refused, and so is a file outside the project or older than the step's start. A step whose plan line names pure functions (— `fn`, `fn`) may be done with no file: that function list is its proof and stays in the pane. A step that names none must send a file. output (an excerpt of a command's output) is shown beside the proof but passes nothing by itself. doing takes background: true for work that runs behind the conversation, and may name log (a project file the running work writes) and url (a page that shows its progress) — the pane then says 진행 중(백그라운드), shows the log's last lines and a button for the page; a doing with log or url counts as background work too. Steps worked on at the same time are each reported doing; the answer names every step now in progress, those in the background apart. Changes no file.",
+    "Report a step of an SCV plan's Suggested path so the SCV pane shows real progress: state doing (started), done (finished), blocked (cannot go on — give the reason in note) or review (the work is done and only a person's look is awaited — give what to look at in note; the pane shows 확인 기다림, the work goes on to the next step at once, and the person is not asked mid-work: awaiting steps are settled together at the plan's end question; refused on a step already done). done needs proof a person can look at: evidence, project files this step made or changed that show the result — a picture (png, jpg, jpeg, gif, webp, svg), a video (mp4, webm, mov) or a page to open (html, pdf). Any other file (source code, text, settings, a script) is refused, and so is a file outside the project or older than the step's start. A step whose plan line names pure functions (— `fn`, `fn`) may be done with no file: that function list is its proof and stays in the pane. A step that names none must send a file. output (an excerpt of a command's output) is shown beside the proof but passes nothing by itself. doing takes background: true for work that runs behind the conversation, and may name log (a project file the running work writes) and url (a page that shows its progress) — the pane then says 진행 중(백그라운드), shows the log's last lines and a button for the page; a doing with log or url counts as background work too. Steps worked on at the same time are each reported doing; the answer names every step now in progress, those in the background apart. Changes no file.",
   inputSchema: {
     type: 'object',
     properties: {
       plan: { type: 'string', description: 'The plan folder name under scv/promote' },
       step: { type: 'integer', minimum: 1, description: "The step's number in the plan's Suggested path, starting at 1" },
-      state: { type: 'string', enum: ['doing', 'done', 'blocked'] },
-      note: { type: 'string', description: 'One line; the reason when state is blocked' },
+      state: { type: 'string', enum: ['doing', 'done', 'blocked', 'review'] },
+      note: { type: 'string', description: 'One line; the reason when state is blocked; what the person is to look at when state is review (required)' },
       evidence: { type: 'array', items: { type: 'string' }, description: 'done: project files this step made or changed that a person can look at — picture, video, html or pdf — relative to the project or absolute; source code and text files are refused' },
       output: { type: 'string', description: "done: an excerpt of a command's output that shows the result (e.g. the test summary); shown, but not enough by itself" },
       background: { type: 'boolean', description: 'doing: true when the work runs behind the conversation (a background command, a long job); the pane says 진행 중(백그라운드)' },
@@ -1805,6 +1849,7 @@ const recordChoice = async ($: Api, questions: unknown, question: string, answer
 // Takes a job off the board when its end is heard, and writes the line it leaves in 'recently finished'.
 const endJob = async ($: Api, end: JobEnd | null) => {
   if (!end) return
+  await rememberBehind($).catch(() => undefined)
   const board = await read($, jobs)
   const ended = findJob(board, end.id)
   await update($, jobs, value => applyJobEvent(value, { kind: 'end', id: end.id }))
@@ -2611,6 +2656,20 @@ const removeGear = async ($: Api, name: string, isFromMirror = false) => {
   await update($, paneNote, () => `지움: ${name} — 기어 글을 지움(톱니는 남음)`)
 }
 
+// The confirmation switch of an opened gear: SCV's own set-confirm command puts the gear file's `confirm: none`
+// line in or takes it out, and the index is read again so the row changes. One press, no second question. When SCV
+// refuses, its reason goes on one line of the card and the switch stays as it was. Only this session's own press
+// gets here: a viewer's card has the words alone.
+const switchGearConfirm = async ($: Api, name: string, to: 'ask' | 'none') => {
+  const shot = await read($, snapshot)
+  const argv = shot.core && (shot.gearActs ?? []).includes('set-confirm') && !liveRuns.has(name) ? gearSetConfirmArgv(shot.core, name, to) : null
+  if (!argv) return
+  const said = gearSaid(await $.process.run(argv, { ...(shot.cwd ? { cwd: shot.cwd } : {}), timeoutMs: 15_000 }).catch(() => undefined), 'GEAR_CONFIRM_SET')
+  if (!said.isDone) return void (await update($, paneNote, () => `바꾸지 못함 — ${said.text}`))
+  await refresh($).catch(() => undefined)
+  await update($, paneNote, () => (to === 'none' ? `${name}: 밖으로 나갈 때 묻지 않음` : `${name}: 밖으로 나갈 때 물어봄`))
+}
+
 // Hands a gear to the conversation. From the band, what the person typed goes now with the gear's line at its end
 // (what a press on 사용함 did before 0.4.0); from the card, the gear's command goes into the prompt box, unsent —
 // sent, Claude asks for the values the gear needs and runs it.
@@ -3140,6 +3199,8 @@ export const register: Register = on => {
     const text = buildStepPrompt(open)
     const cardText = buildCardPrompt(open)
     const staleText = text ? await staleTextOf($, shot, open) : null
+    const reviewText = text ? await reviewTextOf($, open) : null
+    const behindText = text ? await behindEndTextOf($, open) : null
     if (!text && !cardText) return composed
 
     return {
@@ -3147,6 +3208,8 @@ export const register: Register = on => {
         ...composed.sections,
         ...(text ? [{ id: 'scv-dashboard:step-signal', text, scope: 'session' as const }] : []),
         ...(staleText ? [{ id: 'scv-dashboard:steps-to-confirm', text: staleText, scope: 'session' as const }] : []),
+        ...(reviewText ? [{ id: 'scv-dashboard:steps-in-review', text: reviewText, scope: 'session' as const }] : []),
+        ...(behindText ? [{ id: 'scv-dashboard:behind-ended', text: behindText, scope: 'session' as const }] : []),
         ...(cardText ? [{ id: 'scv-dashboard:turn-card', text: cardText, scope: 'session' as const }] : []),
       ],
     }
@@ -3194,14 +3257,17 @@ export const register: Register = on => {
     // The store is the record: a signal sent right after another (or from another session) builds on it,
     // where the session value read here could still be the one from before the last write.
     const stored = await $.store.get(signalsKey(seen.cwd)).catch(() => undefined)
-    const before = Array.isArray(stored) ? (stored as StepSignal[]) : await read($, signals)
-    const first = checkSignal(asked, parsePlans(seen.plans), before)
+    const kept0 = Array.isArray(stored) ? (stored as StepSignal[]) : await read($, signals)
+    // the signals as the plan's steps stand now (a step added or removed in the middle moved their numbers)
+    const seenPlans = parsePlans(seen.plans)
+    const first = checkSignal(asked, seenPlans, rematchAll(seenPlans, kept0))
     // A step just added to the plan may not be in the plans the pane read: before refusing for a step or a plan
     // it does not know, the plan folder is read again and the signal judged once more.
     const isReread = !first.isOk && needsReread(first.reason)
     if (isReread) await refresh($).catch(() => undefined)
     const shot = isReread ? await read($, snapshot) : seen
     const plans = parsePlans(shot.plans)
+    const before = rematchAll(plans, kept0)
     const checked = isReread ? checkSignal(asked, plans, before) : first
     if (!checked.isOk) return { deny: rangeHint(checked.reason) }
     const plan = plans.find(one => one.slug === asked.plan)
@@ -3217,9 +3283,10 @@ export const register: Register = on => {
     }
 
     const me = await $.session.id().catch(() => null)
+    const stepName = plan?.steps[asked.step - 1]?.name
     const kept = applySignal(
       before,
-      { ...asked, ...(me ? { by: me } : {}), ...(proof ? { evidence: proof } : {}), ...(asked.state === 'doing' ? { source, ...(input.background === true ? { background: true } : {}) } : {}) },
+      { ...asked, ...(stepName && plan ? { name: stepName, total: plan.steps.length } : {}), ...(me ? { by: me } : {}), ...(proof ? { evidence: proof } : {}), ...(asked.state === 'doing' ? { source, ...(input.background === true ? { background: true } : {}) } : {}) },
       await $.clock.now(),
     )
     await $.store.set(signalsKey(shot.cwd), kept).catch(() => undefined)
@@ -3227,7 +3294,9 @@ export const register: Register = on => {
     await seeSessions($)
     await update($, startedSteps, started => nextStarted(started, asked))
 
-    return { result: signalAnswer(asked, plan && deriveStages(mergeMarks(plan, kept)).stages, backgroundSteps(kept, asked.plan)) }
+    const at = await $.clock.now()
+
+    return { result: signalAnswer(asked, plan && deriveStages(mergeMarks(plan, kept)).stages, backgroundSteps(kept, asked.plan), quietOpenSteps(kept, me, at).filter(one => one.plan !== asked.plan || one.step !== asked.step)) }
   }))
 
   on('tool.call', async ($, e, next) => {
@@ -3279,7 +3348,10 @@ export const register: Register = on => {
         if (gathered.length > 0 && (await read($, gallery)).url && !(await read($, mirror)))
           void Promise.resolve($.clock.after(GALLERY_SETTLE_MS, () => void refreshGallery($).catch(() => undefined))).catch(() => undefined)
         const started = jobStartOf(e.tool, input, { result: ran.result, text: ran.text }, at)
-        if (started) await update($, jobs, board => applyJobEvent(board, { kind: 'start', job: started }))
+        if (started) {
+          await update($, jobs, board => applyJobEvent(board, { kind: 'start', job: started }))
+          await rememberBehind($).catch(() => undefined)
+        }
         await endJob($, jobEndOf({ tool: e.tool, input }))
       }
       if (e.tool === 'Bash' && typeof input.command === 'string') {
@@ -3326,7 +3398,7 @@ export const register: Register = on => {
     const shot = await read($, snapshot)
     const plans = parsePlans(shot.plans)
     const picked = pickPlan(plans, await chosenSlug($))
-    const reported = await read($, signals)
+    const reported = rematchAll(plans, await read($, signals))
     const plan = picked && mergeMarks(picked, reported)
     const open = await read($, expanded)
     const at = await read($, now)
@@ -3518,6 +3590,7 @@ export const register: Register = on => {
     const canActRuns = hasControls && Boolean(shot.core) && (!mirrored || (await read($, hostActs)) >= MIRROR_ACTS_RUNS)
     const canDrop = canActRuns && (shot.gearActs ?? []).includes('drop')
     const canRemove = canActRuns && (shot.gearActs ?? []).includes('remove')
+    const canSwitch = hasControls && Boolean(shot.core) && !mirrored && (shot.gearActs ?? []).includes('set-confirm')
     const foldLine = gearFoldLine(listedGears.length, waitCount, gearFold.isFolded)
     const flowRoom = Math.max(20, ((e.props as { bodyColumns?: number } | undefined)?.bodyColumns ?? 60) - 6)
 
@@ -3555,6 +3628,7 @@ export const register: Register = on => {
     // 이어가기 · 버리기 on a waiting run's line, and the removal of a gear once it was confirmed here.
     const goOnHere = async (token: string) => (mirrored ? void (await pressAct('gears', { do: 'gearGoOn', token })) : goOnRun($, token))
     const dropHere = async (token: string) => (mirrored ? void (await pressAct('gears', { do: 'gearDrop', token })) : dropRun($, token))
+    const switchConfirmHere = (name: string, to: 'ask' | 'none') => switchGearConfirm($, name, to)
     const removeGearHere = async (name: string) => {
       if (!mirrored) return removeGear($, name)
       await askRemoveGear($, null)
@@ -4046,6 +4120,30 @@ export const register: Register = on => {
             )
           : gearsOpenCard()
 
+    // The one row under an opened gear's title line: the confirmation switch (its words, and its button where this
+    // session may press it) on the left, 지우기 on the right. A gear that runs, or has a block open, has no row.
+    const gearActionRow = (row: (typeof gearList)[number], isRunning: boolean, isRunningSomewhere: boolean, hasForm: boolean, isAsked: boolean) => {
+      const toggle = gearSwitchOf({ isOutward: row.isOutward, isConfirmOff: row.isConfirmOff, hasCommand: canSwitch, isBusy: isRunningSomewhere || hasForm, isViewer: Boolean(mirrored) })
+      const hasRemove = canRemove && !isRunning && !isRunningSomewhere && !hasForm && !(isAsked && !gearFold.refusal)
+      if (toggle.kind === 'none' && !hasRemove) return null
+
+      return (
+        <Box key={`gear-actions-${row.name}`} flexDirection="row" justifyContent="space-between" alignItems="center">
+          <Box flexDirection="row" flexShrink={1} gap={1}>
+            {toggle.kind === 'none' ? [] : [<Text key={`gear-switch-${row.name}`}>{toggle.line}</Text>]}
+            {toggle.kind === 'button' ? [<Button key={`gear-switch-btn-${row.name}`} label={toggle.label} onPress={() => void switchConfirmHere(row.name, toggle.to).catch(() => undefined)} />] : []}
+          </Box>
+          {hasRemove
+            ? [
+                <Button key={`gear-remove-${row.name}`} onPress={() => void askRemoveGear($, row.name).catch(() => undefined)}>
+                  <Text color="#f85149">지우기</Text>
+                </Button>,
+              ]
+            : []}
+        </Box>
+      )
+    }
+
     // Unfolded: the title line (a press folds the card), the runs that wait for the person — a line each, with
     // 이어가기 · 버리기 — then a line per gear.
     const gearsOpenCard = () =>
@@ -4094,13 +4192,7 @@ export const register: Register = on => {
             // head line: what the run gave back — or, failed, the last five lines of its errors. A result kept
             // from an earlier run is not shown under another run's row.
             // (SCV's own line that names the failed step is left out: the line under the row says it.)
-            const outLines = !view?.now
-              ? said
-              : view.runRow && run && run.endedAt !== null
-                ? []
-                : view.now.kind === 'failed'
-                  ? said.slice(1).filter(line => !/^GEAR_ERROR: [0-9]+단계 /.test(line)).slice(-5)
-                  : said.slice(1)
+            const outLines = gearOutLines(said, { hasNow: Boolean(view?.now), isEndedWithRow: Boolean(view?.runRow && run && run.endedAt !== null), isFailed: view?.now?.kind === 'failed' })
             const isAsked = gearFold.asking === row.name
             // under the row's own line when there is one (what the run gave back belongs to it), else where they were
             const outBlock = [
@@ -4135,24 +4227,12 @@ export const register: Register = on => {
                 </Box>
                 {isOpen ? (
                   <Box flexDirection="column" paddingLeft={2} marginBottom={1}>
+                    {gearActionRow(row, isRunning, isRunningSomewhere, Boolean(form), isAsked)}
+                    {isAsked && canRemove ? removeBlock(row.name) : null}
                     {row.does && row.does !== row.title ? [<Text key="does">{row.does}</Text>] : []}
                     {view ? flowRow(row.name, view.scene) : null}
                     {view ? nowRow(row.name, view, form) : null}
                     {view?.now ? outBlock : []}
-                    <Text dimColor>{`이름 ${row.name} · 받는 값 → 돌려주는 값: ${row.flow}`}</Text>
-                    <Text dimColor>{row.argsLine ? row.argsLine.replace(/^인자 /, '정할 값 ') : '정할 값 없음'}</Text>
-                    {canRemove && !isRunning && !form && !(isAsked && !gearFold.refusal) ? (
-                      <Box flexDirection="row" justifyContent="space-between" alignItems="center">
-                        <Box flexDirection="row" flexShrink={1}>{row.words ? [<Text key="words" dimColor>{`이럴 때: ${row.words}`}</Text>] : []}</Box>
-                        <Button key={`gear-remove-${row.name}`} onPress={() => void askRemoveGear($, row.name).catch(() => undefined)}>
-                          <Text color="#f85149">지우기</Text>
-                        </Button>
-                      </Box>
-                    ) : row.words ? (
-                      <Text dimColor>{`이럴 때: ${row.words}`}</Text>
-                    ) : null}
-                    {isAsked && canRemove ? removeBlock(row.name) : null}
-                    {row.markLine ? [<Text key="mark" dimColor>{row.markLine}</Text>] : []}
                     {canRun && !mirrored && !isRunning && !form
                       ? [<Button key={`gear-use-${row.name}`} label="Claude 에게 시키기" dimColor onPress={() => void useGear(row.name).catch(() => undefined)} />]
                       : []}
@@ -4705,7 +4785,7 @@ export const register: Register = on => {
     const did = focusedView?.did
     const builds = focusedView?.builds ?? []
     const callsOpen = await read($, showCalls)
-    const focusedSignal = focused === null ? undefined : lastSignalOf(await read($, signals), subjectPlan.slug, focused + 1)
+    const focusedSignal = focused === null ? undefined : lastSignalOf(reported, subjectPlan.slug, focused + 1)
     const fullOf = (path: string) => (path.startsWith('/') ? path : `${shot.cwd}/${path}`)
     // While the plan's variants are filtered, core leaves the check results and the board in the plan's fan-out folder.
     const fanOutDir = !mirrored && shot.cwd ? `${shot.cwd}/scv/${subjectPlan.isArchived ? 'archive' : 'promote'}/${subjectPlan.slug}/fan-out` : null
@@ -4996,6 +5076,7 @@ export const register: Register = on => {
                                 : waitSay.held
                               : stateLine(nowLineOf(stage.state, i), isHere(stage.state), waitNow !== null)}
                       </Text>
+                      {stage.state === 'review' && reviewLookLine(stage.note || notes.get(i + 1)?.note || '') ? <Text dimColor>{reviewLookLine(stage.note || notes.get(i + 1)?.note || '')}</Text> : null}
                     </Box>
                   </Box>
                 )

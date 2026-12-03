@@ -1,7 +1,9 @@
 // yourTurn: the step in progress while Claude's turn has ended and the work waits for the person's next message.
 // It exists on screen only — a plan's progress lines and Claude's step signals never carry it.
 // unsure: reported started or blocked, then quiet while a later step moved on — the pane asks, it does not guess.
-export type StageState = 'done' | 'doing' | 'blocked' | 'waiting' | 'yourTurn' | 'unsure'
+// review: the step's work is done and a person's look is awaited (shown as 확인 기다림) — the work goes on past it and
+// it is never counted as 확인 필요. Not 'waiting': that is a step not started.
+export type StageState = 'done' | 'doing' | 'blocked' | 'waiting' | 'yourTurn' | 'unsure' | 'review'
 
 // Whose move it is: Claude is working, the person's message is awaited, or work Claude started in the background is.
 export type TurnState = 'working' | 'yourTurn' | 'background'
@@ -74,7 +76,7 @@ export type StepSource = { log?: string; url?: string }
 export type StepSignal = {
   plan: string
   step: number
-  state: 'doing' | 'done' | 'blocked'
+  state: 'doing' | 'done' | 'blocked' | 'review'
   note: string
   at: number
   startedAt?: number
@@ -84,6 +86,10 @@ export type StepSignal = {
   background?: boolean
   // The session that reported it (pane 0.15.0+). Signals of an older pane carry none.
   by?: string
+  // The step's name and the plan's step count when it was reported: what lets a signal follow its step when steps
+  // are added or removed in the middle of the plan. Signals of an older pane carry neither and stay by number.
+  name?: string
+  total?: number
 }
 
 export type WorkEntry = { tool: string; target: string; at: number }
@@ -332,6 +338,8 @@ declare module 'claude-code' {
       stepFunctions: Record<string, StepFunctions>
       showCalls: boolean
       startedSteps: { plan: string; step: number }[]
+      // steps seen owning work behind the conversation whose end is not yet reported (this session only)
+      behindMemory: { plan: string; step: number }[]
       signals: StepSignal[]
       permit: Permit | null
       stopped: Stopped | null
