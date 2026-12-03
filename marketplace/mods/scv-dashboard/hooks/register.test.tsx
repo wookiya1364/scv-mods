@@ -11786,7 +11786,7 @@ test('gallery T24c 앱이 여는 것을 거절하면 칸은 링크가 되고 까
   expect(c.tool.opens()).toHaveLength(1)
   // a refused open brings no pane into view
   expect(c.tool.shows()).toEqual([])
-  expect((await ui.find({ type: 'Link', text: '크게 보기' }))?.props.href).toBe(`${GAL_URL}?open_in_app=1`)
+  expect((await ui.find({ type: 'Link', text: '크게 보기' }))?.props.href).toBe('https://claude.ai/desktop/artifact/abc-123')
   expect(await ui.find({ type: 'Button', key: 'gallery-open' })).toBeFalsy()
   const drawn = await drawnText($)
   expect(drawn).toContain('앱에서 열지 못함 — Artifact open is not available here')
@@ -11827,8 +11827,8 @@ test('gallery T24d 앱 안에서 여는 호출의 모양 · 결과 읽기 · 칸
   expect(galleryControl({ ...base, count: 0, url: undefined })).toEqual({ kind: 'none' })
   expect(galleryControl(base)).toEqual({ kind: 'open', url })
   expect(galleryControl({ ...base, hasLink: false })).toEqual({ kind: 'open', url })
-  expect(galleryControl({ ...base, isOpenRefused: true })).toEqual({ kind: 'link', href: `${url}?open_in_app=1` })
-  expect(galleryControl({ ...base, hasControls: false })).toEqual({ kind: 'link', href: `${url}?open_in_app=1` })
+  expect(galleryControl({ ...base, isOpenRefused: true })).toEqual({ kind: 'link', href: 'https://claude.ai/desktop/artifact/x' })
+  expect(galleryControl({ ...base, hasControls: false })).toEqual({ kind: 'link', href: 'https://claude.ai/desktop/artifact/x' })
   expect(galleryControl({ ...base, isOpenRefused: true, hasLink: false })).toEqual({ kind: 'none' })
   expect(galleryControl({ ...base, hasControls: false, hasLink: false })).toEqual({ kind: 'none' })
   // not https: no page to open
@@ -11858,8 +11858,8 @@ test('gallery T25 원격 화면(mobile)에서는 링크가 그대로다 — 앱�
   expect(galleryControl({ ...base, surface: 'mobile', hasLink: false })).toEqual({ kind: 'none' })
 })
 
-// The page's address with the mark that asks it to hand itself to the Claude app on the device it is pressed on.
-const HANDOFF_URL = `${GAL_URL}?open_in_app=1`
+// The web address that opens the page in the Claude desktop app on the device it is pressed on.
+const HANDOFF_URL = 'https://claude.ai/desktop/artifact/abc-123'
 // A session whose built-in publishing tool was replaced by a server's tools (a session reached from another device):
 // none of them opens a page.
 const NO_OPEN_TOOLS = [
@@ -11906,8 +11906,10 @@ test('gallery T28b 여는 도구가 목록에 있으면 지금처럼 단추다 �
 })
 
 test('gallery T28c 앱으로 넘기는 주소 · 여는 도구가 있는지 · 칸의 단추 고르기 — 순수 부분', () => {
-  expect(galleryHandoff('https://claude.ai/artifact/x')).toBe('https://claude.ai/artifact/x?open_in_app=1')
-  expect(galleryHandoff('https://claude.ai/artifact/2uTP_iPq-2D4')).toBe('https://claude.ai/artifact/2uTP_iPq-2D4?open_in_app=1')
+  expect(galleryHandoff('https://claude.ai/artifact/x')).toBe('https://claude.ai/desktop/artifact/x')
+  expect(galleryHandoff('https://claude.ai/artifact/2uTP_iPq-2D4')).toBe('https://claude.ai/desktop/artifact/2uTP_iPq-2D4')
+  // no mark on the page's own address: that one hands over in one browser on one system only
+  expect(galleryHandoff('https://claude.ai/artifact/x')).not.toContain('open_in_app')
   // an address of another shape is left as it is: only the page's own address is known to hand over
   expect(galleryHandoff('https://claude.ai/artifact/x?org=1')).toBe('https://claude.ai/artifact/x?org=1')
   expect(galleryHandoff('https://claude.ai/artifact/x?open_in_app=1')).toBe('https://claude.ai/artifact/x?open_in_app=1')
@@ -11924,7 +11926,7 @@ test('gallery T28c 앱으로 넘기는 주소 · 여는 도구가 있는지 · �
   expect(galleryCanOpen([])).toBe(true)
 
   const url = 'https://claude.ai/artifact/x'
-  const handoff = 'https://claude.ai/artifact/x?open_in_app=1'
+  const handoff = 'https://claude.ai/desktop/artifact/x'
   const base = { surface: 'desktop', url, count: 3, hasLink: true, hasControls: true, hasOpenTool: true, isOpenRefused: false }
   expect(galleryControl(base)).toEqual({ kind: 'open', url })
   expect(galleryControl({ ...base, hasOpenTool: false })).toEqual({ kind: 'link', href: handoff })
@@ -11989,6 +11991,47 @@ test('gallery T29d 목록에는 도구가 있는데 호출이 도구 없음으�
   expect((await ui.find({ type: 'Link', text: '크게 보기' }))?.props.href).toBe(HANDOFF_URL)
   expect(await ui.find({ type: 'Button', key: 'gallery-open' })).toBeFalsy()
   expect(k.tool.opens()).toHaveLength(1)
+  await ui.unmount()
+})
+
+// What an earlier version left in the session's kept values, which a reload does not clear.
+const keptOpenFail = (on: On, kept: string) => {
+  const state = { kept: kept as string | null, isSeeded: true }
+  on('state.get' as never, ((_: unknown, e: { key: string }, next: (e: unknown) => unknown) => (e.key === 'galleryOpenFail' && state.isSeeded ? { value: { value: state.kept, version: 1 } } : next(e))) as never)
+  on('state.set' as never, ((_: unknown, e: { key: string }, next: (e: unknown) => unknown) => {
+    if (e.key === 'galleryOpenFail') state.isSeeded = false
+
+    return next(e)
+  }) as never)
+
+  return state
+}
+
+test('gallery T31 업데이트 전에 기억된 "도구 없음" 실패 글은 세션을 시작할 때 지운다 — 칸은 링크로 남는다', async ($, on) => {
+  keptOpenFail(on, 'scv-dashboard: $.tool.call: no tool named "Artifact" in this session. The MCP se')
+  toolsBy(on, [{ name: 'Artifact', description: '', mcp: false }])
+  const k = await galleryPressKit($, on)
+  await $.command.run({ command: 'scv-gallery', args: '' } as never)
+  await settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const drawn = await drawnText($)
+  expect(drawn).not.toContain('앱에서 열지 못함')
+  expect(drawn).not.toContain('no tool named')
+  expect((await ui.find({ type: 'Link', text: '크게 보기' }))?.props.href).toBe(HANDOFF_URL)
+  expect(await ui.find({ type: 'Button', key: 'gallery-open' })).toBeFalsy()
+  expect(k.tool.opens()).toEqual([])
+  await ui.unmount()
+})
+
+test('gallery T31b 다른 까닭으로 기억된 실패 글은 세션을 시작해도 남는다', async ($, on) => {
+  keptOpenFail(on, 'Artifact open is not available here')
+  const k = await galleryPressKit($, on)
+  await $.command.run({ command: 'scv-gallery', args: '' } as never)
+  await settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await drawnText($)).toContain('앱에서 열지 못함 — Artifact open is not available here')
+  expect((await ui.find({ type: 'Link', text: '크게 보기' }))?.props.href).toBe(HANDOFF_URL)
+  expect(k.tool.opens()).toEqual([])
   await ui.unmount()
 })
 

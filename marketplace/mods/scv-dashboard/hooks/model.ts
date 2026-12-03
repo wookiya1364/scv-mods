@@ -5226,14 +5226,17 @@ export const galleryWithUrl = (gallery: Gallery, url: string): Gallery => ({ ...
 // is not https — a remote surface opens nothing else.
 export const galleryLink = (url: string | undefined): string | null => (url && url.startsWith('https://') ? url : null)
 
-// The address that hands the page over to the Claude app on the device it is pressed on: the page's own address with
-// the mark the page reads (the browser opens it, and the page passes itself to the app). Only an address of the
-// page's own shape gets the mark — any other https address is left as it is, and one that is not https is null.
-const ARTIFACT_PAGE = /^https:\/\/claude\.ai\/artifact\/[A-Za-z0-9_-]+$/
+// The address that hands the page over to the Claude desktop app on the device it is pressed on: the web page that
+// starts the app at this page ("Claude Desktop is starting", with a link to the browser's page for a device without
+// the app — seen in a browser, 2026-12-03). The page's own address with the open_in_app mark is not it: that one
+// hands over in one browser on one system only. Only an address of the page's own shape is turned — any other https
+// address is left as it is, and one that is not https is null.
+const ARTIFACT_PAGE = /^https:\/\/claude\.ai\/artifact\/([A-Za-z0-9_-]+)$/
 export const galleryHandoff = (url: string | undefined | null): string | null => {
   const href = galleryLink(url ?? undefined)
+  const page = href?.match(ARTIFACT_PAGE)?.[1]
 
-  return href && ARTIFACT_PAGE.test(href) ? `${href}?open_in_app=1` : href
+  return page ? `https://claude.ai/desktop/artifact/${page}` : href
 }
 
 // Whether this session can show a page inside the app: the tool that opens it is among the session's tools. A
