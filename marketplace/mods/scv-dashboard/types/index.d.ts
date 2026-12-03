@@ -318,6 +318,7 @@ declare module 'claude-code' {
       gallery: { items: ({ kind: 'picture'; key: string; title: string; at: number; code: string } | { kind: 'image' | 'video' | 'audio'; key: string; title: string; at: number; path: string })[]; url?: string; up?: string }
       galleryFail: string | null
       galleryOpenFail: string | null
+      galleryOpenTool: boolean
       hostGallery: { count: number; url: string | null } | null
       versions: { scv: { now: string | null; latest: string | null }; panel: { now: string | null; latest: string | null }; checkedAt: number }
       updateRun: { state: 'idle' | 'checking' | 'updating' | 'reloading' | 'updated'; note: string | null }

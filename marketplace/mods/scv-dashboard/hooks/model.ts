@@ -5194,15 +5194,17 @@ export const galleryOpenInput = (url: string): Record<string, unknown> => ({ too
 export const SHOW_PANE_TOOL = 'mcp__ccd_view__show_pane'
 export const galleryShowInput = (): Record<string, unknown> => ({ tool: SHOW_PANE_TOOL, pane: 'artifact' })
 
-// How an open ended, read from the tool's answer: opened, or failed with the reason's first line (a refusal, a
-// throw the caller turned into a refusal, or an answer that says it is an error).
-export type GalleryOpened = { kind: 'opened' } | { kind: 'failed'; why: string }
+// How an open ended, read from the tool's answer: opened, missing (this session has no tool of that name — the
+// engine's own words for it), or failed with the reason's first line (a refusal, a throw the caller turned into a
+// refusal, or an answer that says it is an error).
+export type GalleryOpened = { kind: 'opened' } | { kind: 'missing' } | { kind: 'failed'; why: string }
+const NO_TOOL = /no tool named/i
 export const galleryOpenOutcome = (answer: { deny?: unknown; text?: unknown; result?: unknown; isError?: unknown } | null | undefined): GalleryOpened => {
-  if (typeof answer?.deny === 'string') return { kind: 'failed', why: firstLine(answer.deny) || '거절됨' }
+  if (typeof answer?.deny === 'string') return NO_TOOL.test(answer.deny) ? { kind: 'missing' } : { kind: 'failed', why: firstLine(answer.deny) || '거절됨' }
   if (answer?.isError !== true) return { kind: 'opened' }
   const said = typeof answer.text === 'string' && answer.text !== '' ? answer.text : JSON.stringify(answer.result ?? '')
 
-  return { kind: 'failed', why: firstLine(said.replace(/^""$/, '')) || '답이 없음' }
+  return NO_TOOL.test(said) ? { kind: 'missing' } : { kind: 'failed', why: firstLine(said.replace(/^""$/, '')) || '답이 없음' }
 }
 
 // How long the mod waits after something new was gathered before it publishes: things made right after each other
@@ -5224,19 +5226,37 @@ export const galleryWithUrl = (gallery: Gallery, url: string): Gallery => ({ ...
 // is not https — a remote surface opens nothing else.
 export const galleryLink = (url: string | undefined): string | null => (url && url.startsWith('https://') ? url : null)
 
+// The address that hands the page over to the Claude app on the device it is pressed on: the page's own address with
+// the mark the page reads (the browser opens it, and the page passes itself to the app). Only an address of the
+// page's own shape gets the mark — any other https address is left as it is, and one that is not https is null.
+const ARTIFACT_PAGE = /^https:\/\/claude\.ai\/artifact\/[A-Za-z0-9_-]+$/
+export const galleryHandoff = (url: string | undefined | null): string | null => {
+  const href = galleryLink(url ?? undefined)
+
+  return href && ARTIFACT_PAGE.test(href) ? `${href}?open_in_app=1` : href
+}
+
+// Whether this session can show a page inside the app: the tool that opens it is among the session's tools. A
+// session reached from another device has that tool replaced by a server's tools, none of which opens a page. A
+// list that could not be read (empty) says nothing, and the open is tried as before.
+export const galleryCanOpen = (names: readonly string[]): boolean => names.length === 0 || names.includes(ARTIFACT_TOOL)
+
 // The one control of the gallery card, from what the drawing surface can do. open: a button that shows the page
-// inside the app — only on the desktop, where the app that is pressed is the app that draws, and only until the app
-// refused once. link: a link the surface opens on the device it is pressed on. publish: a button that puts the page
-// up first. none: nothing to press (no Link on this surface and nothing to open, or nothing gathered).
+// inside the app — only on the desktop, where the app that is pressed is the app that draws, only in a session that
+// has the tool that opens it, and only until the app refused once. link: a link the surface opens on the device it
+// is pressed on — on the desktop it hands the page over to the Claude app there (galleryHandoff), elsewhere it is
+// the page's own address. publish: a button that puts the page up first. none: nothing to press (no Link on this
+// surface and nothing to open, or nothing gathered).
 export type GalleryControl = { kind: 'open'; url: string } | { kind: 'link'; href: string } | { kind: 'publish' } | { kind: 'none' }
-export const galleryControl = (input: { surface: string; url: string | undefined | null; count: number; hasLink: boolean; hasControls: boolean; isOpenRefused: boolean }): GalleryControl => {
+export const galleryControl = (input: { surface: string; url: string | undefined | null; count: number; hasLink: boolean; hasControls: boolean; hasOpenTool: boolean; isOpenRefused: boolean }): GalleryControl => {
   if (input.count === 0) return { kind: 'none' }
   const href = galleryLink(input.url ?? undefined)
   if (href) {
-    const canOpen = input.surface === 'desktop' && input.hasControls && !input.isOpenRefused
+    const isDesktop = input.surface === 'desktop'
+    const canOpen = isDesktop && input.hasControls && input.hasOpenTool && !input.isOpenRefused
     if (canOpen) return { kind: 'open', url: href }
 
-    return input.hasLink ? { kind: 'link', href } : { kind: 'none' }
+    return input.hasLink ? { kind: 'link', href: isDesktop ? (galleryHandoff(href) ?? href) : href } : { kind: 'none' }
   }
 
   return input.hasControls ? { kind: 'publish' } : { kind: 'none' }
