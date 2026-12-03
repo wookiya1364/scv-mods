@@ -288,6 +288,12 @@ import {
   galleryPublishOutcome,
   GALLERY_SETTLE_MS,
   galleryLink,
+  galleryOpenInput,
+  galleryOpenOutcome,
+  galleryControl,
+  galleryWire,
+  takeGalleryWire,
+  MIRROR_ACTS_GALLERY,
   artifactUrlOf,
   galleryWithUrl,
   talkPage,
@@ -345,7 +351,7 @@ import {
   wordsRemoveCommand,
   wordsSaid,
 } from './model'
-import type { AskMode, BranchNow, ClearKept, Talk, Visual, Gallery, GalleryItem, GalleryPublished, ConfirmStop, Flight, FlowEnd, FlowScene, GearRunRow, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
+import type { AskMode, BranchNow, ClearKept, Talk, Visual, Gallery, GalleryItem, GalleryOpened, GalleryPublished, GalleryWire, ConfirmStop, Flight, FlowEnd, FlowScene, GearRunRow, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
 
 const PANE = 'scv-dashboard'
 const TITLE = 'SCV'
@@ -443,6 +449,12 @@ const turnVisuals = atom({ plugin: 'scv-dashboard', key: 'turnVisuals' } as cons
 const gallery = atom({ plugin: 'scv-dashboard', key: 'gallery' } as const, NO_GALLERY as Gallery)
 // galleryFail: why the last publish of the gallery's page did not go up — null once one did.
 const galleryFail = atom({ plugin: 'scv-dashboard', key: 'galleryFail' } as const, null as string | null)
+// galleryOpenFail: why the app refused to show the gallery's page inside itself — null until it did. Once set, the
+// card keeps its link for the rest of the session.
+const galleryOpenFail = atom({ plugin: 'scv-dashboard', key: 'galleryOpenFail' } as const, null as string | null)
+// hostGallery: a viewer session's copy of what the working session said of its gallery (how many things, the address
+// of the page that is up) — null when it said nothing (an older version).
+const hostGallery = atom({ plugin: 'scv-dashboard', key: 'hostGallery' } as const, null as GalleryWire | null)
 const shownTalk = atom({ plugin: 'scv-dashboard', key: 'shownTalk' } as const, '' as string)
 const storedTalk = atom({ plugin: 'scv-dashboard', key: 'storedTalk' } as const, '' as string)
 const talkRun = { typed: null as string | null }
@@ -684,9 +696,31 @@ const refreshGallery = async ($: Api) => {
   if (galleryStale(await syncGallery($))) await runGallery($)
 }
 
-// A press of the gallery card's button while no page is up: the same as the command, with its line as a toast.
-const pressGallery = async ($: Api) => {
+// Shows the gallery's page inside the app, with the tool's open action. A refusal (denied, thrown, or an error
+// answer) is remembered with its reason, so the card turns into a link; an open that went through clears it.
+const openGalleryInApp = async ($: Api, url: string): Promise<GalleryOpened> => {
+  const ended = await $.tool.call(galleryOpenInput(url) as never).then(
+    answer => galleryOpenOutcome(answer as never),
+    thrown => galleryOpenOutcome({ deny: String(thrown instanceof Error ? thrown.message : thrown) }),
+  )
+  await update($, galleryOpenFail, () => (ended.kind === 'failed' ? ended.why : null))
+
+  return ended
+}
+
+// A press of the gallery card's button on the working session: with a page up, the page is shown inside the app;
+// with none, it is published as the command does (its line as a toast) and, on the desktop, shown right after.
+// Only the desktop opens: any other surface draws a link, and an open there would show the page on this computer.
+const pressGallery = async ($: Api, surface: string) => {
+  const up = (await syncGallery($)).url
+  if (up) {
+    await openGalleryInApp($, up)
+
+    return
+  }
   await Promise.resolve($.ui.toast((await sayOf($))(await openGallery($)))).catch(() => undefined)
+  const url = (await read($, gallery)).url
+  if (surface === 'desktop' && url) await openGalleryInApp($, url)
 }
 
 // Clears the conversation as the person's /clear would. The last exchanges, read before it, are shown again in the
@@ -1867,6 +1901,8 @@ const mirrorState = async ($: Api) => ({
   paneNote: await read($, paneNote),
   toggleNote: await read($, toggleNote),
   wordsNote: await read($, wordsNote),
+  // After 0.17.1: only how many things are gathered and the address of the page that is up — no item, no file path.
+  gallery: galleryWire(await read($, gallery)),
   gearRuns: await read($, gearRuns).then(all => Object.fromEntries(Object.entries(all).map(([name, run]) => [name, { ...run, tail: wireTail(run.tail) }]))),
   gearForms: await read($, gearForms),
   gearOpen: await read($, gearOpen),
@@ -1889,6 +1925,7 @@ const textOrNull = (value: unknown) => (typeof value === 'string' ? value : null
 const takeControls = async ($: Api, state: Partial<MirrorState>) => {
   const acts = typeof state.acts === 'number' ? state.acts : 0
   await update($, hostActs, () => acts)
+  await update($, hostGallery, () => takeGalleryWire(state.gallery))
   if (acts < MIRROR_ACTS_MIN) return
   await update($, light, () => parseLight(state.light))
   await update($, lightSaid, () => textOrNull(state.lightSaid))
@@ -1917,6 +1954,7 @@ const takeControls = async ($: Api, state: Partial<MirrorState>) => {
 const dropControls = async ($: Api, isOwnAgain: boolean) => {
   hostGear.open = undefined
   await update($, hostActs, () => 0)
+  await update($, hostGallery, () => null)
   await update($, hostLive, () => [])
   await update($, viewPicks, () => ({}))
   await update($, actNote, () => null)
@@ -2071,6 +2109,9 @@ const doAct = async ($: Api, act: Exclude<MirrorAct, { do: 'fill' }>) => {
       return removeWord($, act.avoid)
     case 'lang':
       return setLang($, act.to)
+    // only publishes the page: the app that shows it is the viewer's own
+    case 'galleryOpen':
+      return void (await runGallery($))
   }
 }
 
@@ -3743,11 +3784,18 @@ export const register: Register = on => {
     const whereNote = await read($, placeNote)
     // The version row, in the working session's own pane only (a viewer's pane has no row and no buttons).
     const verRow = mirrored ? null : versionRow(await read($, versions), await read($, updateRun))
-    const shelf = mirrored ? NO_GALLERY : await read($, gallery)
-    // With a page up, the card's one control is a link to it: the surface opens it, on the device it is pressed on,
-    // and Claude is asked nothing. A surface with no Link draws the button as before.
-    const shelfLink = Link ? galleryLink(shelf.url) : null
+    // What the gallery card draws from: this session's own gallery, or (a viewer) what the working session sent of it.
+    const shelf = mirrored ? await read($, hostGallery) : null
+    const own = mirrored ? NO_GALLERY : await read($, gallery)
+    const shelfCount = mirrored ? (shelf?.count ?? 0) : own.items.length
+    const shelfUrl = mirrored ? shelf?.url : own.url
     const shelfFail = mirrored ? null : await read($, galleryFail)
+    const openFail = await read($, galleryOpenFail)
+    // a viewer's publish press goes to the working session, and only to one that says it takes it
+    const canActGallery = (await read($, hostActs)) >= MIRROR_ACTS_GALLERY
+    // With a page up the control is, on the desktop, a button that shows it inside the app (until the app refused
+    // once), and elsewhere a link the surface opens on the device it is pressed on; Claude is asked nothing.
+    const shelfControl = galleryControl({ surface: e.surface, url: shelfUrl, count: shelfCount, hasLink: Boolean(Link), hasControls, isOpenRefused: openFail !== null })
     const folder = shot.root ? shortPath(shot.root, where.home) : null
     const branchLabel = where.branch ? (where.branch.isBranch ? where.branch.name : `${where.branch.name} (브랜치 없음)`) : null
     // The language row (after 0.6.2), last in the card: the project's SCV language, picked from the languages the
@@ -3824,14 +3872,21 @@ export const register: Register = on => {
     // The gallery: how many things are gathered and the one control that opens its page — a link once the page is up,
     // before that a button that publishes it. No row per thing: the page shows them. No card with nothing gathered.
     const galleryCard = () =>
-      shelf.items.length > 0
+      shelfCount > 0
         ? card(
             <Box flexDirection="column">
               <Box flexDirection="row" gap={1} alignItems="center">
-                <Text bold>{`갤러리 · ${shelf.items.length}`}</Text>
-                {shelfLink ? <Link href={shelfLink} label="크게 보기" /> : hasControls ? <Button key="gallery-open" label="크게 보기" onPress={() => void pressGallery($).catch(() => undefined)} /> : null}
+                <Text bold>{`갤러리 · ${shelfCount}`}</Text>
+                {shelfControl.kind === 'open' ? (
+                  <Button key="gallery-open" label="크게 보기" onPress={() => void (mirrored ? openGalleryInApp($, shelfControl.url) : pressGallery($, e.surface)).catch(() => undefined)} />
+                ) : shelfControl.kind === 'link' && Link ? (
+                  <Link href={shelfControl.href} label="크게 보기" />
+                ) : shelfControl.kind === 'publish' && (!mirrored || canActGallery) ? (
+                  <Button key="gallery-open" label="크게 보기" onPress={() => void (mirrored ? pressAct('limits', { do: 'galleryOpen' }) : pressGallery($, e.surface)).catch(() => undefined)} />
+                ) : null}
               </Box>
               {shelfFail ? <Text dimColor>{`올리지 못함 — ${shelfFail}`}</Text> : null}
+              {openFail ? <Text dimColor>{`앱에서 열지 못함 — ${openFail}`}</Text> : null}
             </Box>,
           )
         : null
