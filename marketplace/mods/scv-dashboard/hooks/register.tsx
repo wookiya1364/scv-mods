@@ -738,6 +738,17 @@ const checkGalleryTool = async ($: Api) => {
   if (names.length > 0 && can !== (await read($, galleryOpenTool))) await update($, galleryOpenTool, () => can)
 }
 
+// A failure kept from before an update that only said the session has no such tool is not one to show: a reload
+// keeps the session's values, so at the session's start that line is dropped and the card stays a link — a real
+// call said the tool is missing, which counts for more than the list.
+const dropKeptMissingTool = async ($: Api) => {
+  const kept = await read($, galleryOpenFail)
+  if (kept === null || galleryOpenOutcome({ deny: kept }).kind !== 'missing') return
+  galleryToolSeen.isMissing = true
+  await update($, galleryOpenTool, () => false)
+  await update($, galleryOpenFail, () => null)
+}
+
 // Shows the gallery's page inside the app: the tool's open action, then the pane that shows artifacts. A refusal (denied, thrown, or an error
 // answer) is remembered with its reason, so the card turns into a link; an open that went through clears it. A
 // session without the tool is not a failure to tell the person of: the card turns into its link and says nothing.
@@ -2912,6 +2923,7 @@ export const register: Register = on => {
     await update($, updateRun, () => NO_UPDATE_RUN)
     await syncGallery($).catch(() => undefined)
     galleryToolSeen.isMissing = false
+    await dropKeptMissingTool($).catch(() => undefined)
     await checkGalleryTool($).catch(() => undefined)
     await readVersionsNow($).catch(() => undefined)
     void checkLatest($).catch(() => undefined)
