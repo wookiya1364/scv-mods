@@ -302,6 +302,7 @@ import {
   galleryOpenInput,
   galleryOpenOutcome,
   galleryShowInput,
+  galleryCanOpen,
   galleryControl,
   galleryWire,
   takeGalleryWire,
@@ -476,6 +477,9 @@ const galleryFail = atom({ plugin: 'scv-dashboard', key: 'galleryFail' } as cons
 // galleryOpenFail: why the app refused to show the gallery's page inside itself — null until it did. Once set, the
 // card keeps its link for the rest of the session.
 const galleryOpenFail = atom({ plugin: 'scv-dashboard', key: 'galleryOpenFail' } as const, null as string | null)
+// galleryOpenTool: whether this session has the tool that shows a page inside the app. True until the session's
+// tools say otherwise (a session reached from another device has none) — then the card draws its link from the start.
+const galleryOpenTool = atom({ plugin: 'scv-dashboard', key: 'galleryOpenTool' } as const, true as boolean)
 // hostGallery: a viewer session's copy of what the working session said of its gallery (how many things, the address
 // of the page that is up) — null when it said nothing (an older version).
 const hostGallery = atom({ plugin: 'scv-dashboard', key: 'hostGallery' } as const, null as GalleryWire | null)
@@ -720,13 +724,32 @@ const refreshGallery = async ($: Api) => {
   if (galleryStale(await syncGallery($))) await runGallery($)
 }
 
+// Reads from the session's tools whether a page can be shown inside the app, and keeps the answer for the card:
+// at the session's start and when a turn ends (the tools of a session reached from another device change after
+// its start). A list that could not be read changes nothing. A call that was refused for want of the tool counts
+// for more than the list: until the session starts again the card stays a link, so the two never take turns.
+const galleryToolSeen = { isMissing: false }
+const checkGalleryTool = async ($: Api) => {
+  const names = await Promise.resolve($.tool.list()).then(
+    list => (Array.isArray(list) ? list.map(one => one.name) : []),
+    () => [] as string[],
+  )
+  const can = galleryCanOpen(names) && !galleryToolSeen.isMissing
+  if (names.length > 0 && can !== (await read($, galleryOpenTool))) await update($, galleryOpenTool, () => can)
+}
+
 // Shows the gallery's page inside the app: the tool's open action, then the pane that shows artifacts. A refusal (denied, thrown, or an error
-// answer) is remembered with its reason, so the card turns into a link; an open that went through clears it.
+// answer) is remembered with its reason, so the card turns into a link; an open that went through clears it. A
+// session without the tool is not a failure to tell the person of: the card turns into its link and says nothing.
 const openGalleryInApp = async ($: Api, url: string): Promise<GalleryOpened> => {
   const ended = await $.tool.call(galleryOpenInput(url) as never).then(
     answer => galleryOpenOutcome(answer as never),
     thrown => galleryOpenOutcome({ deny: String(thrown instanceof Error ? thrown.message : thrown) }),
   )
+  if (ended.kind === 'missing') {
+    galleryToolSeen.isMissing = true
+    await update($, galleryOpenTool, () => false)
+  }
   await update($, galleryOpenFail, () => (ended.kind === 'failed' ? ended.why : null))
   // the pane that shows it, brought into view; a refusal of this one (an app without the tool) is not a failed open
   if (ended.kind === 'opened') await Promise.resolve($.tool.call(galleryShowInput() as never)).catch(() => undefined)
@@ -2888,6 +2911,8 @@ export const register: Register = on => {
     }
     await update($, updateRun, () => NO_UPDATE_RUN)
     await syncGallery($).catch(() => undefined)
+    galleryToolSeen.isMissing = false
+    await checkGalleryTool($).catch(() => undefined)
     await readVersionsNow($).catch(() => undefined)
     void checkLatest($).catch(() => undefined)
     // Claude Code's compaction: the saved mark back into the environment, then the first read — behind the start.
@@ -3137,6 +3162,7 @@ export const register: Register = on => {
     // Then the gallery's page: one that is up goes up again with what this turn made. Not when the conversation was
     // just cleared (the turn the clear starts comes first; what is new still goes up when that turn ends), and not
     // in a session that only mirrors another.
+    void checkGalleryTool($).catch(() => undefined)
     void maybeLighten($)
       .catch(() => {
         lightRun.pending = false
@@ -4015,9 +4041,11 @@ export const register: Register = on => {
     const openFail = await read($, galleryOpenFail)
     // a viewer's publish press goes to the working session, and only to one that says it takes it
     const canActGallery = (await read($, hostActs)) >= MIRROR_ACTS_GALLERY
-    // With a page up the control is, on the desktop, a button that shows it inside the app (until the app refused
-    // once), and elsewhere a link the surface opens on the device it is pressed on; Claude is asked nothing.
-    const shelfControl = galleryControl({ surface: e.surface, url: shelfUrl, count: shelfCount, hasLink: Boolean(Link), hasControls, isOpenRefused: openFail !== null })
+    // With a page up the control is, on the desktop, a button that shows it inside the app (in a session that has
+    // the tool for it, and until the app refused once), and elsewhere a link the surface opens on the device it is
+    // pressed on; Claude is asked nothing.
+    const hasOpenTool = await read($, galleryOpenTool)
+    const shelfControl = galleryControl({ surface: e.surface, url: shelfUrl, count: shelfCount, hasLink: Boolean(Link), hasControls, hasOpenTool, isOpenRefused: openFail !== null })
     const folder = shot.root ? shortPath(shot.root, where.home) : null
     const branchLabel = where.branch ? (where.branch.isBranch ? where.branch.name : `${where.branch.name} (브랜치 없음)`) : null
     // The language row (after 0.6.2), last in the card: the project's SCV language, picked from the languages the
