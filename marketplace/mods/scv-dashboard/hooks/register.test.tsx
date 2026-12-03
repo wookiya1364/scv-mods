@@ -2447,9 +2447,11 @@ const NOTICE = (id: string, status: string, summary: string) =>
 
 // A plan with a step in progress, a turn engine, and tool calls that answer like a command sent to the background.
 // The publishing tool's answer for a test under nowEngine, which answers every tool call itself (set by artifactBy).
-const ARTIFACT_ANSWER: { by: null | ((input: Record<string, unknown>) => Promise<unknown>) } = { by: null }
+// seen: told of every other tool call there, and may answer it (the call that brings the artifact pane into view).
+const ARTIFACT_ANSWER: { by: null | ((input: Record<string, unknown>) => Promise<unknown>); seen: null | ((input: Record<string, unknown>) => unknown) } = { by: null, seen: null }
 const nowEngine = (on: On, isClockMocked = false) => {
   ARTIFACT_ANSWER.by = null
+  ARTIFACT_ANSWER.seen = null
   JOB_OUTPUTS.files = {}
   JOB_OUTPUTS.reads = []
   const outputs = JOB_OUTPUTS.files
@@ -2465,6 +2467,8 @@ const nowEngine = (on: On, isClockMocked = false) => {
   let serial = 0
   on('tool.call', (_, e) => {
     if (e.tool === 'Artifact' && ARTIFACT_ANSWER.by) return ARTIFACT_ANSWER.by(e as never) as never
+    const told = e.tool !== 'Artifact' && ARTIFACT_ANSWER.seen ? ARTIFACT_ANSWER.seen(e as never) : undefined
+    if (told) return told as never
     const input = e as unknown as Record<string, unknown>
     if (e.tool === 'Bash' && input.run_in_background === true) {
       serial += 1
@@ -9963,7 +9967,7 @@ test('gear-pane T30 거울 창 — 흐름과 알림 줄은 보이고, 누를 수
 
 test('gear-pane T30b 거울 창 — 누를 수 있다고 말한 작업 세션의 거울에서는 실행 · 멈춤과 같은 규칙으로 ACT 가 가고, 여기서는 아무것도 돌지 않는다', async ($, on) => {
   const ok = (act: unknown) => parseAct(JSON.stringify(act))
-  expect(MIRROR_ACTS).toBe(MIRROR_ACTS_RUNS)
+  expect(MIRROR_ACTS).toBeGreaterThanOrEqual(MIRROR_ACTS_RUNS)
   expect(ok({ do: 'gearGoOn', token: 'aaaa0001' })).toEqual({ do: 'gearGoOn', token: 'aaaa0001' })
   expect(ok({ do: 'gearDrop', token: 'aaaa0001', argv: ['rm'] })).toEqual({ do: 'gearDrop', token: 'aaaa0001' })
   expect(ok({ do: 'gearDrop', token: '../x' })).toBeNull()
@@ -11273,11 +11277,14 @@ const writesBy = (on: On) => {
 const GAL_URL = 'https://claude.ai/artifact/abc-123'
 const artifactBy = (on: On, isUnderNow = false) => {
   const calls: Record<string, unknown>[] = []
-  const state: { readFirst: number; fail: string | null; held: Promise<void> | null } = { readFirst: 0, fail: null, held: null }
+  const state: { readFirst: number; fail: string | null; openDeny: string | null; showDeny: string | null; held: Promise<void> | null } = { readFirst: 0, fail: null, openDeny: null, showDeny: null, held: null }
+  // the calls to any other tool (the one that brings the artifact pane into view is among them)
+  const others: Record<string, unknown>[] = []
   const answer = async (input: Record<string, unknown>) => {
     calls.push({ ...input })
     if (state.held) await state.held
     if (input.action === 'read') return { result: {}, text: '[Artifact read]' }
+    if (input.action === 'open') return state.openDeny ? { deny: state.openDeny } : { result: {}, text: '[Artifact open]' }
     if (typeof input.file_path === 'string' && !input.file_path.endsWith('/scv/.gallery/index.html')) return { result: {}, text: 'Published at https://claude.ai/artifact/other-9' }
     if (state.fail) return { deny: state.fail }
     if (state.readFirst > 0) {
@@ -11289,11 +11296,21 @@ const artifactBy = (on: On, isUnderNow = false) => {
     return { result: { url: GAL_URL }, text: `Published /work/scv/.gallery/index.html at ${GAL_URL} (Version 2)` }
   }
   // nowEngine answers tool calls itself: there the answer is handed to it, since an event takes one answer only
-  if (isUnderNow) ARTIFACT_ANSWER.by = answer
-  else on('tool.call', async (_, e) => (e.tool === ARTIFACT_TOOL ? ((await answer(e as unknown as Record<string, unknown>)) as never) : ({ result: {} } as never)))
-  const publishes = () => calls.filter(one => one.action === 'publish' && String(one.file_path).endsWith('/scv/.gallery/index.html'))
+  // any other tool's call is kept; the one that brings the artifact pane into view is refused when the test says so
+  const other = (input: Record<string, unknown>) => {
+    others.push({ ...input })
 
-  return { calls, state, publishes }
+    return input.tool === SHOW_PANE_TOOL && state.showDeny ? { deny: state.showDeny } : undefined
+  }
+  if (isUnderNow) {
+    ARTIFACT_ANSWER.by = answer
+    ARTIFACT_ANSWER.seen = other
+  } else on('tool.call', async (_, e) => (e.tool === ARTIFACT_TOOL ? ((await answer(e as unknown as Record<string, unknown>)) as never) : ((other(e as unknown as Record<string, unknown>) ?? { result: {} }) as never)))
+  const publishes = () => calls.filter(one => one.action === 'publish' && String(one.file_path).endsWith('/scv/.gallery/index.html'))
+  const opens = () => calls.filter(one => one.action === 'open')
+  const shows = () => others.filter(one => one.tool === SHOW_PANE_TOOL).map(({ tool, pane }) => ({ tool, pane }))
+
+  return { calls, state, publishes, opens, shows }
 }
 
 // The waits the mod asked the clock for, each run as soon as it is asked — a prompt the gallery sends goes out from one.
@@ -11406,8 +11423,8 @@ test('gallery T6 칸에는 자료 줄이 없다 — 모인 수와 페이지를 �
 
   await $.command.run({ command: 'scv-gallery', args: '' } as never)
   await settle()
-  // page up: the count and one link to the page — still no row
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // page up, on a remote surface: the count and one link to the page — still no row
+  const ui = await $.ui.mount({ ...PANE, surface: 'mobile' })
   expect((await ui.find({ type: 'Link', text: '크게 보기' }))?.props.href).toBe(GAL_URL)
   expect(await ui.find({ type: 'Link', text: 'a chart' })).toBeFalsy()
   expect(await ui.find({ type: 'Link', text: 'b chart' })).toBeFalsy()
@@ -11602,7 +11619,7 @@ test('gallery T16 올린 판을 먼저 읽으라고 거절되면 읽고 다시 �
   expect(submitted).toEqual([])
 })
 
-test('gallery T13 링크가 없을 때 "크게 보기"는 명령과 같다 — 창이 스스로 올리고, 올라가면 칸은 링크가 된다', async ($, on) => {
+test('gallery T13 링크가 없을 때 "크게 보기"는 명령과 같다 — 창이 스스로 올리고, 데스크톱에서는 앱 안에서 연다', async ($, on) => {
   const kit = nowEngine(on)
   withProject(kit)
   const submitted = submittedBy(on)
@@ -11618,8 +11635,10 @@ test('gallery T13 링크가 없을 때 "크게 보기"는 명령과 같다 — �
   expect(Object.keys(writes)).toContain('/work/scv/.gallery/index.html')
   expect(tool.publishes()).toHaveLength(1)
   expect(kit.toasts.some(one => one.includes(`갤러리 페이지를 올렸습니다(자료 1개) — ${GAL_URL}`))).toBe(true)
-  expect((await ui.find({ type: 'Link', text: '크게 보기' }))?.props.href).toBe(GAL_URL)
-  expect(await ui.find({ type: 'Button', key: 'gallery-open' })).toBeFalsy()
+  // on the desktop the card stays a button — it opens the page inside the app (T24)
+  expect(tool.opens()).toHaveLength(1)
+  expect(await ui.find({ type: 'Link', text: '크게 보기' })).toBeFalsy()
+  expect(await ui.find({ type: 'Button', key: 'gallery-open' })).toBeTruthy()
   // nothing was asked of Claude: no prompt, and a row never asks for the thing to be drawn or sent again
   expect(submitted).toEqual([])
 })
@@ -11659,7 +11678,7 @@ test('gallery T21 링크가 없을 때 올리는 중에 또 누르면 겹쳐 올
   expect(submitted).toEqual([])
 })
 
-test('gallery T22 링크가 있으면 "크게 보기"는 링크다 — 올린 페이지가 바로 열리고 누를 버튼이 없다', async ($, on) => {
+test('gallery T22 원격 화면에서 링크가 있으면 "크게 보기"는 링크다 — 올린 페이지가 바로 열리고 누를 버튼이 없다', async ($, on) => {
   const kit = engine(on, {})
   const submitted = submittedBy(on)
   writesBy(on)
@@ -11669,7 +11688,7 @@ test('gallery T22 링크가 있으면 "크게 보기"는 링크다 — 올린 �
   await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
   await $.command.run({ command: 'scv-gallery', args: '' } as never)
   await settle()
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'mobile' })
 
   expect(galleryIn(kit).url).toBe(GAL_URL)
   expect((await ui.find({ type: 'Link', text: '크게 보기' }))?.props.href).toBe(GAL_URL)
@@ -11700,6 +11719,237 @@ test('gallery T23 여는 주소 · 올리기의 결과 읽기 — 순수 부분'
   // nothing links to one thing's place any more: the page carries no place names
   expect(page).not.toContain('location.hash')
   expect(page).not.toContain('hashchange')
+})
+
+import { MIRROR_ACTS_GALLERY, SHOW_PANE_TOOL, galleryControl, galleryOpenInput, galleryOpenOutcome, galleryShowInput, galleryWire, takeGalleryWire } from './model'
+
+// A page up and the desktop app drawing: "크게 보기" opens it inside the app — one open call, no publish.
+const galleryPressKit = async ($: Engine, on: On) => {
+  const kit = nowEngine(on)
+  withProject(kit)
+  const submitted = submittedBy(on)
+  writesBy(on)
+  aftersBy(on)
+  const tool = artifactBy(on, true)
+  await start($)
+  await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
+
+  return { kit, submitted, tool }
+}
+
+test('gallery T24 데스크톱 앱에서 "크게 보기"는 앱 안의 아티팩트로 연다 — 올린 페이지가 있으면 열기만, 없으면 올린 뒤 그 주소로 열고, 거절되면 링크로 물러난다', async ($, on) => {
+  // (a) a page is up: one open call with its address, no publish
+  const a = await galleryPressKit($, on)
+  await $.command.run({ command: 'scv-gallery', args: '' } as never)
+  await settle()
+  expect(a.tool.publishes()).toHaveLength(1)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Link', text: '크게 보기' })).toBeFalsy()
+  await ui.press({ key: 'gallery-open' })
+  await settle()
+  expect(a.tool.publishes()).toHaveLength(1)
+  expect(a.tool.opens().map(({ tool, action, url }) => ({ tool, action, url }))).toEqual([{ tool: 'Artifact', action: 'open', url: GAL_URL }])
+  // then the pane that shows artifacts is brought into view, once
+  expect(a.tool.shows()).toEqual([{ tool: 'mcp__ccd_view__show_pane', pane: 'artifact' }])
+  // a successful open says nothing and leaves no line
+  expect(await drawnText($)).not.toContain('앱에서 열지 못함')
+  expect(a.submitted).toEqual([])
+  await ui.unmount()
+})
+
+test('gallery T24b 올린 페이지가 없으면 올린 다음 올라간 주소로 연다 — 알림은 올리기 한 줄뿐', async ($, on) => {
+  const b = await galleryPressKit($, on)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'gallery-open' })
+  await settle()
+  expect(b.tool.calls.map(one => one.action)).toEqual(['publish', 'open'])
+  expect(b.tool.calls[1]?.url).toBe(GAL_URL)
+  expect(b.kit.toasts.filter(one => one.includes('갤러리 페이지를 올렸습니다'))).toHaveLength(1)
+  expect(b.kit.toasts.filter(one => one.includes('앱'))).toEqual([])
+  await ui.unmount()
+})
+
+test('gallery T24c 앱이 여는 것을 거절하면 칸은 링크가 되고 까닭 한 줄이 남는다 — 그 세션에서는 링크로 남는다', async ($, on) => {
+  const c = await galleryPressKit($, on)
+  await $.command.run({ command: 'scv-gallery', args: '' } as never)
+  await settle()
+  c.tool.state.openDeny = 'Artifact open is not available here\nsecond line'
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'gallery-open' })
+  await settle()
+  expect(c.tool.opens()).toHaveLength(1)
+  // a refused open brings no pane into view
+  expect(c.tool.shows()).toEqual([])
+  expect((await ui.find({ type: 'Link', text: '크게 보기' }))?.props.href).toBe(GAL_URL)
+  expect(await ui.find({ type: 'Button', key: 'gallery-open' })).toBeFalsy()
+  const drawn = await drawnText($)
+  expect(drawn).toContain('앱에서 열지 못함 — Artifact open is not available here')
+  expect(drawn).not.toContain('second line')
+  await ui.unmount()
+})
+
+test('gallery T24e 아티팩트 칸을 보이는 호출이 거절돼도 여는 일은 실패가 아니다 — 단추가 남고 까닭 줄이 없다', async ($, on) => {
+  const e = await galleryPressKit($, on)
+  await $.command.run({ command: 'scv-gallery', args: '' } as never)
+  await settle()
+  e.tool.state.showDeny = 'No such tool available: mcp__ccd_view__show_pane'
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'gallery-open' })
+  await settle()
+  expect(e.tool.opens()).toHaveLength(1)
+  expect(e.tool.shows()).toHaveLength(1)
+  expect(await ui.find({ type: 'Button', key: 'gallery-open' })).toBeTruthy()
+  expect(await drawnText($)).not.toContain('앱에서 열지 못함')
+  expect(galleryShowInput()).toEqual({ tool: 'mcp__ccd_view__show_pane', pane: 'artifact' })
+  await ui.unmount()
+})
+
+test('gallery T24d 앱 안에서 여는 호출의 모양 · 결과 읽기 · 칸의 단추 고르기 — 순수 부분', () => {
+  expect(galleryOpenInput('https://claude.ai/artifact/x')).toEqual({ tool: 'Artifact', action: 'open', url: 'https://claude.ai/artifact/x' })
+  expect(galleryOpenOutcome({ result: {}, text: '[Artifact open]' })).toEqual({ kind: 'opened' })
+  expect(galleryOpenOutcome({})).toEqual({ kind: 'opened' })
+  expect(galleryOpenOutcome(null)).toEqual({ kind: 'opened' })
+  expect(galleryOpenOutcome({ deny: 'No such tool\nmore' })).toEqual({ kind: 'failed', why: 'No such tool' })
+  expect(galleryOpenOutcome({ deny: '' })).toEqual({ kind: 'failed', why: '거절됨' })
+  expect(galleryOpenOutcome({ isError: true, text: 'Could not open\nx' })).toEqual({ kind: 'failed', why: 'Could not open' })
+  expect(galleryOpenOutcome({ isError: true, text: '' })).toEqual({ kind: 'failed', why: '답이 없음' })
+  expect(galleryOpenOutcome({ deny: 'x'.repeat(200) })).toEqual({ kind: 'failed', why: 'x'.repeat(80) })
+
+  const url = 'https://claude.ai/artifact/x'
+  const base = { surface: 'desktop', url, count: 3, hasLink: true, hasControls: true, isOpenRefused: false }
+  expect(galleryControl({ ...base, count: 0 })).toEqual({ kind: 'none' })
+  expect(galleryControl({ ...base, count: 0, url: undefined })).toEqual({ kind: 'none' })
+  expect(galleryControl(base)).toEqual({ kind: 'open', url })
+  expect(galleryControl({ ...base, hasLink: false })).toEqual({ kind: 'open', url })
+  expect(galleryControl({ ...base, isOpenRefused: true })).toEqual({ kind: 'link', href: url })
+  expect(galleryControl({ ...base, hasControls: false })).toEqual({ kind: 'link', href: url })
+  expect(galleryControl({ ...base, isOpenRefused: true, hasLink: false })).toEqual({ kind: 'none' })
+  expect(galleryControl({ ...base, hasControls: false, hasLink: false })).toEqual({ kind: 'none' })
+  // not https: no page to open
+  expect(galleryControl({ ...base, url: 'http://claude.ai/artifact/x' })).toEqual({ kind: 'publish' })
+  expect(galleryControl({ ...base, url: undefined })).toEqual({ kind: 'publish' })
+  expect(galleryControl({ ...base, url: null, hasControls: false })).toEqual({ kind: 'none' })
+})
+
+test('gallery T25 원격 화면(mobile)에서는 링크가 그대로다 — 앱에서 여는 호출은 누른 기기가 아니라 작업 컴퓨터에서 열리므로 하지 않는다', async ($, on) => {
+  const p = await galleryPressKit($, on)
+  // no page yet: the button only publishes, and opens nothing on the working computer
+  const ui = await $.ui.mount({ ...PANE, surface: 'mobile' })
+  await ui.press({ key: 'gallery-open' })
+  await settle()
+  expect(p.tool.publishes()).toHaveLength(1)
+  expect(p.tool.opens()).toEqual([])
+  // the page is up: a link, and still no open call
+  expect((await ui.find({ type: 'Link', text: '크게 보기' }))?.props.href).toBe(GAL_URL)
+  expect(await ui.find({ type: 'Button', key: 'gallery-open' })).toBeFalsy()
+  expect(p.tool.opens()).toEqual([])
+  await ui.unmount()
+
+  const url = 'https://claude.ai/artifact/x'
+  const base = { url, count: 1, hasLink: true, hasControls: true, isOpenRefused: false }
+  expect(galleryControl({ ...base, surface: 'mobile' })).toEqual({ kind: 'link', href: url })
+  expect(galleryControl({ ...base, surface: 'desktop' })).toEqual({ kind: 'open', url })
+  expect(galleryControl({ ...base, surface: 'mobile', hasLink: false })).toEqual({ kind: 'none' })
+})
+
+const HOST_URL = 'https://claude.ai/artifact/host-1'
+const galleryHost = (gallery: unknown, acts = MIRROR_ACTS) => HOST_STATE({ acts, ...(gallery === undefined ? {} : { gallery }) })
+
+test('gallery T26 보는 세션에도 갤러리 칸이 있다 — 작업 세션이 보낸 개수와 주소만으로 그린다', async ($, on) => {
+  // (a) an address: the viewer's own app opens it with the viewer's own call
+  const tool = artifactBy(on)
+  const env = await startViewer($, on)
+  await hostSends($, galleryHost({ count: 5, url: HOST_URL }))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await text(ui, /^갤러리 · 5$/)).toBe('갤러리 · 5')
+  expect(await has(ui, 'gallery-open')).toBe(true)
+  await ui.press({ key: 'gallery-open' })
+  await settle()
+  expect(tool.opens().map(({ tool, action, url }) => ({ tool, action, url }))).toEqual([{ tool: 'Artifact', action: 'open', url: HOST_URL }])
+  expect(actsOf(env)).toEqual([])
+  await ui.unmount()
+  // a remote viewer keeps the link
+  const remote = await $.ui.mount({ ...PANE, surface: 'mobile' })
+  expect((await remote.find({ type: 'Link', text: '크게 보기' }))?.props.href).toBe(HOST_URL)
+  await remote.unmount()
+})
+
+test('gallery T26b 주소가 없으면 누름이 작업 세션으로 가서 올리게 한다 — 작업 세션이 5단계를 말할 때만 단추가 있다', async ($, on) => {
+  const env = await startViewer($, on)
+  await hostSends($, galleryHost({ count: 2, url: null }, MIRROR_ACTS_GALLERY - 1))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await text(ui, /^갤러리 · 2$/)).toBe('갤러리 · 2')
+  expect(await has(ui, 'gallery-open')).toBe(false)
+
+  await hostSends($, galleryHost({ count: 2, url: null }))
+  expect(await has(ui, 'gallery-open')).toBe(true)
+  await ui.press({ key: 'gallery-open' })
+  await settle()
+  expect(actsOf(env)).toEqual(['{"do":"galleryOpen"}'])
+  await ui.unmount()
+})
+
+test('gallery T26c 갤러리를 말하지 않은 작업 세션(옛 버전)이나 모인 것이 없을 때는 보는 세션에 칸이 없다', async ($, on) => {
+  await startViewer($, on)
+  await hostSends($, galleryHost(undefined))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await drawnText($)).not.toContain('갤러리')
+  await hostSends($, galleryHost({ count: 0, url: null }))
+  expect(await drawnText($)).not.toContain('갤러리')
+  await hostSends($, galleryHost({ count: 'x', url: 3 }))
+  expect(await drawnText($)).not.toContain('갤러리')
+  await ui.unmount()
+})
+
+test('gallery T26d 작업 세션은 개수와 주소만 보내고, 보는 세션의 누름으로 올린다 — 자기 컴퓨터에서 앱을 열지 않는다', async ($, on) => {
+  const kit = nowEngine(on)
+  withProject(kit)
+  writesBy(on)
+  aftersBy(on)
+  const tool = artifactBy(on, true)
+  kit.extra['scv/words/WORDS.tsv'] = WORDS_TSV
+  await start($)
+  await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
+  await $.session.receive(hello())
+  const sent = lastSent(kit)
+  expect(sent.acts).toBe(MIRROR_ACTS)
+  expect(sent.gallery).toEqual({ count: 1, url: null })
+  expect(Object.keys(sent.gallery).sort()).toEqual(['count', 'url'])
+  expect(JSON.stringify(sent.gallery)).not.toContain('a_chart')
+
+  const got = await actFrom($, { do: 'galleryOpen' })
+  expect(got.consumed).toBe('scv mirror act')
+  await settle()
+  expect(tool.publishes()).toHaveLength(1)
+  expect(tool.opens()).toEqual([])
+  expect(lastSent(kit).gallery).toEqual({ count: 1, url: GAL_URL })
+})
+
+test('gallery T26e 보내는 모양 · 받는 모양 — 순수 부분', () => {
+  expect(MIRROR_ACTS).toBe(MIRROR_ACTS_GALLERY)
+  expect(MIRROR_ACTS_GALLERY).toBe(5)
+  expect(parseAct('{"do":"galleryOpen","path":"/x"}')).toEqual({ do: 'galleryOpen' })
+  expect(actLabel({ do: 'galleryOpen' })).toBe('갤러리 페이지 올리기')
+  const item = galPicture('a_chart')
+  expect(galleryWire({ items: [item, galPicture('b_chart')] })).toEqual({ count: 2, url: null })
+  expect(galleryWire({ items: [item], url: 'https://claude.ai/artifact/x' })).toEqual({ count: 1, url: 'https://claude.ai/artifact/x' })
+  expect(galleryWire({ items: [item], url: 'http://claude.ai/artifact/x' })).toEqual({ count: 1, url: null })
+  expect(Object.keys(galleryWire({ items: [item], url: 'https://claude.ai/artifact/x' })).sort()).toEqual(['count', 'url'])
+
+  expect(takeGalleryWire({ count: 5, url: 'https://claude.ai/artifact/x' })).toEqual({ count: 5, url: 'https://claude.ai/artifact/x' })
+  expect(takeGalleryWire({ count: 0, url: null })).toEqual({ count: 0, url: null })
+  expect(takeGalleryWire({ count: 2, url: 'http://claude.ai/artifact/x' })).toEqual({ count: 2, url: null })
+  expect(takeGalleryWire({ count: 2, url: 'javascript:alert(1)' })).toEqual({ count: 2, url: null })
+  for (const wrong of [null, undefined, 'x', 7, [], { url: null }, { count: -1, url: null }, { count: 1.5, url: null }, { count: '3', url: null }, { count: 3 }, { count: 3, url: 4 }]) expect(takeGalleryWire(wrong)).toBeNull()
+})
+
+test('gallery T27 영어 · 일본어를 고르면 앱에서 열지 못한 줄에도 한글이 남지 않는다', () => {
+  const en = toLang(PACKS.english ?? null)
+  const ja = toLang(PACKS.japanese ?? null)
+  expect(en('앱에서 열지 못함 — {0}'.replace('{0}', 'x'))).toBe('Not opened in the app — x')
+  expect(ja('앱에서 열지 못함 — x')).toBe('アプリで開けませんでした — x')
+  expect(en('갤러리 페이지 올리기')).toBe('Publish the gallery page')
+  expect(ja('갤러리 페이지 올리기')).toBe('ギャラリーページを公開')
 })
 
 test('gallery T14 /scv-panel 은 없고 /scv-gallery 가 있다 — /scv-dashboard 는 그대로 창을 연다', async ($, on) => {

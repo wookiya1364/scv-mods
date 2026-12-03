@@ -625,6 +625,8 @@ export const WORDS: Readonly<Record<string, readonly [english: string, japanese:
   '갤러리 페이지를 올렸습니다(자료 {#0}개) — {1}': ['Gallery page is up ({0} items) — {1}', 'ギャラリーページを公開しました({0} 件) — {1}'],
   '갤러리 페이지를 올리지 못했습니다 — {0}': ['The gallery page did not go up — {0}', 'ギャラリーページを公開できませんでした — {0}'],
   '올리지 못함 — {0}': ['Not published — {0}', '未公開 — {0}'],
+  '앱에서 열지 못함 — {0}': ['Not opened in the app — {0}', 'アプリで開けませんでした — {0}'],
+  '갤러리 페이지 올리기': ['Publish the gallery page', 'ギャラリーページを公開'],
   '이미 올리는 중입니다.': ['Already publishing.', 'すでに公開中です。'],
   '올린 판을 읽지 못했습니다': ['could not read the version that is up', '公開中の版を読めませんでした'],
   'SCV: {0}': ['SCV: {0}', 'SCV: {0}'],

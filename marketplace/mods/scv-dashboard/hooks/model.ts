@@ -2314,15 +2314,19 @@ export type MirrorAct =
   | { do: 'wordsSave'; avoid: string; use: string; forms: string; was: string | null }
   | { do: 'wordsRemove'; avoid: string }
   | { do: 'lang'; to: string }
+  | { do: 'galleryOpen' }
 
 // The acts a working session of this version takes; it says so in its state (`acts`). A viewer shows its controls
 // only for a host that says at least MIRROR_ACTS_MIN (1 would be the fill act alone — a host that takes only that
 // one says nothing), the language row's only for one that says at least MIRROR_ACTS_LANG, and those of a stopped
-// run and of a gear's removal (이어가기 · 버리기 · 지우기) only for one that says at least MIRROR_ACTS_RUNS.
-export const MIRROR_ACTS = 4
+// run and of a gear's removal (이어가기 · 버리기 · 지우기) only for one that says at least MIRROR_ACTS_RUNS, and the
+// gallery card's button that asks it to publish the page (galleryOpen) only for one that says at least
+// MIRROR_ACTS_GALLERY.
+export const MIRROR_ACTS = 5
 export const MIRROR_ACTS_MIN = 2
 export const MIRROR_ACTS_LANG = 3
 export const MIRROR_ACTS_RUNS = 4
+export const MIRROR_ACTS_GALLERY = 5
 
 export type MirrorMessage =
   | { kind: 'hello'; address: string }
@@ -2415,6 +2419,8 @@ export const parseAct = (json: string): MirrorAct | null => {
       return typeof act.avoid === 'string' && isWordText(act.avoid) ? { do: 'wordsRemove', avoid: act.avoid } : null
     case 'lang':
       return typeof act.to === 'string' && cleanLang(act.to) === act.to ? { do: 'lang', to: act.to } : null
+    case 'galleryOpen':
+      return { do: 'galleryOpen' }
     default:
       return null
   }
@@ -2459,6 +2465,8 @@ export const actLabel = (act: MirrorAct): string => {
       return `낱말 지우기 — ${act.avoid}`
     case 'lang':
       return `언어 → ${langChoice(act.to).name}`
+    case 'galleryOpen':
+      return '갤러리 페이지 올리기'
   }
 }
 
@@ -4882,6 +4890,26 @@ export const galleryPublishOutcome = (answer: { deny?: unknown; text?: unknown; 
   return url ? { kind: 'up', url } : { kind: 'failed', why: firstLine(said.replace(/^""$/, '')) || '답이 없음' }
 }
 
+// What the mod itself sends the publishing tool to show a page that is up inside the app, in place of the web browser.
+export const galleryOpenInput = (url: string): Record<string, unknown> => ({ tool: ARTIFACT_TOOL, action: 'open', url })
+
+// What the mod sends the desktop app right after an open that went through: the pane that shows artifacts, brought
+// into view. The open tells the app which page; in the real app the page came before the person only after this
+// call (seen with two sessions side by side, 2026-12-03). An app without the tool refuses it, and nothing is lost.
+export const SHOW_PANE_TOOL = 'mcp__ccd_view__show_pane'
+export const galleryShowInput = (): Record<string, unknown> => ({ tool: SHOW_PANE_TOOL, pane: 'artifact' })
+
+// How an open ended, read from the tool's answer: opened, or failed with the reason's first line (a refusal, a
+// throw the caller turned into a refusal, or an answer that says it is an error).
+export type GalleryOpened = { kind: 'opened' } | { kind: 'failed'; why: string }
+export const galleryOpenOutcome = (answer: { deny?: unknown; text?: unknown; result?: unknown; isError?: unknown } | null | undefined): GalleryOpened => {
+  if (typeof answer?.deny === 'string') return { kind: 'failed', why: firstLine(answer.deny) || '거절됨' }
+  if (answer?.isError !== true) return { kind: 'opened' }
+  const said = typeof answer.text === 'string' && answer.text !== '' ? answer.text : JSON.stringify(answer.result ?? '')
+
+  return { kind: 'failed', why: firstLine(said.replace(/^""$/, '')) || '답이 없음' }
+}
+
 // How long the mod waits after something new was gathered before it publishes: things made right after each other
 // go up together.
 export const GALLERY_SETTLE_MS = 1500
@@ -4900,3 +4928,34 @@ export const galleryWithUrl = (gallery: Gallery, url: string): Gallery => ({ ...
 // The address a press in the gallery card opens: the page that is up. Null with no page up, and for an address that
 // is not https — a remote surface opens nothing else.
 export const galleryLink = (url: string | undefined): string | null => (url && url.startsWith('https://') ? url : null)
+
+// The one control of the gallery card, from what the drawing surface can do. open: a button that shows the page
+// inside the app — only on the desktop, where the app that is pressed is the app that draws, and only until the app
+// refused once. link: a link the surface opens on the device it is pressed on. publish: a button that puts the page
+// up first. none: nothing to press (no Link on this surface and nothing to open, or nothing gathered).
+export type GalleryControl = { kind: 'open'; url: string } | { kind: 'link'; href: string } | { kind: 'publish' } | { kind: 'none' }
+export const galleryControl = (input: { surface: string; url: string | undefined | null; count: number; hasLink: boolean; hasControls: boolean; isOpenRefused: boolean }): GalleryControl => {
+  if (input.count === 0) return { kind: 'none' }
+  const href = galleryLink(input.url ?? undefined)
+  if (href) {
+    const canOpen = input.surface === 'desktop' && input.hasControls && !input.isOpenRefused
+    if (canOpen) return { kind: 'open', url: href }
+
+    return input.hasLink ? { kind: 'link', href } : { kind: 'none' }
+  }
+
+  return input.hasControls ? { kind: 'publish' } : { kind: 'none' }
+}
+
+// What the working session tells a viewer of its gallery: how many things are gathered and the https address of the
+// page that is up — never what the things are or where their files sit. A viewer reads it back with takeGalleryWire.
+export type GalleryWire = { count: number; url: string | null }
+export const galleryWire = (gallery: Gallery): GalleryWire => ({ count: gallery.items.length, url: galleryLink(gallery.url) })
+export const takeGalleryWire = (value: unknown): GalleryWire | null => {
+  if (!isRecord(value)) return null
+  const { count, url } = value
+  if (typeof count !== 'number' || !Number.isInteger(count) || count < 0) return null
+  if (url !== null && typeof url !== 'string') return null
+
+  return { count, url: typeof url === 'string' ? galleryLink(url) : null }
+}
