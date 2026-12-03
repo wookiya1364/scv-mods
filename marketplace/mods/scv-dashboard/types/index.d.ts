@@ -320,6 +320,10 @@ declare module 'claude-code' {
       galleryOpenFail: string | null
       galleryOpenTool: boolean
       hostGallery: { count: number; url: string | null } | null
+      hostVersion: {
+        versions: { scv: { now: string | null; latest: string | null }; panel: { now: string | null; latest: string | null }; checkedAt: number }
+        run: { state: 'idle' | 'checking' | 'updating' | 'reloading' | 'updated'; note: string | null }
+      } | null
       versions: { scv: { now: string | null; latest: string | null }; panel: { now: string | null; latest: string | null }; checkedAt: number }
       updateRun: { state: 'idle' | 'checking' | 'updating' | 'reloading' | 'updated'; note: string | null }
       shownTalk: string

@@ -2437,6 +2437,9 @@ export type MirrorAct =
   | { do: 'wordsRemove'; avoid: string }
   | { do: 'lang'; to: string }
   | { do: 'galleryOpen' }
+  | { do: 'variants'; to: 'on' | 'off' | number }
+  | { do: 'gearAsk'; name: string; to: 'ask' | 'none' }
+  | { do: 'version'; press: 'check' | 'update' | 'reload' }
 
 // The acts a working session of this version takes; it says so in its state (`acts`). A viewer shows its controls
 // only for a host that says at least MIRROR_ACTS_MIN (1 would be the fill act alone — a host that takes only that
@@ -2445,12 +2448,15 @@ export type MirrorAct =
 // gallery card's button that asks it to publish the page (galleryOpen) only for one that says at least
 // MIRROR_ACTS_GALLERY, and the buttons of the compaction row (compactSwitch · compactMark) only for one that says at
 // least MIRROR_ACTS_COMPACT.
-export const MIRROR_ACTS = 6
+// The variants buttons, a gear's confirmation switch and the version row with its two buttons (variants · gearAsk ·
+// version) only for one that says at least MIRROR_ACTS_SWITCHES.
+export const MIRROR_ACTS = 7
 export const MIRROR_ACTS_MIN = 2
 export const MIRROR_ACTS_LANG = 3
 export const MIRROR_ACTS_RUNS = 4
 export const MIRROR_ACTS_GALLERY = 5
 export const MIRROR_ACTS_COMPACT = 6
+export const MIRROR_ACTS_SWITCHES = 7
 
 export type MirrorMessage =
   | { kind: 'hello'; address: string }
@@ -2551,6 +2557,14 @@ export const parseAct = (json: string): MirrorAct | null => {
       return typeof act.to === 'string' && cleanLang(act.to) === act.to ? { do: 'lang', to: act.to } : null
     case 'galleryOpen':
       return { do: 'galleryOpen' }
+    case 'variants':
+      if (act.to === 'on' || act.to === 'off') return { do: 'variants', to: act.to }
+
+      return typeof act.to === 'number' && Number.isInteger(act.to) && act.to >= VARIANT_MIN && act.to <= VARIANT_MAX ? { do: 'variants', to: act.to } : null
+    case 'gearAsk':
+      return gear && (act.to === 'ask' || act.to === 'none') ? { do: 'gearAsk', name: gear, to: act.to } : null
+    case 'version':
+      return act.press === 'check' || act.press === 'update' || act.press === 'reload' ? { do: 'version', press: act.press } : null
     default:
       return null
   }
@@ -2602,6 +2616,12 @@ export const actLabel = (act: MirrorAct, language: string | null = null): string
       return `언어 → ${langChoice(act.to).name}`
     case 'galleryOpen':
       return '갤러리 페이지 올리기'
+    case 'variants':
+      return typeof act.to === 'number' ? `시안 개수 → ${act.to}개` : `시안 고르기 → ${act.to === 'on' ? '켬' : '끔'}`
+    case 'gearAsk':
+      return `기어 묻기 → ${act.to === 'ask' ? '켬' : '끔'} — ${act.name}`
+    case 'version':
+      return act.press === 'check' ? '버전 — 새 판 확인' : act.press === 'update' ? '버전 — 업데이트' : '버전 — 새로고침'
   }
 }
 
@@ -2957,6 +2977,17 @@ export const variantsView = (state: { isOn: boolean; count: number }, canPress: 
       : [],
   }
 }
+
+// A variants button's arguments as the act a viewer sends for it, and that act's value back as the arguments the
+// working session runs: on · off · a count within the range the buttons can reach. Anything else is no act.
+export const variantsAct = (args: readonly string[]): Extract<MirrorAct, { do: 'variants' }> | null => {
+  const [first, second] = args
+  if (args.length === 1 && (first === 'on' || first === 'off')) return { do: 'variants', to: first }
+  const count = args.length === 2 && first === 'count' && /^[0-9]{1,2}$/.test(second ?? '') ? Number(second) : null
+
+  return count !== null && count >= VARIANT_MIN && count <= VARIANT_MAX ? { do: 'variants', to: count } : null
+}
+export const variantsArgs = (to: 'on' | 'off' | number): string[] => (typeof to === 'number' ? ['count', String(to)] : [to])
 
 // One check-result line of a plan's fan-out/fan-out.rows, as core writes it: fields split by \x1f — name · approach ·
 // exit code · reason · … (more fields only when present). A line with no name is skipped; exit code 0 passes.
@@ -3475,13 +3506,13 @@ export const gearSetConfirmArgv = (core: string, name: string, to: 'ask' | 'none
 export type GearSwitch = { kind: 'none' } | { kind: 'text'; line: string } | { kind: 'button'; line: string; label: string; to: 'ask' | 'none' }
 
 // The switch row of an opened gear: none for a gear with no step that reaches outside (nothing to ask) and for a
-// gear that runs or has a question open (its setting does not change meanwhile); its words alone for a viewer's
-// session or an SCV that lacks the command; else the words with the button that flips them — same spacing as the
-// ask-mode switch.
-export const gearSwitchOf = (input: { isOutward: boolean; isConfirmOff: boolean; hasCommand: boolean; isBusy: boolean; isViewer: boolean }): GearSwitch => {
+// gear that runs or has a question open (its setting does not change meanwhile); its words alone where the command
+// is not there to press (an SCV that lacks it, or a viewer whose working session does not take the press); else the
+// words with the button that flips them — same spacing as the ask-mode switch.
+export const gearSwitchOf = (input: { isOutward: boolean; isConfirmOff: boolean; hasCommand: boolean; isBusy: boolean }): GearSwitch => {
   if (!input.isOutward || input.isBusy) return { kind: 'none' }
   const line = `밖으로 나갈 때 물어보기  ${input.isConfirmOff ? '끔' : '켬'}`
-  if (input.isViewer || !input.hasCommand) return { kind: 'text', line }
+  if (!input.hasCommand) return { kind: 'text', line }
 
   return { kind: 'button', line, label: input.isConfirmOff ? '켜기' : '끄기', to: input.isConfirmOff ? 'ask' : 'none' }
 }
@@ -4727,6 +4758,28 @@ export const versionRow = (versions: Versions, run: UpdateRun): VersionRow | nul
   const isBusy = run.state !== 'idle' && !isUpdated
 
   return { text, isOn: hasNewer(versions) && run.state === 'idle', isBusy, isUpdated, label: run.state === 'updating' ? '올리는 중…' : run.state === 'checking' ? '확인 중…' : '업데이트', note: run.note }
+}
+
+// What a working session sends of its version row, and that value as a viewer takes it: the versions read there and
+// what its update button is doing, each field of the shape it must have (a version is a short text or null) — else
+// null, and the viewer draws no row.
+export type VersionWire = { versions: Versions; run: UpdateRun }
+export const versionWire = (versions: Versions, run: UpdateRun): VersionWire => ({ versions, run })
+const VERSION_TEXT_MAX = 40
+const RUN_NOTE_MAX = 500
+const RUN_STATES: readonly UpdateRun['state'][] = ['idle', 'checking', 'updating', 'reloading', 'updated']
+const isVersionText = (value: unknown): value is string | null => value === null || (typeof value === 'string' && value.length <= VERSION_TEXT_MAX)
+const pairOf = (value: unknown): VersionPair | null => (isRecord(value) && isVersionText(value.now) && isVersionText(value.latest) ? { now: value.now, latest: value.latest } : null)
+export const takeVersionWire = (value: unknown): VersionWire | null => {
+  if (!isRecord(value) || !isRecord(value.versions) || !isRecord(value.run)) return null
+  const scv = pairOf(value.versions.scv)
+  const panel = pairOf(value.versions.panel)
+  const state = RUN_STATES.find(one => one === (value.run as Record<string, unknown>).state)
+  const note = value.run.note
+  if (!scv || !panel || !state || !(note === null || (typeof note === 'string' && note.length <= RUN_NOTE_MAX))) return null
+  const checkedAt = typeof value.versions.checkedAt === 'number' && Number.isFinite(value.versions.checkedAt) ? value.versions.checkedAt : 0
+
+  return { versions: { scv, panel, checkedAt }, run: { state, note } }
 }
 
 // The newer releases as one mark, so a release is announced once: '' when there is none.

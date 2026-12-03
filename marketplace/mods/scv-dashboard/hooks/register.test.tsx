@@ -12606,12 +12606,12 @@ test('gear-switch T6 끄기를 누르면 본체 명령이 한 번 돌고 줄이 
 })
 
 test('gear-switch T7 스위치가 없거나 글만 있는 경우 — 밖으로 나가지 않는 기어 · 명령이 없는 본체 · 돌고 있는 기어 · 보는 세션', async ($, on) => {
-  const base = { isOutward: true, isConfirmOff: false, hasCommand: true, isBusy: false, isViewer: false }
+  const base = { isOutward: true, isConfirmOff: false, hasCommand: true, isBusy: false }
   expect(gearSwitchOf(base)).toEqual({ kind: 'button', line: '밖으로 나갈 때 물어보기  켬', label: '끄기', to: 'none' })
   expect(gearSwitchOf({ ...base, isConfirmOff: true })).toEqual({ kind: 'button', line: '밖으로 나갈 때 물어보기  끔', label: '켜기', to: 'ask' })
   expect(gearSwitchOf({ ...base, isOutward: false })).toEqual({ kind: 'none' })
   expect(gearSwitchOf({ ...base, hasCommand: false })).toEqual({ kind: 'text', line: '밖으로 나갈 때 물어보기  켬' })
-  expect(gearSwitchOf({ ...base, isViewer: true, isConfirmOff: true })).toEqual({ kind: 'text', line: '밖으로 나갈 때 물어보기  끔' })
+  expect(gearSwitchOf({ ...base, hasCommand: false, isConfirmOff: true })).toEqual({ kind: 'text', line: '밖으로 나갈 때 물어보기  끔' })
   expect(gearSwitchOf({ ...base, isBusy: true })).toEqual({ kind: 'none' })
 
   // (가) a gear that does not reach outside: no switch, its row has 지우기 alone
@@ -12654,9 +12654,9 @@ test('gear-switch T7b 명령이 없는 본체 — 글은 있고 단추는 없다
   await ui.unmount()
 })
 
-test('gear-switch T7c 보는 세션 — 글은 보이고 단추도 ACT 도 없다', async ($, on) => {
+test('gear-switch T7c 보는 세션(묻기 바꾸기를 받지 않는 옛 작업 세션) — 글은 보이고 단추도 ACT 도 없다', async ($, on) => {
   const env = await startViewer($, on)
-  await hostSends($, FLOW_HOST({}, { gearsText: SWITCH_INDEX, gearActs: ['drop', 'remove', 'set-confirm'], gearFlows: { 'deploy-site': 'build | swap | check-url', 'deploy-quiet': 'build | swap' } }))
+  await hostSends($, FLOW_HOST({ acts: MIRROR_ACTS_SWITCHES - 1 }, { gearsText: SWITCH_INDEX, gearActs: ['drop', 'remove', 'set-confirm'], gearFlows: { 'deploy-site': 'build | swap | check-url', 'deploy-quiet': 'build | swap' } }))
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'gear-open-deploy-site' })
   expect(await text(ui, /^밖으로 나갈 때 물어보기/)).toBe('밖으로 나갈 때 물어보기  켬')
@@ -13753,4 +13753,232 @@ test('compact 컨텍스트 줄 — 토큰 수와 모델 창 크기를 알면 같
   expect(contextLine(31, null, MILLION)).toBe('31%')
   expect(contextLine(31, 310_000, null)).toBe('31%')
   expect(contextLine(null, 310_000, MILLION)).toBeNull()
+})
+
+// ── after pane 0.20.2: the mirror has the variants buttons, a gear's confirmation switch and the version row ──
+import { MIRROR_ACTS_SWITCHES, takeVersionWire, variantsAct, variantsArgs, versionWire } from './model'
+
+// what a working session sends of its version row: its versions as read there, and what its update button is doing
+const HOST_VERSION = (scvLatest = '0.116.0', run: Record<string, unknown> = { state: 'idle', note: null }) => ({
+  versions: versionsOf({ now: '0.116.0', latest: scvLatest }, { now: '0.20.2', latest: '0.20.2' }, 1),
+  run,
+})
+const SWITCH_SHOT = { gearsText: SWITCH_INDEX, gearActs: ['drop', 'remove', 'set-confirm'], gearFlows: { 'deploy-site': 'build | swap | check-url', 'deploy-quiet': 'build | swap' } }
+
+test('mirror-more T1 새 일 셋을 읽고, 틀린 모양은 버린다', () => {
+  const ok = (act: unknown) => parseAct(JSON.stringify(act))
+  const good = [
+    { do: 'variants', to: 'on' },
+    { do: 'variants', to: 'off' },
+    { do: 'variants', to: 3 },
+    { do: 'gearAsk', name: 'tidy', to: 'ask' },
+    { do: 'gearAsk', name: 'tidy', to: 'none' },
+    { do: 'version', press: 'check' },
+    { do: 'version', press: 'update' },
+    { do: 'version', press: 'reload' },
+  ]
+  for (const act of good) expect(ok(act)).toEqual(act as never)
+  const bad = [
+    { do: 'variants', to: 1 },
+    { do: 'variants', to: 11 },
+    { do: 'variants', to: 2.5 },
+    { do: 'variants', to: '3' },
+    { do: 'gearAsk', name: 'a b; rm', to: 'ask' },
+    { do: 'gearAsk', name: 'tidy', to: 'maybe' },
+    { do: 'version', press: 'boom' },
+    { do: 'version' },
+  ]
+  for (const act of bad) expect(ok(act)).toBeNull()
+  // only the fields of the act go on
+  expect(ok({ do: 'version', press: 'reload', x: 1 })).toEqual({ do: 'version', press: 'reload' })
+  expect(MIRROR_ACTS_SWITCHES).toBe(7)
+  expect(MIRROR_ACTS).toBeGreaterThanOrEqual(MIRROR_ACTS_SWITCHES)
+})
+
+test('mirror-more T2 작업 세션의 창에 적을 글', () => {
+  expect(actLabel({ do: 'variants', to: 'on' })).toBe('시안 고르기 → 켬')
+  expect(actLabel({ do: 'variants', to: 'off' })).toBe('시안 고르기 → 끔')
+  expect(actLabel({ do: 'variants', to: 4 })).toBe('시안 개수 → 4개')
+  expect(actLabel({ do: 'gearAsk', name: 'tidy', to: 'ask' })).toBe('기어 묻기 → 켬 — tidy')
+  expect(actLabel({ do: 'gearAsk', name: 'tidy', to: 'none' })).toBe('기어 묻기 → 끔 — tidy')
+  expect(actLabel({ do: 'version', press: 'check' })).toBe('버전 — 새 판 확인')
+  expect(actLabel({ do: 'version', press: 'update' })).toBe('버전 — 업데이트')
+  expect(actLabel({ do: 'version', press: 'reload' })).toBe('버전 — 새로고침')
+})
+
+test('mirror-more T3 시안 단추의 인자와 일이 서로 바뀐다', () => {
+  expect(variantsAct(['on'])).toEqual({ do: 'variants', to: 'on' })
+  expect(variantsAct(['off'])).toEqual({ do: 'variants', to: 'off' })
+  expect(variantsAct(['count', '4'])).toEqual({ do: 'variants', to: 4 })
+  for (const bad of [['count', 'x'], ['count', '1'], ['count', '11'], ['count'], [], ['on', 'x'], ['boom']]) expect(variantsAct(bad)).toBeNull()
+  expect(variantsArgs('on')).toEqual(['on'])
+  expect(variantsArgs('off')).toEqual(['off'])
+  expect(variantsArgs(4)).toEqual(['count', '4'])
+})
+
+test('mirror-more T4 받은 버전 값의 모양을 확인한다', () => {
+  const versions = versionsOf({ now: '0.116.0', latest: '0.117.0' }, { now: '0.20.2', latest: null }, 5)
+  const run = { state: 'updated' as const, note: '올림: scv 0.116.0 → 0.117.0' }
+  expect(takeVersionWire(JSON.parse(JSON.stringify(versionWire(versions, run))))).toEqual({ versions, run })
+  expect(takeVersionWire(JSON.parse(JSON.stringify(versionWire(versions, NO_UPDATE_RUN))))).toEqual({ versions, run: NO_UPDATE_RUN })
+  const wire = versionWire(versions, run)
+  for (const bad of [undefined, null, 'x', {}, { versions }, { ...wire, run: { state: 'boom', note: null } }, { ...wire, run: { state: 'idle', note: 3 } }, { ...wire, versions: { ...versions, scv: { now: 116, latest: null } } }, { ...wire, versions: { ...versions, panel: 'x' } }, { ...wire, versions: { ...versions, scv: { now: 'x'.repeat(200), latest: null } } }])
+    expect(takeVersionWire(bad)).toBeNull()
+})
+
+test('mirror-more T5 거울의 시안 줄에 단추가 있고, 누르면 작업 세션으로 일이 간다', async ($, on) => {
+  const env = await startViewer($, on)
+  await hostSends($, HOST_STATE({}, { hasVariants: true }))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ranBefore = env.runs.length
+
+  expect(await text(ui, /^시안 3개 만들어 고르기 /)).toBe('시안 3개 만들어 고르기  끔')
+  expect(await labelOf(ui, 'variants-switch')).toBe('켜기')
+  await ui.press({ key: 'variants-switch' })
+  expect(actsOf(env)).toEqual(['{"do":"variants","to":"on"}'])
+  expect(await text(ui, /^작업 세션에 보냄/)).toBe(WAITING)
+  // the working session's answer: its settings as they then stand
+  await hostSends($, HOST_STATE({}, { hasVariants: true, settingsText: '{"SCV_ASK_MODE":"all","SCV_VARIANTS":"on"}' }))
+  expect(await labelsOf(ui, ['variants-down', 'variants-up', 'variants-switch'])).toEqual(['−', '+', '끄기'])
+  await ui.press({ key: 'variants-up' })
+  expect(actsOf(env).at(-1)).toBe('{"do":"variants","to":4}')
+  await ui.press({ key: 'variants-switch' })
+  expect(actsOf(env).at(-1)).toBe('{"do":"variants","to":"off"}')
+  // no command ran in this session (only its own address was looked up)
+  expect(env.runs.slice(ranBefore).every(one => one.argv[0] === 'sh')).toBe(true)
+  await ui.unmount()
+})
+
+test('mirror-more T6 거울의 펼친 기어에 밖으로 나갈 때 물어보기 단추가 있고, 누르면 일이 간다', async ($, on) => {
+  const env = await startViewer($, on)
+  await hostSends($, FLOW_HOST({}, SWITCH_SHOT))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'gear-open-deploy-site' })
+
+  expect(await text(ui, /^밖으로 나갈 때 물어보기/)).toBe('밖으로 나갈 때 물어보기  켬')
+  expect(await labelOf(ui, 'gear-switch-btn-deploy-site')).toBe('끄기')
+  await ui.press({ key: 'gear-switch-btn-deploy-site' })
+  expect(actsOf(env)).toEqual(['{"do":"gearAsk","name":"deploy-site","to":"none"}'])
+  await ui.press({ key: 'gear-open-deploy-site' })
+  await ui.press({ key: 'gear-open-deploy-quiet' })
+  expect(await labelOf(ui, 'gear-switch-btn-deploy-quiet')).toBe('켜기')
+  await ui.press({ key: 'gear-switch-btn-deploy-quiet' })
+  expect(actsOf(env).at(-1)).toBe('{"do":"gearAsk","name":"deploy-quiet","to":"ask"}')
+  expect(env.gearCalls).toHaveLength(0)
+  await ui.unmount()
+})
+
+test('mirror-more T7 거울에 작업 세션의 버전 줄이 있고, 단추 둘이 일을 보낸다', async ($, on) => {
+  const env = await startViewer($, on)
+  await hostSends($, HOST_STATE({ version: HOST_VERSION() }))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ranBefore = env.runs.length
+  const drawn = await drawnText($)
+
+  expect(drawn).toContain(VERSION_LABEL)
+  expect(drawn).toContain('scv 0.116.0 · panel 0.20.2')
+  expect(drawn.indexOf(VERSION_LABEL)).toBeLessThan(drawn.indexOf('["폴더"]'))
+  expect(await labelsOf(ui, ['version-update', 'version-reload'])).toEqual(['업데이트', '↻'])
+  // nothing newer: the dimmed button looks the newest versions up, there
+  await ui.press({ key: 'version-update' })
+  await ui.press({ key: 'version-reload' })
+  expect(actsOf(env)).toEqual(['{"do":"version","press":"check"}', '{"do":"version","press":"reload"}'])
+  // a newer release there: the button updates the working session
+  await hostSends($, HOST_STATE({ version: HOST_VERSION('0.117.0') }))
+  expect(await drawnText($)).toContain('scv 0.116.0 → 0.117.0 · panel 0.20.2')
+  await ui.press({ key: 'version-update' })
+  expect(actsOf(env).at(-1)).toBe('{"do":"version","press":"update"}')
+  // while it runs there the button says so, and a press sends nothing
+  await hostSends($, HOST_STATE({ version: HOST_VERSION('0.117.0', { state: 'updating', note: null }) }))
+  expect(await labelOf(ui, 'version-update')).toBe('올리는 중…')
+  await ui.press({ key: 'version-update' })
+  expect(actsOf(env)).toHaveLength(3)
+  // installed there and waiting for its reload: the button sends the reload
+  await hostSends($, HOST_STATE({ version: HOST_VERSION('0.117.0', { state: 'updated', note: '올림: scv 0.116.0 → 0.117.0' }) }))
+  expect(await text(ui, /^올림/)).toBe('올림: scv 0.116.0 → 0.117.0')
+  await ui.press({ key: 'version-update' })
+  expect(actsOf(env).at(-1)).toBe('{"do":"version","press":"reload"}')
+  // no command ran in this session, and nothing went into its prompt box
+  expect(env.runs.slice(ranBefore).every(one => one.argv[0] === 'sh')).toBe(true)
+  await ui.unmount()
+})
+
+test('mirror-more T8 옛 작업 세션을 비추면 새 단추와 버전 줄이 없다', async ($, on) => {
+  const env = await startViewer($, on)
+  await hostSends($, FLOW_HOST({ acts: MIRROR_ACTS_SWITCHES - 1, version: HOST_VERSION('0.117.0') }, { ...SWITCH_SHOT, hasVariants: true }))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+
+  expect(await text(ui, /^시안 3개 만들어 고르기 /)).toBe('시안 3개 만들어 고르기  끔')
+  expect(await labelsOf(ui, ['variants-switch', 'version-update', 'version-reload'])).toEqual([undefined, undefined, undefined])
+  expect(await drawnText($)).not.toContain(VERSION_LABEL)
+  await ui.press({ key: 'gear-open-deploy-site' })
+  expect(await text(ui, /^밖으로 나갈 때 물어보기/)).toBe('밖으로 나갈 때 물어보기  켬')
+  expect(await has(ui, 'gear-switch-btn-deploy-site')).toBe(false)
+  // the controls of the versions before are there as before
+  expect(await has(ui, 'ask-mode-switch')).toBe(true)
+  expect(actsOf(env)).toHaveLength(0)
+  await ui.unmount()
+})
+
+test('mirror-more T9a 작업 세션은 거울에서 온 시안 고르기를 제 단추와 같은 명령으로 한다', async ($, on) => {
+  const kit = variantsKit(on, '{}')
+  await start($)
+  await $.session.receive(hello())
+  const ran = () => kit.runs.filter(one => one.argv[1]?.endsWith('/variants.sh')).map(one => one.argv.slice(2))
+
+  await actFrom($, { do: 'variants', to: 'on' })
+  await settle()
+  expect(ran()).toEqual([['on']])
+  expect(await drawnText($)).toContain('거울에서: 시안 고르기 → 켬')
+  await actFrom($, { do: 'variants', to: 4 })
+  await settle()
+  expect(ran()).toEqual([['on'], ['count', '4']])
+  // a count no button could send is dropped before anything runs
+  await actFrom($, { do: 'variants', to: 99 })
+  await settle()
+  expect(ran()).toHaveLength(2)
+})
+
+test('mirror-more T9b 작업 세션은 거울에서 온 기어의 묻기 바꾸기를 제 단추와 같은 명령으로 하고, 목록에 없는 기어는 하지 않는다', async ($, on) => {
+  const kit = switchKit(on)
+  await start($)
+  await $.session.receive(hello())
+
+  await actFrom($, { do: 'gearAsk', name: 'deploy-site', to: 'none' })
+  await settle()
+  expect(kit.gearCalls).toEqual(['run set-confirm deploy-site none'])
+  expect(await drawnText($)).toContain('거울에서: 기어 묻기 → 끔 — deploy-site')
+  await actFrom($, { do: 'gearAsk', name: 'not-a-gear-here', to: 'none' })
+  await settle()
+  expect(kit.gearCalls).toHaveLength(1)
+})
+
+test('mirror-more T9c · T10 작업 세션은 상태에 버전을 싣고, 거울에서 온 새 판 확인 · 새로고침 · 업데이트를 제 단추와 같은 길로 한다', async ($, on) => {
+  const kit = versionKit(on, { scvLatest: '0.113.0', more: 'RESULT: scv updated 0.112.0 -> 0.113.0 [user]\n' })
+  await start($)
+  await settle()
+  await $.session.receive(hello())
+  expect(lastSent(kit).acts).toBe(MIRROR_ACTS)
+  expect(lastSent(kit).version.versions.scv).toEqual({ now: '0.112.0', latest: '0.113.0' })
+  expect(lastSent(kit).version.versions.panel).toEqual({ now: '0.12.0', latest: '0.12.0' })
+  expect(lastSent(kit).version.run).toEqual({ state: 'idle', note: null })
+
+  const checksBefore = kit.checks().length
+  await actFrom($, { do: 'version', press: 'check' })
+  await settle()
+  expect(kit.checks().length).toBeGreaterThan(checksBefore)
+  await actFrom($, { do: 'version', press: 'reload' })
+  await settle()
+  expect(kit.commands).toEqual(['reload-plugins'])
+  expect(await drawnText($)).toContain('거울에서: 버전 — 새로고침')
+  await actFrom($, { do: 'version', press: 'update' })
+  await settle()
+  expect(kit.updates().map(one => one.argv)).toEqual([updateArgv(CORE_DIR)])
+  expect(kit.commands).toEqual(['reload-plugins', 'reload-plugins'])
+  // what came of it reaches the viewer without waiting for the next timer pass
+  expect(lastSent(kit).version.run.note).toBe('올림: scv 0.112.0 → 0.113.0')
+  // an act of a press no button has is dropped
+  await actFrom($, { do: 'version', press: 'boom' })
+  await settle()
+  expect(kit.updates()).toHaveLength(1)
 })

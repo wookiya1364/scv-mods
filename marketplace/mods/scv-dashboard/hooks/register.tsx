@@ -307,6 +307,11 @@ import {
   galleryWire,
   takeGalleryWire,
   MIRROR_ACTS_GALLERY,
+  MIRROR_ACTS_SWITCHES,
+  takeVersionWire,
+  variantsAct,
+  variantsArgs,
+  versionWire,
   artifactUrlOf,
   galleryWithUrl,
   talkPage,
@@ -376,7 +381,7 @@ import {
   wordsRemoveCommand,
   wordsSaid,
 } from './model'
-import type { AskMode, BranchNow, ClearKept, CompactState, Talk, Visual, Gallery, GalleryItem, GalleryOpened, GalleryPublished, GalleryWire, ConfirmStop, Flight, FlowEnd, FlowScene, GearRunRow, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
+import type { AskMode, BranchNow, ClearKept, CompactState, Talk, Visual, Gallery, GalleryItem, GalleryOpened, GalleryPublished, GalleryWire, VersionWire, ConfirmStop, Flight, FlowEnd, FlowScene, GearRunRow, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
 
 const PANE = 'scv-dashboard'
 const TITLE = 'SCV'
@@ -483,6 +488,9 @@ const galleryOpenTool = atom({ plugin: 'scv-dashboard', key: 'galleryOpenTool' }
 // hostGallery: a viewer session's copy of what the working session said of its gallery (how many things, the address
 // of the page that is up) — null when it said nothing (an older version).
 const hostGallery = atom({ plugin: 'scv-dashboard', key: 'hostGallery' } as const, null as GalleryWire | null)
+// hostVersion: a viewer session's copy of the working session's version row (its versions and what its update
+// button is doing). The viewer's own versions stay in their own value: they are another install's.
+const hostVersion = atom({ plugin: 'scv-dashboard', key: 'hostVersion' } as const, null as VersionWire | null)
 const shownTalk = atom({ plugin: 'scv-dashboard', key: 'shownTalk' } as const, '' as string)
 const storedTalk = atom({ plugin: 'scv-dashboard', key: 'storedTalk' } as const, '' as string)
 const talkRun = { typed: null as string | null }
@@ -2087,6 +2095,8 @@ const mirrorState = async ($: Api) => ({
   wordsNote: await read($, wordsNote),
   // After 0.17.1: only how many things are gathered and the address of the page that is up — no item, no file path.
   gallery: galleryWire(await read($, gallery)),
+  // After 0.20.2: the version row as it stands here — a viewer draws it and its buttons act on this session.
+  version: versionWire(await read($, versions), await read($, updateRun)),
   gearRuns: await read($, gearRuns).then(all => Object.fromEntries(Object.entries(all).map(([name, run]) => [name, { ...run, tail: wireTail(run.tail) }]))),
   gearForms: await read($, gearForms),
   gearOpen: await read($, gearOpen),
@@ -2110,6 +2120,7 @@ const takeControls = async ($: Api, state: Partial<MirrorState>) => {
   const acts = typeof state.acts === 'number' ? state.acts : 0
   await update($, hostActs, () => acts)
   await update($, hostGallery, () => takeGalleryWire(state.gallery))
+  await update($, hostVersion, () => (acts >= MIRROR_ACTS_SWITCHES ? takeVersionWire(state.version) : null))
   if (acts < MIRROR_ACTS_MIN) return
   await update($, light, () => parseLight(state.light))
   await update($, lightSaid, () => textOrNull(state.lightSaid))
@@ -2140,6 +2151,7 @@ const dropControls = async ($: Api, isOwnAgain: boolean) => {
   hostGear.open = undefined
   await update($, hostActs, () => 0)
   await update($, hostGallery, () => null)
+  await update($, hostVersion, () => null)
   await update($, hostLive, () => [])
   await update($, viewPicks, () => ({}))
   await update($, actNote, () => null)
@@ -2261,7 +2273,7 @@ const pushMirror = ($: Api, answerTo?: string): Promise<void> => {
 // What a viewer pressed, done on this side with the functions this session's own buttons call. Every name is one
 // this session lists itself (a gear of its index, a branch of its repository, an entry of its dictionary); a value
 // only ever becomes a value — the value part of one command word, a field after its flag, or standard input.
-const doAct = async ($: Api, act: Exclude<MirrorAct, { do: 'fill' }>) => {
+const doAct = async ($: Api, act: Exclude<MirrorAct, { do: 'fill' }>, address: string) => {
   const shot = await read($, snapshot)
   const isListed = (name: string) => parseGears(shot.gearsText).some(one => one.name === name)
   switch (act.do) {
@@ -2310,6 +2322,21 @@ const doAct = async ($: Api, act: Exclude<MirrorAct, { do: 'fill' }>) => {
     // only publishes the page: the app that shows it is the viewer's own
     case 'galleryOpen':
       return void (await runGallery($))
+    case 'variants':
+      return shot.hasVariants ? switchVariants($, variantsArgs(act.to)) : undefined
+    case 'gearAsk':
+      return isListed(act.name) ? switchGearConfirm($, act.name, act.to) : undefined
+    // The version row's buttons can each take a while (the network, the update engine), so the press is answered at
+    // once with the state as it stands, and what came of it is sent to that viewer when it ends.
+    case 'version': {
+      const run = act.press === 'update' ? pressUpdate($) : act.press === 'reload' ? pressReload($) : pressCheck($)
+      void run
+        .catch(() => undefined)
+        .then(() => pushMirror($, address))
+        .catch(() => undefined)
+
+      return undefined
+    }
   }
 }
 
@@ -2327,7 +2354,7 @@ const takeAct = async ($: Api, address: string, act: MirrorAct) => {
     return void (await update($, note, () => (isFilled ? `입력창에 넣음 (거울에서): ${command}` : `입력창에 못 넣음 — ${command}`)))
   }
   if (await read($, mirror)) return
-  await doAct($, act).catch(() => undefined)
+  await doAct($, act, address).catch(() => undefined)
   const at = await $.clock.now()
   const language = langFromSettings((await read($, snapshot)).settingsText)
   await update($, fromMirror, () => fromMirrorLine(act, at, offsetAt(at), language))
@@ -3583,6 +3610,8 @@ export const register: Register = on => {
     // mirroring, the working session's, pressed from here, when its state says it takes such presses.
     const canAct = Boolean(mirrored) && (await read($, hostActs)) >= MIRROR_ACTS_MIN
     const canActLang = Boolean(mirrored) && (await read($, hostActs)) >= MIRROR_ACTS_LANG
+    // the variants buttons, a gear's confirmation switch and the version row: only where the working session takes them
+    const canActSwitches = Boolean(mirrored) && (await read($, hostActs)) >= MIRROR_ACTS_SWITCHES
     const hasControls = !mirrored || canAct
     const liveThere = await read($, hostLive)
     const isHeld = (name: string) => (mirrored ? liveThere.includes(name) : liveRuns.has(name))
@@ -3752,7 +3781,7 @@ export const register: Register = on => {
     const canActRuns = hasControls && Boolean(shot.core) && (!mirrored || (await read($, hostActs)) >= MIRROR_ACTS_RUNS)
     const canDrop = canActRuns && (shot.gearActs ?? []).includes('drop')
     const canRemove = canActRuns && (shot.gearActs ?? []).includes('remove')
-    const canSwitch = hasControls && Boolean(shot.core) && !mirrored && (shot.gearActs ?? []).includes('set-confirm')
+    const canSwitch = hasControls && Boolean(shot.core) && (!mirrored || canActSwitches) && (shot.gearActs ?? []).includes('set-confirm')
     const foldLine = gearFoldLine(listedGears.length, waitCount, gearFold.isFolded)
     const flowRoom = Math.max(20, ((e.props as { bodyColumns?: number } | undefined)?.bodyColumns ?? 60) - 6)
 
@@ -3790,7 +3819,7 @@ export const register: Register = on => {
     // 이어가기 · 버리기 on a waiting run's line, and the removal of a gear once it was confirmed here.
     const goOnHere = async (token: string) => (mirrored ? void (await pressAct('gears', { do: 'gearGoOn', token })) : goOnRun($, token))
     const dropHere = async (token: string) => (mirrored ? void (await pressAct('gears', { do: 'gearDrop', token })) : dropRun($, token))
-    const switchConfirmHere = (name: string, to: 'ask' | 'none') => switchGearConfirm($, name, to)
+    const switchConfirmHere = async (name: string, to: 'ask' | 'none') => (mirrored ? void (await pressAct('gears', { do: 'gearAsk', name, to })) : switchGearConfirm($, name, to))
     const removeGearHere = async (name: string) => {
       if (!mirrored) return removeGear($, name)
       await askRemoveGear($, null)
@@ -4042,8 +4071,12 @@ export const register: Register = on => {
       if (to !== where.branch?.name) await pressAct('limits', { do: 'branchPick', to })
     }
     const whereNote = await read($, placeNote)
-    // The version row, in the working session's own pane only (a viewer's pane has no row and no buttons).
-    const verRow = mirrored ? null : versionRow(await read($, versions), await read($, updateRun))
+    // The version row: this session's own, or (a viewer) the working session's as it sent it — the buttons then act
+    // there. A working session that does not send it (an older one) leaves the viewer with no row.
+    const hostVer = mirrored && canActSwitches ? await read($, hostVersion) : null
+    const verRow = mirrored ? (hostVer ? versionRow(hostVer.versions, hostVer.run) : null) : versionRow(await read($, versions), await read($, updateRun))
+    const pressVersion = async (press: 'check' | 'update' | 'reload') =>
+      mirrored ? void (await pressAct('limits', { do: 'version', press })) : press === 'update' ? pressUpdate($) : press === 'reload' ? pressReload($) : pressCheck($)
     // What the gallery card draws from: this session's own gallery, or (a viewer) what the working session sent of it.
     const shelf = mirrored ? await read($, hostGallery) : null
     const own = mirrored ? NO_GALLERY : await read($, gallery)
@@ -4168,9 +4201,9 @@ export const register: Register = on => {
                           key="version-update"
                           label={verRow.label}
                           {...(verRow.isOn ? { variant: 'primary' as const } : { dimColor: true })}
-                          onPress={() => void (verRow.isOn ? pressUpdate($) : verRow.isUpdated ? pressReload($) : verRow.isBusy ? Promise.resolve() : pressCheck($)).catch(() => undefined)}
+                          onPress={() => void (verRow.isOn ? pressVersion('update') : verRow.isUpdated ? pressVersion('reload') : verRow.isBusy ? Promise.resolve() : pressVersion('check')).catch(() => undefined)}
                         />,
-                        <Button key="version-reload" label="↻" onPress={() => void pressReload($).catch(() => undefined)} />,
+                        <Button key="version-reload" label="↻" onPress={() => void pressVersion('reload').catch(() => undefined)} />,
                       ]
                     : []}
                 </Box>
@@ -4277,7 +4310,12 @@ export const register: Register = on => {
     // Two switch sentences, one line each: the ask mode (a press switches it as before) and the variants (a press runs
     // SCV's variants command; where the installed SCV has none, the line alone).
     const askSwitch = askSwitchView(parseAskMode(shot.settingsText))
-    const variantsNow = variantsView(parseVariants(shot.settingsText), hasControls && !mirrored && Boolean(shot.core) && Boolean(shot.hasVariants))
+    const variantsNow = variantsView(parseVariants(shot.settingsText), hasControls && (!mirrored || canActSwitches) && Boolean(shot.core) && Boolean(shot.hasVariants))
+    const pressVariants = async (args: string[]) => {
+      if (!mirrored) return switchVariants($, args)
+      const act = variantsAct(args)
+      if (act) await pressAct('askMode', act)
+    }
     // One card for the two switches, a line each, and under them what the last press said. The gears card below has
     // its own note: a switch never speaks there.
     const switchCard = () =>
@@ -4293,7 +4331,7 @@ export const register: Register = on => {
             <Text>{variantsNow.line}</Text>
             <Box flexDirection="row" gap={1}>
               {variantsNow.buttons.map(one => (
-                <Button key={one.key} label={one.label} {...(one.isDisabled ? { dimColor: true } : {})} onPress={() => void (one.isDisabled ? Promise.resolve() : switchVariants($, one.args)).catch(() => undefined)} />
+                <Button key={one.key} label={one.label} {...(one.isDisabled ? { dimColor: true } : {})} onPress={() => void (one.isDisabled ? Promise.resolve() : pressVariants(one.args)).catch(() => undefined)} />
               ))}
             </Box>
           </Box>
@@ -4332,7 +4370,7 @@ export const register: Register = on => {
     // The one row under an opened gear's title line: the confirmation switch (its words, and its button where this
     // session may press it) on the left, 지우기 on the right. A gear that runs, or has a block open, has no row.
     const gearActionRow = (row: (typeof gearList)[number], isRunning: boolean, isRunningSomewhere: boolean, hasForm: boolean, isAsked: boolean) => {
-      const toggle = gearSwitchOf({ isOutward: row.isOutward, isConfirmOff: row.isConfirmOff, hasCommand: canSwitch, isBusy: isRunningSomewhere || hasForm, isViewer: Boolean(mirrored) })
+      const toggle = gearSwitchOf({ isOutward: row.isOutward, isConfirmOff: row.isConfirmOff, hasCommand: canSwitch, isBusy: isRunningSomewhere || hasForm })
       const hasRemove = canRemove && !isRunning && !isRunningSomewhere && !hasForm && !(isAsked && !gearFold.refusal)
       if (toggle.kind === 'none' && !hasRemove) return null
 
