@@ -178,6 +178,11 @@ import {
   addedSplitOf,
   splitWords,
   currentPlanOf,
+  createdAtOf,
+  createdTimes,
+  viewSlugOf,
+  hasMovedPlan,
+  withWorkStatus,
   hasOthers,
   knownSessions,
   otherRows,
@@ -396,7 +401,6 @@ const chosen = atom({ plugin: 'scv-dashboard', key: 'chosen' } as const, null as
 // The plan the working session has in view, for a viewer that has not picked one itself.
 const hostInView = atom({ plugin: 'scv-dashboard', key: 'host-in-view' } as const, null as string | null)
 
-const chosenSlug = async ($: Api) => (await read($, chosen)) ?? (await read($, hostInView))
 // The ids this session has had: its id changes when its conversation is cleared, and this module lives on.
 const ownIds: string[] = []
 // What tells this session's step signals from another session's: its ids, and the sessions the host knows (read only
@@ -955,7 +959,7 @@ const readText = async ($: Api, path: string) => {
   }
 }
 
-const readPlans = async ($: Api, dir: string, isArchived: boolean): Promise<PlanFile[]> => {
+const readPlans = async ($: Api, dir: string, isArchived: boolean, times: ReadonlyMap<string, string>): Promise<PlanFile[]> => {
   const entries = await $.fs.list(dir).catch(() => [])
   const plans: PlanFile[] = []
   for (const entry of entries.filter(one => one.kind === 'dir')) {
@@ -963,7 +967,7 @@ const readPlans = async ($: Api, dir: string, isArchived: boolean): Promise<Plan
     if (!planText) continue
     const testsText = (await readText($, `${dir}/${entry.name}/TESTS.md`)) ?? ''
     const archivedAt = isArchived ? archivedAtOf(await readText($, `${dir}/${entry.name}/ARCHIVED_AT.md`)) : ''
-    plans.push({ slug: entry.name, planText, testsText, isArchived, ...(archivedAt ? { archivedAt } : {}) })
+    plans.push({ slug: entry.name, planText, testsText, isArchived, ...(archivedAt ? { archivedAt } : {}), createdAt: createdAtOf(planText, entry.name, times) })
   }
 
   return plans
@@ -985,8 +989,10 @@ const projectOf = async ($: Api, cwd: string) => {
 // With no plan in progress, the plans already archived stand in, newest first.
 const readSources = async ($: Api, cwd: string, at: number): Promise<Omit<Snapshot, 'root'>> => {
   const scv = cwd ? `${cwd}/scv` : 'scv'
-  const active = await readPlans($, `${scv}/promote`, false)
-  const plans = active.length > 0 ? active : (await readPlans($, `${scv}/archive`, true)).sort((a, b) => b.slug.localeCompare(a.slug))
+  // when each plan was approved, from the project's decision list: the time of day a plan's day alone does not give
+  const times = createdTimes(await readText($, `${scv}/INDEX.tsv`))
+  const active = await readPlans($, `${scv}/promote`, false, times)
+  const plans = active.length > 0 ? active : (await readPlans($, `${scv}/archive`, true, times)).sort((a, b) => b.slug.localeCompare(a.slug))
   const gearsText = await readText($, `${scv}/gears/INDEX.tsv`)
   const gearRunFiles = await readGearRuns($, `${scv}/journal/.gear-run`)
 
@@ -1172,12 +1178,26 @@ const loadSignals = async ($: Api, cwd: string) => {
   await seeSessions($)
 }
 
+// What the pane reads of the plans now: the plans (one whose steps moved counts as in progress), the step signals
+// matched to them, the sessions seen, the plan this session works on (its own newest signal's), and the plan to
+// show — the person's pick, else the plan being worked on (a pick is let go when the work moves to another plan).
+const viewNow = async ($: Api) => {
+  const parsed = parsePlans((await read($, snapshot)).plans)
+  const reported = rematchAll(parsed, await read($, signals))
+  const plans = withWorkStatus(parsed, reported)
+  const seen = await read($, sessionsSeen)
+  const current = currentPlanOf(plans, ownSignals(reported, seen.own))
+  const slug = viewSlugOf({ chosen: await read($, chosen), hostInView: await read($, hostInView), current: current?.slug ?? null })
+
+  return { plans, reported, seen, current, slug, plan: pickPlan(plans, slug) }
+}
+
 // The plan on screen (or the one named) with Claude's step signals merged into its marks.
 const planInView = async ($: Api, slug?: string): Promise<Plan | undefined> => {
-  const plans = parsePlans((await read($, snapshot)).plans)
-  const plan = pickPlan(plans, slug ?? (await chosenSlug($)))
+  const view = await viewNow($)
+  const plan = slug === undefined ? view.plan : pickPlan(view.plans, slug)
 
-  return plan && mergeMarks(plan, rematchAll(plans, await read($, signals)))
+  return plan && mergeMarks(plan, view.reported)
 }
 
 // The session's root does not move with a shell `cd`, only with /cd or the host; the project is looked up again then.
@@ -1467,7 +1487,7 @@ const nowAnswer = async ($: Api) => {
 
   return nowText({
     version: versionText(await read($, versions)),
-    plan: nowPlanOf(parsePlans(shot.plans), await read($, chosen), ownSignals(rematchAll(parsePlans(shot.plans), await read($, signals)), (await read($, sessionsSeen)).own)),
+    plan: await viewNow($).then(view => nowPlanOf(view.plans, view.plan?.slug ?? null, ownSignals(view.reported, view.seen.own))),
     context,
     light: context ? lightLabel(await read($, light)) : null,
     compact: compactNow ? compactRowOf(compactNow, await read($, light), null, { hasControls: false, hasSettings: false, language: null }).label : null,
@@ -2192,6 +2212,7 @@ const takeMirror = async ($: Api, body: string) => {
   if (!Array.isArray(state?.snapshot?.plans)) return
   const sentAt = typeof state.sentAt === 'number' ? state.sentAt : undefined
   if (sentAt !== undefined && mirrored.hostAt !== undefined && sentAt < mirrored.hostAt) return
+  const workedOn = (await viewNow($)).current?.slug ?? null
   await update($, snapshot, () => state.snapshot)
   await update($, runs, () => state.runs ?? [])
   await update($, waiting, () => state.waiting ?? null)
@@ -2219,6 +2240,8 @@ const takeMirror = async ($: Api, body: string) => {
   await update($, place, () => (state.place && typeof state.place === 'object' ? state.place : NO_PLACE))
   await update($, hostInView, () => (typeof state.inView === 'string' ? state.inView : null))
   await takeControls($, state)
+  // the work there moved to another plan: a plan picked here to look at is let go, so this pane follows the work
+  if (mirrored.at !== 0 && hasMovedPlan(workedOn, (await viewNow($)).current?.slug ?? null)) await update($, chosen, () => null)
   // the answer to a press sent from here has come (or a newer state has): the line that waited for it goes
   await update($, actNote, () => null)
   const at = await $.clock.now()
@@ -3266,7 +3289,7 @@ export const register: Register = on => {
       await (async () => {
         const at = await $.clock.now()
         const more = e as { background?: boolean; resume?: unknown; model?: string }
-        const step = stepAtSpawnIn(parsePlans((await read($, snapshot)).plans), await chosenSlug($), ownSignals(await read($, signals), (await read($, sessionsSeen)).own))
+        const step = stepAtSpawnIn(parsePlans((await read($, snapshot)).plans), (await viewNow($)).slug, ownSignals(await read($, signals), (await read($, sessionsSeen)).own))
         const list = await update($, agents, was =>
           applyAgentEvent(was, { kind: 'start', id, name: e.description || e.subagentType, at, type: e.subagentType, model: more.model ?? started.model, isBackground: more.background === true, isResumed: Boolean(more.resume), step }),
         )
@@ -3476,8 +3499,11 @@ export const register: Register = on => {
       await $.clock.now(),
     )
     await $.store.set(signalsKey(shot.cwd), kept).catch(() => undefined)
+    const workedOn = (await viewNow($)).current?.slug ?? null
     await update($, signals, () => kept)
     await seeSessions($)
+    // The work moved to another plan: a plan picked to look at is let go, so the pane shows the plan worked on.
+    if (hasMovedPlan(workedOn, (await viewNow($)).current?.slug ?? null)) await update($, chosen, () => null)
     await update($, startedSteps, started => nextStarted(started, asked))
 
     const at = await $.clock.now()
@@ -3582,9 +3608,8 @@ export const register: Register = on => {
     const Svg = 'Svg' in elements ? elements.Svg : undefined
     const Link = 'Link' in elements ? elements.Link : undefined
     const shot = await read($, snapshot)
-    const plans = parsePlans(shot.plans)
-    const picked = pickPlan(plans, await chosenSlug($))
-    const reported = rematchAll(plans, await read($, signals))
+    // The plans, the signals, this session's plan (its own signals choose it) and the plan to show.
+    const { plans, reported, seen: seenNow, current: currentNow, plan: picked } = await viewNow($)
     const plan = picked && mergeMarks(picked, reported)
     const open = await read($, expanded)
     const at = await read($, now)
@@ -3678,7 +3703,7 @@ export const register: Register = on => {
     // The agent card, in the working session's own pane: over the step flow, or under the top cards where no plan
     // is on screen. The working one's sign blinks as the pane redraws. A row is one value to a line — name and time,
     // step, plan (when not the one on screen), tags, tool — so each reads at a glance in a narrow pane.
-    const agentBox = mirrored ? null : agentCard(team, at, formatDuration, Math.floor(at / REFRESH_MS), pickPlan(parsePlans(shot.plans), await chosenSlug($))?.slug ?? null)
+    const agentBox = mirrored ? null : agentCard(team, at, formatDuration, Math.floor(at / REFRESH_MS), picked?.slug ?? null)
     const agentCardEl = agentBox
           ? card(
               <Box key="agent-card" flexDirection="column">
@@ -4822,8 +4847,6 @@ export const register: Register = on => {
     // The plan being worked on now (the newest step signal's), its band at the top, and — in a plan that grew —
     // where the plan as written ends and the steps added after it begin.
     // This session's plan: its own signals choose it; what the project's other sessions work on goes under the band.
-    const seenNow = await read($, sessionsSeen)
-    const currentNow = currentPlanOf(plans, ownSignals(reported, seenNow.own))
     const barNow = nowBarOf(currentNow, plan.slug, at, zone)
     const othersNow = otherRows(othersAtWork(plans, reported, seenNow.own, seenNow.known, at), at, zone)
     const splitNow = addedSplitOf(shot.plans.find(file => file.slug === plan.slug)?.planText ?? '', stages.length)

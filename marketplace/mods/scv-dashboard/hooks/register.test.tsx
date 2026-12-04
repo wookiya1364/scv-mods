@@ -8870,17 +8870,17 @@ test('real-work T9 상자의 순서와 글이 정해진다', async () => {
     { slug: 'e', ...plan({ title: '알림 묶기', status: 'in_progress', steps: ['x'] }) },
     { slug: 'b', ...REFUND() },
   ])
+  // none of these plans has a day to read, so they keep the order of the list; each line starts with its state
   expect(pickerOptions(mixed, 'p', 'b')).toEqual([
-    { value: 'b', label: '● 환불 버튼 (지금 하는 중)' },
-    { value: 'e', label: '알림 묶기 (진행 중)' },
-    { value: 'a', label: '주문 목록 빠르게 (진행 중)' },
-    { value: 'c', label: '영수증 새 모양 (시험 중 — 사람 확인 대기)' },
-    { value: 'd', label: '결제 수단 추가 (멈춤)' },
-    { value: 'p', label: '계획만 있는 일 (계획만)' },
+    { value: 'e', label: '[진행중] 알림 묶기' },
+    { value: 'b', label: '[지금] 환불 버튼' },
+    { value: 'a', label: '[진행중] 주문 목록 빠르게' },
+    { value: 'd', label: '[대기] 결제 수단 추가' },
+    { value: 'c', label: '[진행중] 영수증 새 모양' },
+    { value: 'p', label: '[대기] 계획만 있는 일' },
   ])
-  // plans of one state keep the order of the list (the newest plan first); with no plan being worked on, the
-  // order is by state alone
-  expect(pickerOptions(mixed, 'p', null).map(one => one.value)).toEqual(['e', 'b', 'a', 'c', 'd', 'p'])
+  // the plan being worked on is not lifted to the top: with none, the order is the same
+  expect(pickerOptions(mixed, 'p', null).map(one => one.value)).toEqual(['e', 'b', 'a', 'd', 'c', 'p'])
 })
 
 // The pane of a project whose plan went quiet as QUIET_SIGNALS says, drawn at REAL_NOW in the machine's own zone.
@@ -8917,8 +8917,8 @@ test('real-work T10 창에 띠 · 버튼 · 확인 필요 줄 · 가르는 줄�
   expect(texts).toContain('완료 6 · 진행 1 · 확인 필요 2 · 막힘 0 · 대기 2 — 단계를 누르면 자세히')
   expect(texts.filter(one => one.startsWith('막힌 작업'))).toEqual([])
   expect(optionsOf(own)).toEqual([
-    { value: 'a', label: '● 환불 버튼 (지금 하는 중)' },
-    { value: 'b', label: '주문 목록 빠르게 (진행 중)' },
+    { value: 'b', label: '[진행중] 주문 목록 빠르게' },
+    { value: 'a', label: '[지금] 환불 버튼' },
   ])
   // another plan in view: the band stays, with the button that goes to the plan being worked on
   await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'b' } as never)
@@ -8949,8 +8949,8 @@ test('real-work T12 어긋남이 없는 창은 전과 같다', async ($, on) => 
   const quiet = await drawnNodes($)
   expect(boxes(quiet, 'now-bar')).toEqual([])
   expect(optionsOf(quiet)).toEqual([
-    { value: 'a', label: 'p (진행 중)' },
-    { value: 'b', label: 'q (계획만)' },
+    { value: 'a', label: '[진행중] p' },
+    { value: 'b', label: '[대기] q' },
   ])
   // signals that came in time, and no step added: the band, but no line to confirm and no dividing line
   await signal($, 1, 'done')
@@ -9015,7 +9015,7 @@ const realWorkIn =
     const drawn = `${own}\n${await drawnText($)}`
     for (const word of words) expect(drawn).toContain(word)
     // what the pane itself wrote for these is nowhere left in Korean (a step's own note stays as the person's words)
-    for (const korean of ['확인 필요', '지금 하는 계획', '이 계획으로 가기', '마지막 신호', '원래 계획', '붙은 일', '진행 중', '계획만', '지금 하는 중', '신호 뒤', '시간 전']) expect(drawn).not.toContain(korean)
+    for (const korean of ['확인 필요', '지금 하는 계획', '이 계획으로 가기', '마지막 신호', '원래 계획', '붙은 일', '진행 중', '계획만', '지금 하는 중', '[지금]', '[진행중]', '[대기]', '[완료]', '신호 뒤', '시간 전']) expect(drawn).not.toContain(korean)
   }
 
 test(
@@ -9025,8 +9025,8 @@ test(
     'Step 11 · last signal ',
     '(3h ago)',
     'Go to this plan',
-    '● 환불 버튼 (being worked on now)',
-    '주문 목록 빠르게 (in progress)',
+    '[Now] 환불 버튼',
+    '[In progress] 주문 목록 빠르게',
     'To confirm — no word since it said blocked (',
     ') · later steps are done',
     'To confirm — no end signal since it started (',
@@ -9044,8 +9044,8 @@ test(
     'ステップ 11 · 最後の合図 ',
     '(3時間前)',
     'この計画へ移動',
-    '● 환불 버튼 (いま作業中)',
-    '주문 목록 빠르게 (進行中)',
+    '[作業中] 환불 버튼',
+    '[進行中] 주문 목록 빠르게',
     '要確認 — 停止の合図 (',
     ') から音沙汰なし · 後のステップは完了',
     '要確認 — 開始の合図 (',
@@ -13981,4 +13981,166 @@ test('mirror-more T9c · T10 작업 세션은 상태에 버전을 싣고, 거울
   await actFrom($, { do: 'version', press: 'boom' })
   await settle()
   expect(kit.updates()).toHaveLength(1)
+})
+
+// ── after pane 0.21.0: the plan the pane says is worked on is the one worked on; the picker in the order plans were made ──
+import { createdAtOf, createdTimes, hasMovedPlan, pickerState, viewSlugOf, withWorkStatus } from './model'
+
+const dated = (file: { planText: string; testsText: string }, day: string) => ({ ...file, planText: file.planText.replace('\nstatus:', `\ncreated_at: ${day}\nstatus:`) })
+const INDEX_ROW = (at: string, title: string, verdict = 'adopted') => ['decision', 'key', 'scv/DECISIONS.md', '1', '2', at, `[${verdict}] ${title}`].join('\t')
+
+test('current-plan T1 띠는 상태 글이 계획만인 계획의 신호도 센다 — 멈춤 · 끝남 · 없는 계획의 신호는 세지 않는다', () => {
+  const plans = parsePlans([
+    { slug: 'a', ...plan({ title: '진행 중인 일', status: 'in_progress', steps: ['x', 'y'] }) },
+    { slug: 'p', ...plan({ title: '계획만인 일', status: 'planned', steps: ['x', 'y', 'z'] }) },
+    { slug: 'd', ...plan({ title: '멈춘 일', status: 'paused', steps: ['x'] }) },
+    { slug: 'f', ...plan({ title: '끝난 일', status: 'done', steps: ['x'] }) },
+  ])
+  expect(currentPlanOf(plans, [sig(1, 'doing', 100, '', 'a'), sig(1, 'done', 200, '', 'p'), sig(2, 'doing', 300, '', 'p')])).toEqual({ slug: 'p', title: '계획만인 일', step: 2, at: 300 })
+  for (const slug of ['d', 'f', 'gone']) expect(currentPlanOf(plans, [sig(1, 'doing', 100, '', 'a'), sig(1, 'doing', 900, '', slug)])?.slug).toBe('a')
+})
+
+test('current-plan T2 진행된 계획만 계획은 진행 중으로 다룬다 — 파일의 글은 그대로다', () => {
+  const plans = parsePlans([
+    { slug: 'p1', ...plan({ title: '신호가 온 일', status: 'planned', steps: ['x', 'y'] }) },
+    { slug: 'p2', ...plan({ title: '손대지 않은 일', status: 'planned', steps: ['x'] }) },
+    { slug: 'p3', ...plan({ title: '표시가 있는 일', status: 'planned', steps: ['[x] x', 'y'] }) },
+    { slug: 'd', ...plan({ title: '멈춘 일', status: 'paused', steps: ['x'] }) },
+  ])
+  const after = withWorkStatus(plans, [sig(1, 'doing', 100, '', 'p1'), sig(1, 'doing', 100, '', 'd')])
+  expect(['p1', 'p2', 'p3', 'd'].map(slug => after.find(one => one.slug === slug)?.status)).toEqual(['in_progress', 'planned', 'in_progress', 'paused'])
+  expect(plans.find(one => one.slug === 'p1')?.status).toBe('planned')
+  expect(withWorkStatus(plans, [])).toHaveLength(4)
+})
+
+test('current-plan T3 화면에 볼 계획 — 고른 것, 없으면 작업 세션이 보는 것, 없으면 하는 계획. 하는 계획이 바뀌면 고른 것을 놓는다', () => {
+  const none = { chosen: null, hostInView: null, current: null }
+  expect(viewSlugOf({ ...none, current: 'c' })).toBe('c')
+  expect(viewSlugOf({ ...none, chosen: 'x', current: 'c' })).toBe('x')
+  expect(viewSlugOf({ ...none, chosen: 'x' })).toBe('x')
+  // a mirror with no pick of its own shows what the working session has in view
+  expect(viewSlugOf({ ...none, hostInView: 'h', current: 'c' })).toBe('h')
+  expect(viewSlugOf({ ...none, chosen: 'x', hostInView: 'h', current: 'c' })).toBe('x')
+  expect(viewSlugOf(none)).toBeNull()
+  // the work moves to another plan: yes. The same plan again, or no plan after: no
+  expect(hasMovedPlan('c', 'd')).toBe(true)
+  expect(hasMovedPlan(null, 'c')).toBe(true)
+  expect(hasMovedPlan('c', 'c')).toBe(false)
+  expect(hasMovedPlan('c', null)).toBe(false)
+  expect(hasMovedPlan(null, null)).toBe(false)
+})
+
+test('current-plan T4 만든 시점 — 승인 시각, 없으면 만든 날, 그것도 없으면 폴더 이름의 날', () => {
+  const index = [INDEX_ROW('2026-12-03 15:08', '거울 단추'), INDEX_ROW('2026-12-03 16:00', '거울 단추'), INDEX_ROW('2026-12-03 09:10', '다른 일'), INDEX_ROW('2026-12-03 11:00', '버린 일', 'archived'), 'decision\tbroken', ''].join('\n')
+  const times = createdTimes(index)
+  expect([...times]).toEqual([
+    ['거울 단추', '2026-12-03 15:08'],
+    ['다른 일', '2026-12-03 09:10'],
+  ])
+  expect(createdTimes(null).size).toBe(0)
+  const text = (title: string, day?: string) => `---\ntitle: ${title}\n${day ? `created_at: ${day}\n` : ''}status: planned\n---\n`
+  expect(createdAtOf(text('거울 단추', '2026-12-03'), '20261203-x', times)).toBe('2026-12-03 15:08')
+  expect(createdAtOf(text('표에 없는 일', '2026-12-03'), '20261203-y', times)).toBe('2026-12-03 00:00')
+  expect(createdAtOf(text('날이 없는 일'), '20261201-z', times)).toBe('2026-12-01 00:00')
+  expect(createdAtOf(text('아무것도 없는 일'), 'plain', times)).toBe('')
+  // an approval of another day belongs to another plan of that title: the plan's own day stands
+  expect(createdAtOf(text('다른 일', '2026-11-20'), '20261120-w', times)).toBe('2026-11-20 00:00')
+})
+
+test('current-plan T5 목록 — 열린 계획 위 · 끝난 계획 아래, 각각 새 것부터, 줄 맨 앞에 상태', () => {
+  const file = (slug: string, title: string, status: string, createdAt: string) => ({ slug, ...plan({ title, status, steps: ['x'] }), createdAt })
+  const plans = parsePlans([
+    file('old', '오래된 일', 'in_progress', '2026-11-17 00:00'),
+    file('fin', '끝난 일', 'done', '2026-11-30 00:00'),
+    file('now', '지금 하는 일', 'in_progress', '2026-12-03 09:10'),
+    file('wait', '계획만인 일', 'planned', '2026-12-02 00:00'),
+    file('late', '늦게 만든 일', 'testing', '2026-12-03 15:08'),
+    file('held', '멈춘 일', 'paused', '2026-12-01 00:00'),
+  ])
+  expect(pickerOptions(plans, 'now', 'now')).toEqual([
+    { value: 'late', label: '[진행중] 12-03 · 늦게 만든 일' },
+    { value: 'now', label: '[지금] 12-03 · 지금 하는 일' },
+    { value: 'wait', label: '[대기] 12-02 · 계획만인 일' },
+    { value: 'held', label: '[대기] 12-01 · 멈춘 일' },
+    { value: 'old', label: '[진행중] 11-17 · 오래된 일' },
+    { value: 'fin', label: '[완료] 11-30 · 끝난 일' },
+  ])
+  // with no plan being worked on the order is the same: nothing is lifted to the top
+  expect(pickerOptions(plans, 'now', null).map(one => one.value)).toEqual(['late', 'now', 'wait', 'held', 'old', 'fin'])
+  const byName = (slug: string) => plans.find(one => one.slug === slug) as (typeof plans)[number]
+  expect(['now', 'late', 'wait', 'held', 'fin'].map(slug => pickerState(byName(slug), 'now'))).toEqual(['지금', '진행중', '대기', '대기', '완료'])
+  // a plan with no day to read: its state and its name
+  expect(pickerOptions(parsePlans([{ slug: 'plain', ...plan({ title: '날 없는 일', status: 'planned', steps: ['x'] }) }]), 'plain', null)).toEqual([{ value: 'plain', label: '[대기] 날 없는 일' }])
+})
+
+const CURRENT_FILES = (): Files => ({
+  '20261202-other': dated(plan({ title: '어제 하던 일', status: 'in_progress', steps: ['x', 'y', 'z'] }), '2026-12-02'),
+  '20261203-story': dated(plan({ title: '오늘 하는 일', status: 'planned', steps: ['a', 'b', 'c', 'd', 'e', 'f'] }), '2026-12-03'),
+  '20261117-old': dated(plan({ title: '오래된 일', status: 'in_progress', steps: ['x'] }), '2026-11-17'),
+})
+// yesterday's plan was reported first; today's work is on the plan whose file still says planned
+const workOnPlanned = async ($: Engine, kit: { clock: { at: number } }) => {
+  await start($)
+  await signal($, 1, 'doing', undefined, '20261202-other')
+  kit.clock.at += 60_000
+  await signal($, 4, 'done', undefined, '20261203-story')
+  await signal($, 5, 'doing', undefined, '20261203-story')
+}
+const shownPlan = (nodes: readonly Drawn[]) => keyed(nodes, 'Select', 'plan')[0]?.props?.value
+
+test('current-plan T6 · T9 상태 글이 계획만인 계획을 하고 있으면 띠 · 화면 · 상태 줄이 그 계획을 가리킨다', async ($, on) => {
+  const kit = engine(on, CURRENT_FILES())
+  await workOnPlanned($, kit)
+  const drawn = await drawnNodes($)
+  const texts = textsOf(drawn)
+
+  expect(texts).toContain('지금 하는 계획 · 오늘 하는 일')
+  expect(texts.filter(one => one.startsWith('5단계 · 마지막 신호'))).toHaveLength(1)
+  expect(shownPlan(drawn)).toBe('20261203-story')
+  expect(texts).toContain('상태: 만드는 중')
+  expect(buttons(drawn, 'now-bar-go')).toEqual([])
+  // no decision list in this project: the days alone order the list, and every plan has its line
+  expect(optionsOf(drawn)).toEqual([
+    { value: '20261203-story', label: '[지금] 12-03 · 오늘 하는 일' },
+    { value: '20261202-other', label: '[진행중] 12-02 · 어제 하던 일' },
+    { value: '20261117-old', label: '[진행중] 11-17 · 오래된 일' },
+  ])
+})
+
+test('current-plan T7 고른 계획은 남고, 하는 계획이 바뀌면 화면이 따라간다', async ($, on) => {
+  const kit = engine(on, CURRENT_FILES())
+  await workOnPlanned($, kit)
+  await drawnText($)
+  await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: '20261117-old' } as never)
+  const picked = await drawnNodes($)
+  expect(shownPlan(picked)).toBe('20261117-old')
+  expect(buttons(picked, 'now-bar-go')).toEqual([['now-bar-go', '이 계획으로 가기']])
+  // more work on the same plan: the pick stays
+  kit.clock.at += 60_000
+  await signal($, 5, 'done', undefined, '20261203-story')
+  expect(shownPlan(await drawnNodes($))).toBe('20261117-old')
+  // the work moves to another plan: the pane follows it
+  kit.clock.at += 60_000
+  await signal($, 2, 'doing', undefined, '20261202-other')
+  const moved = await drawnNodes($)
+  expect(shownPlan(moved)).toBe('20261202-other')
+  expect(textsOf(moved)).toContain('지금 하는 계획 · 어제 하던 일')
+})
+
+test('current-plan T8 목록의 순서와 줄 — 같은 날은 승인 시각의 새 것부터, 끝난 계획은 아래', async ($, on) => {
+  const kit = engine(on, {
+    ...CURRENT_FILES(),
+    '20261203-late': dated(plan({ title: '늦게 만든 일', status: 'testing', steps: ['x'] }), '2026-12-03'),
+    '20261130-fin': dated(plan({ title: '끝난 일', status: 'done', steps: ['[x] x'] }), '2026-11-30'),
+  })
+  kit.extra['scv/INDEX.tsv'] = [INDEX_ROW('2026-12-03 09:10', '오늘 하는 일'), INDEX_ROW('2026-12-03 15:08', '늦게 만든 일')].join('\n')
+  await workOnPlanned($, kit)
+
+  expect(optionsOf(await drawnNodes($))).toEqual([
+    { value: '20261203-late', label: '[진행중] 12-03 · 늦게 만든 일' },
+    { value: '20261203-story', label: '[지금] 12-03 · 오늘 하는 일' },
+    { value: '20261202-other', label: '[진행중] 12-02 · 어제 하던 일' },
+    { value: '20261117-old', label: '[진행중] 11-17 · 오래된 일' },
+    { value: '20261130-fin', label: '[완료] 11-30 · 끝난 일' },
+  ])
 })
