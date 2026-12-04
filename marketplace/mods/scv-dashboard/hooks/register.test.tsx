@@ -14221,3 +14221,62 @@ test('version T16 입력 칸에 넣어 둔 다시 읽기 명령이 없어지면 
   expect(await text(ui, /^입력 칸에/)).toBeUndefined()
   await ui.unmount()
 })
+
+// ── after pane 0.22.1: a plan made after the last step signal shows in the band before its first signal ──
+import { createdMsOf, freshPlanOf } from './model'
+
+const LOCAL = (h: number, m: number) => new Date(2026, 11, 4, h, m).getTime()
+
+test('fresh-plan T1 만든 시각 — 날만 있으면 시각을 모르고, 제목이 조금 달라도 앞부분과 날이 같으면 승인 시각을 쓴다', () => {
+  expect(createdMsOf('2026-12-04 16:13')).toBe(LOCAL(16, 13))
+  expect(createdMsOf('2026-12-04 00:00')).toBeNull()
+  expect(createdMsOf('')).toBeNull()
+  const times = createdTimes(INDEX_ROW('2026-12-04 16:13', '환불 버튼 — 금액 계산, 사유 고르기'))
+  const text = (title: string, day: string) => `---\ntitle: ${title}\ncreated_at: ${day}\nstatus: planned\n---\n`
+  expect(createdAtOf(text('환불 버튼 — 금액 계산, 사유와 알림 고르기', '2026-12-04'), '20261204-x', times)).toBe('2026-12-04 16:13')
+  // another day, or another head: the plan's own day stands
+  expect(createdAtOf(text('환불 버튼 — 다른 판', '2026-12-05'), '20261205-x', times)).toBe('2026-12-05 00:00')
+  expect(createdAtOf(text('다른 일 — 금액 계산, 사유 고르기', '2026-12-04'), '20261204-y', times)).toBe('2026-12-04 00:00')
+})
+
+test('fresh-plan T2 마지막 신호보다 뒤에 만든 열린 계획이 신호 없이 있으면 그 계획이 지금 하는 계획이 된다', () => {
+  const file = (slug: string, title: string, status: string, createdAt: string) => ({ slug, ...plan({ title, status, steps: ['x', 'y'] }), createdAt })
+  const plans = parsePlans([
+    file('old', '주문 목록 빠르게', 'paused', '2026-12-03 09:00'),
+    file('new', '환불 버튼', 'planned', '2026-12-04 16:13'),
+    file('blind', '시각 모르는 계획', 'planned', '2026-12-04 00:00'),
+  ])
+  const current = { slug: 'old', title: '주문 목록 빠르게', step: 22, at: LOCAL(16, 5) }
+  const now = LOCAL(16, 20)
+  expect(freshPlanOf(plans, current, [], now)).toEqual({ slug: 'new', title: '환불 버튼', step: 0, at: LOCAL(16, 13) })
+  // made before the last signal, already reported, finished, too old or not yet made: none
+  expect(freshPlanOf(plans, { ...current, at: LOCAL(16, 15) }, [], now)).toBeNull()
+  expect(freshPlanOf(plans, current, [{ plan: 'new', step: 1, state: 'doing', at: LOCAL(16, 14) }] as never, now)).toBeNull()
+  expect(freshPlanOf(parsePlans([file('new', '환불 버튼', 'done', '2026-12-04 16:13')]), current, [], now)).toBeNull()
+  expect(freshPlanOf(plans, null, [], LOCAL(16, 13) + 13 * 60 * 60_000)).toBeNull()
+  expect(freshPlanOf(plans, current, [], LOCAL(16, 10))).toBeNull()
+  // no signal at all yet: a plan made in the last hours is the one
+  expect(freshPlanOf(plans, null, [], now)?.slug).toBe('new')
+  // the band's line says no signal has come yet
+  expect(nowBarOf({ slug: 'new', title: '환불 버튼', step: 0, at: LOCAL(16, 13) }, 'x', now, -new Date(now).getTimezoneOffset())?.line).toBe(`막 만든 계획 — 아직 단계 신호 없음 · 만든 때 ${whenWords(LOCAL(16, 13), now, -new Date(now).getTimezoneOffset())}`)
+})
+
+test('fresh-plan T3 창 — 앞 계획의 신호 뒤에 새 계획을 만들면, 신호 전에도 띠 · 화면이 새 계획을 가리킨다', async ($, on) => {
+  const files: Files = { '20261203-old': dated(plan({ title: '주문 목록 빠르게', status: 'in_progress', steps: ['a', 'b', 'c'] }), '2026-12-03') }
+  const kit = engine(on, files, { at: LOCAL(16, 5) })
+  kit.extra['scv/INDEX.tsv'] = [INDEX_ROW('2026-12-03 09:00', '주문 목록 빠르게'), INDEX_ROW('2026-12-04 16:13', '환불 버튼 — 사유 고르기')].join('\n')
+  await start($)
+  await signal($, 1, 'doing', undefined, '20261203-old')
+  expect(textsOf(await drawnNodes($))).toContain('지금 하는 계획 · 주문 목록 빠르게')
+  // the new plan is made at 16:13; the work moves to it and no signal has come yet
+  files['20261204-new'] = dated(plan({ title: '환불 버튼 — 사유와 알림 고르기', status: 'planned', steps: ['x', 'y'] }), '2026-12-04')
+  kit.clock.at = LOCAL(16, 20)
+  await start($)
+  const drawn = await drawnNodes($)
+  expect(textsOf(drawn)).toContain('지금 하는 계획 · 환불 버튼 — 사유와 알림 고르기')
+  expect(textsOf(drawn).filter(one => one.startsWith('막 만든 계획 — 아직 단계 신호 없음'))).toHaveLength(1)
+  expect(shownPlan(drawn)).toBe('20261204-new')
+  // its first signal: the band says the step as before
+  await signal($, 1, 'doing', undefined, '20261204-new')
+  expect(textsOf(await drawnNodes($)).filter(one => one.startsWith('1단계 · 마지막 신호'))).toHaveLength(1)
+})

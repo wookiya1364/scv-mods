@@ -283,6 +283,7 @@ export const WORDS: Readonly<Record<string, readonly [english: string, japanese:
   '{#0}시간 전': ['{0}h ago', '{0}時間前'],
   '{#0}일 전': ['{0}d ago', '{0}日前'],
   '● {0} (지금 하는 중)': ['● {0} (being worked on now)', '● {0} (いま作業中)'],
+  '막 만든 계획 — 아직 단계 신호 없음 · 만든 때 {0}': ['Plan just made — no step signal yet · made {0}', '作ったばかりの計画 — まだステップ信号なし · 作成 {0}'],
   '[지금] {0}': ['[Now] {0}', '[作業中] {0}'],
   '[진행중] {0}': ['[In progress] {0}', '[進行中] {0}'],
   '[대기] {0}': ['[Waiting] {0}', '[待機] {0}'],

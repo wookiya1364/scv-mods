@@ -183,6 +183,7 @@ import {
   createdTimes,
   viewSlugOf,
   hasMovedPlan,
+  freshPlanOf,
   withWorkStatus,
   hasOthers,
   knownSessions,
@@ -1187,7 +1188,9 @@ const viewNow = async ($: Api) => {
   const reported = rematchAll(parsed, await read($, signals))
   const plans = withWorkStatus(parsed, reported)
   const seen = await read($, sessionsSeen)
-  const current = currentPlanOf(plans, ownSignals(reported, seen.own))
+  // a plan made after the last signal and not reported yet stands for the work until its first signal comes
+  const signalled = currentPlanOf(plans, ownSignals(reported, seen.own))
+  const current = freshPlanOf(plans, signalled, reported, await $.clock.now()) ?? signalled
   const slug = viewSlugOf({ chosen: await read($, chosen), hostInView: await read($, hostInView), current: current?.slug ?? null })
 
   return { plans, reported, seen, current, slug, plan: pickPlan(plans, slug) }
