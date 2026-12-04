@@ -15,7 +15,8 @@ export type StepMark = { name: string; mark: StageState | undefined; refs: strin
 export type PipelineStep = { name: string; role: string; io: string; kind: string }
 
 // archivedAt: the date its archive record (ARCHIVED_AT.md) gives, for an archived plan.
-export type PlanFile = { slug: string; planText: string; testsText: string; isArchived?: boolean; archivedAt?: string }
+// createdAt: when the plan was made ('YYYY-MM-DD HH:MM', '' when no day can be read), worked out where it is read.
+export type PlanFile = { slug: string; planText: string; testsText: string; isArchived?: boolean; archivedAt?: string; createdAt?: string }
 
 export type Plan = {
   slug: string
@@ -27,6 +28,7 @@ export type Plan = {
   pipeline: PipelineStep[]
   isArchived: boolean
   archivedAt: string
+  createdAt: string
   // A plan set aside for another (status: paused): the plan it waits for and the step it resumes from;
   // a plan made for such a detour: the plan to go back to. '' when absent.
   pausedBy: string

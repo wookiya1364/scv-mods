@@ -163,6 +163,7 @@ export const parsePlan = (file: PlanFile): Plan => withRedo({
   pipeline: parsePipeline(file.planText),
   isArchived: file.isArchived === true,
   archivedAt: file.archivedAt ?? '',
+  createdAt: file.createdAt ?? createdAtOf(file.planText, file.slug, NO_TIMES),
   pausedBy: frontmatter(file.planText, 'paused_by') ?? '',
   resumeAt: frontmatter(file.planText, 'resume_at') ?? '',
   returnTo: frontmatter(file.planText, 'return_to') ?? '',
@@ -179,6 +180,53 @@ export const parsePlan = (file: PlanFile): Plan => withRedo({
   joinedRedo: frontmatter(file.planText, 'joined_redo') ?? '',
   history: historyOf(file.planText),
 })
+
+// When each plan was approved, from the project's decision list (scv/INDEX.tsv: kind · key · file · offset · length ·
+// time · title, tab-separated): the time of the first `[adopted] <plan title>` row of each title.
+export const createdTimes = (indexText: string | null | undefined): Map<string, string> => {
+  const times = new Map<string, string>()
+  for (const line of (indexText ?? '').split('\n')) {
+    const fields = line.split('\t')
+    const title = fields[6]?.match(/^\[adopted\] (.+)$/)?.[1]?.trim()
+    const at = fields[5]?.trim() ?? ''
+    if (fields[0] !== 'decision' || !title || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(at)) continue
+    const kept = times.get(title)
+    if (kept === undefined || at < kept) times.set(title, at)
+  }
+
+  return times
+}
+const NO_TIMES: ReadonlyMap<string, string> = new Map()
+const slugDay = (slug: string) => {
+  const found = slug.match(/^(\d{4})(\d{2})(\d{2})-/)
+
+  return found ? `${found[1]}-${found[2]}-${found[3]}` : ''
+}
+
+// When a plan was made, as 'YYYY-MM-DD HH:MM': the day its file says (created_at), else the day in its folder's
+// name; the time of day is its approval's when that fell on the same day, else 00:00. '' when no day can be read.
+export const createdAtOf = (planText: string, slug: string, times: ReadonlyMap<string, string>): string => {
+  const day = frontmatter(planText, 'created_at')?.match(/^\d{4}-\d{2}-\d{2}/)?.[0] ?? slugDay(slug)
+  const approved = times.get(frontmatter(planText, 'title') ?? '')
+  if (!day) return ''
+
+  return approved?.startsWith(day) ? approved : `${day} 00:00`
+}
+
+// A plan whose file still says planned but whose steps have moved (a mark in its text, or a step signal) is being
+// made: the pane treats it as in progress. The file is not touched.
+export const withWorkStatus = (plans: readonly Plan[], signals: readonly StepSignal[]): Plan[] =>
+  plans.map(plan =>
+    plan.status === 'planned' && !plan.isArchived && (plan.steps.some(step => step.mark !== undefined && step.mark !== 'waiting') || signals.some(signal => signal.plan === plan.slug)) ? { ...plan, status: 'in_progress' } : plan,
+  )
+
+// The plan the pane shows: the one the person picked; else the plan the working session has in view (a mirror);
+// else the plan being worked on. null: the first of the list.
+export const viewSlugOf = (input: { chosen: string | null; hostInView: string | null; current: string | null }): string | null => input.chosen ?? input.hostInView ?? input.current
+
+// Whether the work moved to another plan: the plan being worked on after a signal is not the one before it. A pick
+// is let go then, so the pane follows the work; while the work stays on one plan (or there is none) a pick holds.
+export const hasMovedPlan = (was: string | null, now: string | null): boolean => now !== null && now !== was
 
 // A joined plan's redo step: the one its record names, else the first step past the split whose name says so.
 const withRedo = (plan: Plan): Plan => {
@@ -1173,14 +1221,15 @@ export const SPLIT_RULE = '┄'.repeat(16)
 export const splitWords = (split: AddedSplit, stages: readonly Stage[]): string =>
   `여기까지 원래 계획 (${split.original}단계 중 ${stages.slice(0, split.original).filter(stage => stage.state === 'done').length} 끝) · 아래는 뒤에 붙은 일 ${split.added}개`
 
-// The plan being worked on now: the open plan the newest step signal belongs to. step: the step it last said it
-// started, else the step of that newest signal.
+// The plan being worked on now: the open plan the newest step signal belongs to — a plan whose file still says
+// planned counts (a signal is newer than that word); one set aside or finished does not. step: the step it last
+// said it started, else the step of that newest signal.
 export type CurrentPlan = { slug: string; title: string; step: number; at: number }
 
 const newestOf = (signals: readonly StepSignal[]): StepSignal | null => signals.reduce<StepSignal | null>((best, one) => (best === null || one.at >= best.at ? one : best), null)
 
 export const currentPlanOf = (plans: readonly Plan[], signals: readonly StepSignal[]): CurrentPlan | null => {
-  const open = plans.filter(plan => !plan.isArchived && (plan.status === 'in_progress' || plan.status === 'testing'))
+  const open = plans.filter(plan => !plan.isArchived && (plan.status === 'in_progress' || plan.status === 'testing' || plan.status === 'planned'))
   const newest = newestOf(signals.filter(signal => open.some(plan => plan.slug === signal.plan)))
   if (!newest) return null
   const started = newestOf(signals.filter(signal => signal.plan === newest.plan && signal.state === 'doing'))
@@ -1260,16 +1309,25 @@ export const nowBarOf = (current: CurrentPlan | null, shown: string, now: number
   return { slug: current.slug, title: current.title, line: `${current.step}단계 · 마지막 신호 ${whenWords(current.at, now, offsetMinutes)}${ago ? ` (${ago})` : ''}`, canJump: current.slug !== shown }
 }
 
-const PICK_RANK: Record<string, number> = { in_progress: 1, testing: 2, paused: 3, planned: 4 }
-const PICK_WORD: Record<string, string> = { in_progress: '진행 중', testing: '시험 중 — 사람 확인 대기', paused: '멈춤', planned: '계획만', done: '끝남', archived: '끝남' }
+const PICK_STATE: Record<string, string> = { in_progress: '진행중', testing: '진행중', planned: '대기', paused: '대기', done: '완료', archived: '완료' }
+const isFinished = (plan: Plan) => plan.isArchived || plan.status === 'done' || plan.status === 'archived'
 
-// What the plan picker offers, in the order a person looks for them: the plan being worked on, then plans in
-// progress, in testing, set aside, and only planned. Each says its state in words.
+// The state a picker line starts with: the plan being worked on, one being made (testing included), one that waits
+// (only planned, or set aside), one finished.
+export const pickerState = (plan: Plan, current: string | null): string => (plan.slug === current ? '지금' : plan.isArchived ? '완료' : (PICK_STATE[plan.status] ?? '대기'))
+
+// What the plan picker offers, in the order the plans were made: the plans not finished first, the finished ones
+// under them, each group the newest first (plans made at the same time keep the order of the list). The plan being
+// worked on is not lifted to the top: its line says so. Each line starts with the plan's state, then the day it was
+// made, then its name.
 export const pickerOptions = (plans: readonly Plan[], shown: string, current: string | null): { value: string; label: string }[] =>
-  pickerPlans(plans, shown)
-    .map((plan, i) => ({ plan, i, rank: plan.slug === current ? 0 : (PICK_RANK[plan.status] ?? 5) }))
-    .sort((a, b) => a.rank - b.rank || a.i - b.i)
-    .map(({ plan }) => ({ value: plan.slug, label: plan.slug === current ? `● ${plan.title} (지금 하는 중)` : `${plan.title} (${plan.isArchived ? '끝남' : (PICK_WORD[plan.status] ?? plan.status)})` }))
+  pickerPlans(
+    plans
+      .map((plan, i) => ({ plan, i }))
+      .sort((a, b) => Number(isFinished(a.plan)) - Number(isFinished(b.plan)) || b.plan.createdAt.localeCompare(a.plan.createdAt) || a.i - b.i)
+      .map(one => one.plan),
+    shown,
+  ).map(plan => ({ value: plan.slug, label: `[${pickerState(plan, current)}] ${plan.createdAt ? `${plan.createdAt.slice(5, 10)} · ` : ''}${plan.title}` }))
 
 // The dot on the band of the plan being worked on: it glows while the work goes on, and stands still otherwise.
 export const NOW_DOT_PX = 12
