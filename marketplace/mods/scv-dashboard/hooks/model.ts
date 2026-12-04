@@ -4884,6 +4884,17 @@ export const parseUpdateResult = (ran: { exitCode: number | null; stdout: string
 // answer (its refusal to a mod, in whatever words) is a refusal.
 export const reloadOutcome = (text: string | null | undefined): 'reloaded' | 'refused' => (/^\s*Reloaded\b/.test(text ?? '') ? 'reloaded' : 'refused')
 
+// The note that says the reload command was put into the prompt box is true only while the command is there. Once
+// the box no longer holds it (the person pressed Enter, or took it out) the note goes: what an update said before it
+// stays, and the row is idle again. null: nothing to change (another note, the command still there, a reload under way).
+export const reloadNoteDone = (run: UpdateRun, boxText: string): UpdateRun | null => {
+  const filled = reloadFallback('').line
+  if (run.state === 'reloading' || !run.note?.endsWith(filled) || boxText.trim() === RELOAD_FILL) return null
+  const lead = run.note.slice(0, -filled.length).replace(/ · $/, '')
+
+  return { state: 'idle', note: lead || null }
+}
+
 // Where the engine refused: the command goes into an empty prompt box for the person's Enter; a draft is left alone.
 export const reloadFallback = (draft: string): { isFill: boolean; line: string } =>
   draft.trim() === ''

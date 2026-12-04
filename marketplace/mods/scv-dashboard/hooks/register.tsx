@@ -12,6 +12,7 @@ import {
   UPDATE_TIMEOUT_MS,
   VERSION_READ_TIMEOUT_MS,
   RELOAD_COMMAND,
+  reloadNoteDone,
   RELOAD_FILL,
   manifestVersion,
   parseUpdateCheck,
@@ -1374,6 +1375,23 @@ const rereadVersions = async ($: Api) => {
   if (!isUnread(await read($, versions))) await checkLatest($)
 }
 
+// The note about the reload command put into the prompt box goes once the box no longer holds it: the person's Enter
+// reloads the plugins, and a reload that leaves this mod as it was starts nothing here that could take the note away.
+// The command must have been seen in the box first: a surface whose box cannot be read answers nothing (or an empty
+// text), and the note then stays as before rather than going at once.
+const reloadBox = { isSeen: false }
+const settleReloadNote = async ($: Api) => {
+  const run = await read($, updateRun)
+  if (updateBusy.isOn || reloadNoteDone(run, '') === null) return void (reloadBox.isSeen = false)
+  const box = await $.prompt.read().catch(() => null)
+  if (!box) return
+  if (reloadNoteDone(run, box.text) === null) return void (reloadBox.isSeen = true)
+  if (!reloadBox.isSeen) return
+  reloadBox.isSeen = false
+  const next = reloadNoteDone(run, box.text)
+  if (next) await update($, updateRun, () => next)
+}
+
 // The dimmed update button: looks the newest versions up now, and says what it found.
 const pressCheck = async ($: Api) => {
   if (updateBusy.isOn) return
@@ -1519,10 +1537,19 @@ const refresh = async ($: Api) => {
   const root = await sessionRoot($, current.root)
   const project = root === current.root && current.cwd ? current.cwd : await projectOf($, root)
   if (current.cwd && project !== current.cwd) await loadRuns($, project)
-  const core = current.core && project === current.cwd ? current.core : await findCore($, project)
+  // Where SCV is installed is found again at every refresh, not only at a start. A reload starts this mod again
+  // only when the mod itself changed: after an update of SCV alone nothing starts here, and the folder kept from
+  // the last start would go on naming the old version — the row then offers an update that is already installed.
+  const installed = await findCore($, project).catch(() => null)
+  const core = installed ?? (project === current.cwd ? current.core : null)
   const gen = lightWrite.gen
   const next = { ...(await readSources($, project, at)), root, core, gearActs: await readGearActs($, core), hasVariants: await hasVariantsScript($, core) }
   await update($, snapshot, () => next)
+  // SCV moved to another folder under this session (an update): the row reads that folder's version now.
+  if (current.core && core && core !== current.core && project === current.cwd) {
+    await readVersionsNow($).catch(() => undefined)
+    void checkLatest($).catch(() => undefined)
+  }
   await syncFlowBeat($)
   await syncLangPack($, next)
   await syncLight($, current, next, gen)
@@ -2983,6 +3010,7 @@ export const register: Register = on => {
     $.clock.every(REFRESH_MS, () => {
       void refresh($).then(() => readJobTails($)).then(() => flushRuns($)).then(() => pushMirror($)).catch(() => undefined)
       void rereadVersions($).catch(() => undefined)
+      void settleReloadNote($).catch(() => undefined)
       void syncGallery($).catch(() => undefined)
     })
     void openPane($).catch(() => undefined)
