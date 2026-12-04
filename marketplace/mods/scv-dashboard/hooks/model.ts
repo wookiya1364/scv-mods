@@ -207,7 +207,10 @@ const slugDay = (slug: string) => {
 // name; the time of day is its approval's when that fell on the same day, else 00:00. '' when no day can be read.
 export const createdAtOf = (planText: string, slug: string, times: ReadonlyMap<string, string>): string => {
   const day = frontmatter(planText, 'created_at')?.match(/^\d{4}-\d{2}-\d{2}/)?.[0] ?? slugDay(slug)
-  const approved = times.get(frontmatter(planText, 'title') ?? '')
+  const title = frontmatter(planText, 'title') ?? ''
+  // A title changed a little after its approval (a word added at its end): the head before " — " and the same day name it.
+  const head = (text: string) => text.split(' — ')[0]?.trim() ?? ''
+  const approved = times.get(title) ?? [...times].find(([named, at]) => head(named) !== '' && head(named) === head(title) && at.startsWith(day))?.[1]
   if (!day) return ''
 
   return approved?.startsWith(day) ? approved : `${day} 00:00`
@@ -1221,6 +1224,29 @@ export const SPLIT_RULE = '┄'.repeat(16)
 export const splitWords = (split: AddedSplit, stages: readonly Stage[]): string =>
   `여기까지 원래 계획 (${split.original}단계 중 ${stages.slice(0, split.original).filter(stage => stage.state === 'done').length} 끝) · 아래는 뒤에 붙은 일 ${split.added}개`
 
+// When a plan was made as a moment, from its 'YYYY-MM-DD HH:MM' (local time); null where only the day is known (00:00).
+export const createdMsOf = (createdAt: string): number | null => {
+  const found = createdAt.match(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/)
+  if (!found || (found[4] === '00' && found[5] === '00')) return null
+
+  return new Date(Number(found[1]), Number(found[2]) - 1, Number(found[3]), Number(found[4]), Number(found[5])).getTime()
+}
+
+// A plan made in the last hours counts as the one worked on before its first step signal, never longer.
+export const FRESH_WINDOW_MS = 12 * 60 * 60 * 1000
+
+// A plan made after the newest step signal and not reported yet: the work has moved to it before any signal came (a
+// new plan is written, then built). Of several, the newest. step 0 says no step was reported. null: none.
+export const freshPlanOf = (plans: readonly Plan[], current: CurrentPlan | null, signals: readonly StepSignal[], now: number): CurrentPlan | null => {
+  const fresh = plans
+    .filter(plan => !plan.isArchived && (plan.status === 'in_progress' || plan.status === 'testing' || plan.status === 'planned') && !signals.some(signal => signal.plan === plan.slug))
+    .map(plan => ({ plan, at: createdMsOf(plan.createdAt) }))
+    .filter((one): one is { plan: Plan; at: number } => one.at !== null && one.at <= now && now - one.at <= FRESH_WINDOW_MS && (current === null || one.at > current.at))
+    .sort((a, b) => b.at - a.at)[0]
+
+  return fresh ? { slug: fresh.plan.slug, title: fresh.plan.title, step: 0, at: fresh.at } : null
+}
+
 // The plan being worked on now: the open plan the newest step signal belongs to — a plan whose file still says
 // planned counts (a signal is newer than that word); one set aside or finished does not. step: the step it last
 // said it started, else the step of that newest signal.
@@ -1305,6 +1331,8 @@ export type NowBar = { slug: string; title: string; line: string; canJump: boole
 export const nowBarOf = (current: CurrentPlan | null, shown: string, now: number, offsetMinutes: number): NowBar | null => {
   if (!current) return null
   const ago = agoWords(now - current.at)
+
+  if (current.step === 0) return { slug: current.slug, title: current.title, line: `막 만든 계획 — 아직 단계 신호 없음 · 만든 때 ${whenWords(current.at, now, offsetMinutes)}`, canJump: current.slug !== shown }
 
   return { slug: current.slug, title: current.title, line: `${current.step}단계 · 마지막 신호 ${whenWords(current.at, now, offsetMinutes)}${ago ? ` (${ago})` : ''}`, canJump: current.slug !== shown }
 }
