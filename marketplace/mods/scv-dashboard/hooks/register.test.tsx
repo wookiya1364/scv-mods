@@ -14144,3 +14144,80 @@ test('current-plan T8 목록의 순서와 줄 — 같은 날은 승인 시각의
     { value: '20261130-fin', label: '[완료] 11-30 · 끝난 일' },
   ])
 })
+
+// ── after pane 0.22.0: the version row follows an SCV update that restarts nothing in this mod ──
+import { reloadNoteDone } from './model'
+
+test('version T15 SCV 만 올리고 다시 시작이 없어도 다음 새로 고침에서 새 설치 폴더의 판을 읽는다', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_000_000 })
+  const kit = versionKit(on, { isClockMocked: true })
+  await start($)
+  await settle()
+  expect(await drawnText($)).toContain('scv 0.112.0 · panel 0.12.0')
+  // the list of installed plugins as it was: a refresh looks no version up again
+  const checksBefore = kit.checks().length
+  await clock.advance(3000)
+  await settle()
+  expect(kit.checks()).toHaveLength(checksBefore)
+
+  // SCV alone is updated: the list names a new folder, the old one stays on disk with its old manifest — and nothing
+  // starts this mod again (a reload leaves a plugin that did not change as it was)
+  const newDir = CORE_DIR.replace('0.102.0', '0.113.0')
+  const panelKey = '.claude-plugin/plugin.json'
+  const panel = kit.extra[panelKey]!
+  delete kit.extra[panelKey]
+  kit.extra[`${newDir}/.claude-plugin/plugin.json`] = JSON.stringify({ name: 'scv', version: '0.113.0' })
+  kit.extra[panelKey] = panel
+  kit.extra['.claude/plugins/installed_plugins.json'] = JSON.stringify({ plugins: { 'scv@scv-claude-code': [{ scope: 'user', installPath: newDir }] } })
+  kit.proc.stdout = checkOut('0.113.0', '0.12.0')
+  await clock.advance(3000)
+  await settle()
+  const drawn = await drawnText($)
+
+  expect(drawn).toContain('scv 0.113.0 · panel 0.12.0')
+  expect(drawn).not.toContain('scv 0.112.0')
+  // nothing newer than what is installed: the button is the dimmed one, and its press asks the new folder's engine
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'version-update' })
+  await settle()
+  expect(kit.updates()).toEqual([])
+  expect(kit.runs.filter(one => one.argv[1]?.endsWith('/scripts/update.sh')).at(-1)?.argv[1]).toBe(`${newDir}/scripts/update.sh`)
+  await ui.unmount()
+})
+
+test('version T16 입력 칸에 넣어 둔 다시 읽기 명령이 없어지면 알림 글이 지워진다', async ($, on) => {
+  const filled = reloadFallback('').line
+  // the pure step: only a note that ends with the fill line, and only once the box no longer holds the command
+  expect(reloadNoteDone({ state: 'idle', note: filled }, '/reload-plugins')).toBeNull()
+  expect(reloadNoteDone({ state: 'idle', note: filled }, '')).toEqual({ state: 'idle', note: null })
+  expect(reloadNoteDone({ state: 'updated', note: `올림: scv 0.112.0 → 0.113.0 · ${filled}` }, '다른 글')).toEqual({ state: 'idle', note: '올림: scv 0.112.0 → 0.113.0' })
+  expect(reloadNoteDone({ state: 'idle', note: '최신 판입니다 — 방금 확인함' }, '')).toBeNull()
+  expect(reloadNoteDone({ state: 'idle', note: null }, '')).toBeNull()
+  expect(reloadNoteDone({ state: 'reloading', note: filled }, '')).toBeNull()
+
+  const clock = mock.clock(on, { now: 1_000_000 })
+  const kit = versionKit(on, { isClockMocked: true })
+  kit.reload.text = REFUSAL
+  const box = { text: '' }
+  on('prompt.read', () => ({ value: { text: box.text, cursor: box.text.length } }) as never)
+  on('prompt.fill', (_, e) => {
+    box.text = e.text
+    return { isFilled: true } as never
+  })
+  await start($)
+  await settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'version-reload' })
+  await settle()
+  expect(await text(ui, /^입력 칸에/)).toBe(filled)
+  // the command is still in the box: the note stays
+  await clock.advance(3000)
+  await settle()
+  expect(await text(ui, /^입력 칸에/)).toBe(filled)
+  // the person pressed Enter: the box is empty, the reload ran, and nothing started this mod again
+  box.text = ''
+  await clock.advance(3000)
+  await settle()
+  expect(await text(ui, /^입력 칸에/)).toBeUndefined()
+  await ui.unmount()
+})
