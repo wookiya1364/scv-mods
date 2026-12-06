@@ -290,22 +290,45 @@ import {
   visualsToShow,
   visualBrief,
   hasVisuals,
-  NO_GALLERY,
+  NO_GALLERY_WIRE,
   GALLERY_COMMAND,
   GALLERY_DIR,
+  GALLERY_TITLE,
   galleryKey,
   galleryItemsOf,
-  galleryMarked,
-  galleryStale,
-  keepGallery,
-  parseGallery,
+  galleryMark,
   galleryPublishFiles,
   galleryPage,
+  galleryPageFile,
   ARTIFACT_TOOL,
+  PUBLISH_TOOL,
+  ARTIFACT_GET_TOOL,
+  ARTIFACT_LIST_TOOL,
+  artifactSaid,
   galleryPublishInput,
   galleryPublishOutcome,
+  galleryPublishedOf,
+  galleryGetInput,
+  galleryListInput,
+  galleryFoundIn,
+  galleryPrompt,
+  galleryCanPublish,
+  galleryRehomed,
+  galleryUnpublished,
+  saysNoTool,
+  isToolRefusal,
+  galleryRoll,
+  galleryRowsShown,
+  parseShelf,
+  publishedName,
+  shelfCount,
+  shelfDue,
+  shelfNamed,
+  shelfPublished,
+  shelfStored,
+  shelfWith,
+  toolAnswerText,
   GALLERY_SETTLE_MS,
-  galleryLink,
   galleryOpenInput,
   galleryOpenOutcome,
   galleryShowInput,
@@ -315,12 +338,14 @@ import {
   takeGalleryWire,
   MIRROR_ACTS_GALLERY,
   MIRROR_ACTS_SWITCHES,
+  MIRROR_ACTS_REVIEW,
+  reviewModeOf,
+  reviewModeRow,
+  reviewSaveArgv,
   takeVersionWire,
   variantsAct,
   variantsArgs,
   versionWire,
-  artifactUrlOf,
-  galleryWithUrl,
   talkPage,
   storedTalkPage,
   typedBy,
@@ -388,7 +413,7 @@ import {
   wordsRemoveCommand,
   wordsSaid,
 } from './model'
-import type { AskMode, BranchNow, ClearKept, CompactState, Talk, Visual, Gallery, GalleryItem, GalleryOpened, GalleryPublished, GalleryWire, VersionWire, ConfirmStop, Flight, FlowEnd, FlowScene, GearRunRow, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
+import type { AskMode, BranchNow, ClearKept, CompactState, Talk, Visual, Gallery, GalleryItem, GalleryOpened, GalleryPublished, GalleryRow, GalleryShelf, GalleryWire, ReviewMode, VersionWire, ConfirmStop, Flight, FlowEnd, FlowScene, GearRunRow, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
 
 const PANE = 'scv-dashboard'
 const TITLE = 'SCV'
@@ -481,8 +506,10 @@ const talks = atom({ plugin: 'scv-dashboard', key: 'talks' } as const, [] as Tal
 // turnVisuals: the pictures the turn now running drew with the drawing tool, in order — kept in the session's state, so
 // reading the plugins again does not lose them. They join the turn's exchange when it ends.
 const turnVisuals = atom({ plugin: 'scv-dashboard', key: 'turnVisuals' } as const, [] as Visual[])
-// gallery: what Claude drew and sent in this project, as the store holds it — the pane's gallery card reads it.
-const gallery = atom({ plugin: 'scv-dashboard', key: 'gallery' } as const, NO_GALLERY as Gallery)
+// gallery: what the pane's gallery card draws of the project's galleries — how many things, the current page's
+// address, a row for each gallery. The things themselves stay in the store. (Its key is another one than before the
+// shelf: a value kept over a reload from the older shape is not read as this one.)
+const gallery = atom({ plugin: 'scv-dashboard', key: 'galleryShown' } as const, NO_GALLERY_WIRE as GalleryWire)
 // galleryFail: why the last publish of the gallery's page did not go up — null once one did.
 const galleryFail = atom({ plugin: 'scv-dashboard', key: 'galleryFail' } as const, null as string | null)
 // galleryOpenFail: why the app refused to show the gallery's page inside itself — null until it did. Once set, the
@@ -625,76 +652,221 @@ const showTalk = async ($: Api, page: string, stored: string) => {
 // does not start a second gallery.
 const galleryStoreKey = async ($: Api) => galleryKey((await read($, snapshot)).cwd || (await $.session.cwd().catch(() => '')))
 
-// The project's gallery as the store holds it now, put before the pane when it differs from what the pane shows
-// (another session of the project may have added to it, and a cleared conversation may have lost the pane's own).
-const syncGallery = async ($: Api): Promise<Gallery> => {
-  const kept = parseGallery(await $.store.get(await galleryStoreKey($)).catch(() => null))
-  const shown = await read($, gallery)
-  const last = (one: Gallery) => one.items[one.items.length - 1]
-  if (kept.items.length !== shown.items.length || kept.url !== shown.url || last(kept)?.key !== last(shown)?.key || last(kept)?.at !== last(shown)?.at) await update($, gallery, () => kept)
+// The project's folder: where the galleries' names and their page files come from.
+const galleryRoot = async ($: Api) => (await read($, snapshot)).cwd || (await $.session.cwd().catch(() => ''))
+
+// Where a gallery's name comes from: the project's folder name, and the person's clock at that moment.
+const galleryWhere = async ($: Api, at: number) => ({ project: (await galleryRoot($)).split('/').filter(Boolean).pop() ?? '', offsetMinutes: offsetAt(at) })
+
+const readShelf = async ($: Api, key: string): Promise<GalleryShelf> => parseShelf(await $.store.get(key).catch(() => null))
+
+// What the card draws of a shelf, put before the pane when it differs from what the pane shows.
+const showShelf = async ($: Api, shelf: GalleryShelf) => {
+  const next = galleryWire(shelf)
+  await update($, gallery, was => (JSON.stringify(was) === JSON.stringify(next) ? was : next))
+}
+
+// The project's galleries as the store holds them now, put before the pane (another session of the project may
+// have added to them, and a cleared conversation may have lost the pane's own).
+const syncGallery = async ($: Api): Promise<GalleryShelf> => {
+  const kept = await readShelf($, await galleryStoreKey($))
+  await showShelf($, kept)
 
   return kept
 }
 
-// Puts what a tool call made into the project's gallery — and, after a publish of its page, the address it went up at.
-const rememberGallery = async ($: Api, items: GalleryItem[], url: string | null) => {
-  if (items.length === 0 && !url) return
-  const key = await galleryStoreKey($)
-  const kept = keepGallery(parseGallery(await $.store.get(key).catch(() => null)), items)
-  const next = url ? galleryWithUrl(kept, url) : kept
-  await $.store.set(key, next).catch(() => undefined)
-  await update($, gallery, () => next)
+// One change of the stored galleries at a time: each reads the store as the one before it left it, so what a tool
+// call gathered and what a publish that ended meanwhile learned never write over each other.
+const shelfWrite: { tail: Promise<unknown> } = { tail: Promise.resolve() }
+const changeShelf = ($: Api, change: (shelf: GalleryShelf) => GalleryShelf): Promise<GalleryShelf> => {
+  const run = shelfWrite.tail.then(async () => {
+    const key = await galleryStoreKey($)
+    const was = await readShelf($, key)
+    const next = change(was)
+    if (next !== was) await $.store.set(key, shelfStored(next)).catch(() => undefined)
+    await showShelf($, next)
+
+    return next
+  })
+  shelfWrite.tail = run.catch(() => undefined)
+
+  return run
 }
 
-// One publish of the gallery's page at a time; again: something asked for another while one was going up.
-const galleryRun = { busy: false, again: false }
+// Puts what a tool call made into the project's galleries. A file is measured first (the room for files is
+// counted in bytes; one that is not there to measure counts for nothing). A gallery that is full is closed as it
+// is, and the thing opens a new one.
+const rememberGallery = async ($: Api, items: readonly GalleryItem[], at: number) => {
+  if (items.length === 0) return
+  const sized = await Promise.all(
+    items.map(async (one): Promise<GalleryItem> => {
+      if (one.kind === 'picture' || one.kind === 'link' || one.size !== undefined) return one
+      const size = await $.fs.stat(one.path).then(
+        found => (found.kind === 'file' ? found.size : null),
+        () => null,
+      )
 
-// Writes the gallery's page into the project's own gallery folder (which keeps itself out of git) and publishes it
-// with the publishing tool, called by the mod itself: no prompt, no turn of Claude's. The tool takes another version
-// of a page only after the one that is up was read, so a publish refused for that is read and sent once more. What
-// went up is marked in the store; what was gathered meanwhile stays unmarked, so it goes up next.
-const publishGallery = async ($: Api, kept: Gallery): Promise<GalleryPublished> => {
+      return size === null ? one : { ...one, size }
+    }),
+  )
+  const where = await galleryWhere($, at)
+  await changeShelf($, shelf => galleryRoll(shelf, sized, at, where))
+}
+
+// What a tool call made is gathered, and — where a page is up already — goes up by itself a moment later, so
+// things made right after each other go up together. Not in a session that only mirrors another.
+const gatherGallery = async ($: Api, items: readonly GalleryItem[], at: number) => {
+  if (items.length === 0) return
+  await rememberGallery($, items, at).catch(() => undefined)
+  if ((await read($, gallery)).rows.some(row => row.url !== null) && !(await read($, mirror)))
+    void Promise.resolve($.clock.after(GALLERY_SETTLE_MS, () => void refreshGallery($, false).catch(() => undefined))).catch(() => undefined)
+}
+
+// A publish of a gallery's own page seen in a tool call — Claude's, when the mod asked it to publish: the gallery
+// it belongs to keeps the address, the slug and the version the call answered with.
+const sawGalleryPublish = async ($: Api, seen: NonNullable<ReturnType<typeof galleryPublishedOf>>) => {
+  await changeShelf($, shelf => {
+    const name = publishedName(shelf, seen)
+
+    return name ? shelfPublished(shelf, name, seen.said, seen.title ? { title: seen.title } : {}) : shelf
+  })
+}
+
+// How the mod publishes in this session. isDirect: it calls the publishing tool itself — until a call says the tool
+// is not the mod's to call; from then on Claude is asked instead (a session's start tries the tool anew).
+// canPublish: the session has the artifacts server at all (read from its tools; a session without it — a terminal
+// — publishes nothing and asks nobody).
+const galleryRoute = { isDirect: true, canPublish: true }
+
+// A prompt sent once the hook that asked for it has ended. The engine refuses a prompt submitted inside a command's
+// hook (the turn that runs the command would wait on itself), so it goes out from a timer; one that is refused is
+// tried again, each time later, and given up after the last wait.
+const ASK_LATER_WAITS_MS: readonly number[] = [0, 300, 1500]
+const askLater = ($: Api, text: string, waits: readonly number[] = ASK_LATER_WAITS_MS) => {
+  const [wait, ...rest] = waits
+  if (wait === undefined) return
+  void Promise.resolve($.clock.after(wait, () => void $.prompt.submit({ text }).catch(() => askLater($, text, rest)))).catch(() => undefined)
+}
+
+type ToolAnswer = { deny?: unknown; text?: unknown; result?: unknown; isError?: unknown }
+// A call of an artifact tool by the mod itself: its answer, a throw (no tool of that name) turned into a refusal.
+const callArtifact = ($: Api, input: Record<string, unknown>): Promise<ToolAnswer> =>
+  $.tool.call(input as never).then(
+    answer => (answer ?? {}) as ToolAnswer,
+    thrown => ({ deny: String(thrown instanceof Error ? thrown.message : thrown) }),
+  )
+
+// How one run for a gallery ended: what the publishing tool answered, or asked — Claude was asked to publish it
+// (isNew false: it had been asked for exactly this already, and is not asked twice).
+type GalleryRunEnd = GalleryPublished | { kind: 'asked'; isNew: boolean }
+const READ_FAILED = '올린 판을 읽지 못했습니다'
+const whyNotUp = (ended: GalleryPublished): string | null => (ended.kind === 'up' || ended.kind === 'no-tool' ? null : ended.kind === 'failed' ? ended.why : READ_FAILED)
+
+// Publishes one gallery's page (place: where it is on the shelf — its page file comes from that). The page is
+// written into the project's own gallery folder (which keeps itself out of git) and sent with the publishing tool,
+// called by the mod itself: no prompt, no turn of Claude's. A first publish goes up under the gallery's name; a
+// later one names the page and its live version — a version that is no longer the live one is read once and the
+// page sent once more. A page from before the tool changed (an address and nothing else) is looked up on the list
+// of artifacts; one that is not there is left where it is, its address kept as a row, and the gallery goes up anew.
+// Where the tool is not the mod's to call, Claude is asked with one prompt (canAsk; not while a turn runs) and the
+// address is read from Claude's own call. What went up is marked in the store; what was gathered meanwhile stays
+// unmarked, so it goes up next.
+const publishOne = async ($: Api, place: 'now' | number, kept: Gallery, canAsk: boolean): Promise<GalleryRunEnd> => {
+  const name = kept.name ?? GALLERY_TITLE
+  const mark = galleryMark(kept)
   const sizes: Record<string, number | null> = {}
   for (const one of kept.items)
-    if (one.kind !== 'picture')
+    if (one.kind !== 'picture' && one.kind !== 'link')
       sizes[one.path] = await $.fs.stat(one.path).then(
         found => (found.kind === 'file' ? found.size : null),
         () => null,
       )
   const publish = galleryPublishFiles(kept, sizes)
   const at = await $.clock.now()
-  const root = (await read($, snapshot)).cwd || (await $.session.cwd().catch(() => ''))
-  const dir = `${root ? `${root}/` : ''}${GALLERY_DIR}`
-  await $.fs.write(`${dir}/.gitignore`, '*\n')
-  await $.fs.write(`${dir}/index.html`, galleryPage(kept, publish, at, offsetAt(at)))
-  const input = galleryPublishInput(`${dir}/index.html`, publish.files, kept.url ?? null)
-  const send = (): Promise<GalleryPublished> =>
-    $.tool.call(input as never).then(
-      answer => galleryPublishOutcome(answer as never),
-      thrown => galleryPublishOutcome({ deny: String(thrown instanceof Error ? thrown.message : thrown) }),
-    )
-  const first = await send()
-  const ended =
-    first.kind === 'read-first' && kept.url
-      ? await $.tool
-          .call({ tool: ARTIFACT_TOOL, action: 'read', url: kept.url } as never)
-          .catch(() => undefined)
-          .then(send)
-      : first
-  if (ended.kind === 'up') {
-    const key = await galleryStoreKey($)
-    const next: Gallery = { ...parseGallery(await $.store.get(key).catch(() => null)), url: ended.url, up: galleryMarked(kept).up }
-    await $.store.set(key, next).catch(() => undefined)
-    await update($, gallery, () => next)
-  }
-  await update($, galleryFail, () => (ended.kind === 'up' ? null : ended.kind === 'failed' ? ended.why : '올린 판을 읽지 못했습니다'))
+  const root = await galleryRoot($)
+  const under = (path: string) => `${root ? `${root}/` : ''}${path}`
+  const pagePath = under(galleryPageFile(place))
+  await $.fs.write(under(`${GALLERY_DIR}/.gitignore`), '*\n')
+  await $.fs.write(pagePath, galleryPage(kept, publish, at, offsetAt(at)))
+  const inputOf = (one: Gallery) => galleryPublishInput(pagePath, publish.files, one)
+  const fail = async (ended: GalleryPublished): Promise<GalleryPublished> => {
+    await update($, galleryFail, () => whyNotUp(ended))
 
-  return ended
+    return ended
+  }
+  const ask = async (one: Gallery): Promise<GalleryRunEnd> => {
+    if (!canAsk) return { kind: 'no-tool' }
+    if (kept.asked === mark) return { kind: 'asked', isNew: false }
+    await changeShelf($, shelf => shelfWith(shelf, name, gallery => ({ ...gallery, asked: mark })))
+    askLater($, galleryPrompt(inputOf(one)))
+
+    return { kind: 'asked', isNew: true }
+  }
+  // the address left behind: it stays on the shelf as a row, and the gallery goes up as a new page
+  const leaveAddress = async (): Promise<Gallery> => {
+    await changeShelf($, shelf => galleryRehomed(shelf, name))
+
+    return galleryUnpublished(kept)
+  }
+  // the version that is up, read from the tool; null when it could not be read
+  const liveVersion = async (slug: string): Promise<string | null> => {
+    const got = await callArtifact($, galleryGetInput(slug))
+    if (saysNoTool(got)) galleryRoute.isDirect = false
+
+    return isToolRefusal(got) ? null : (artifactSaid(toolAnswerText(got)).version ?? null)
+  }
+
+  let sent = kept
+  if (kept.url && !kept.slug) {
+    // a page from before the tool changed: found on the list by its address, it keeps that address
+    const listed = galleryRoute.isDirect ? await callArtifact($, galleryListInput()) : null
+    if (listed && saysNoTool(listed)) galleryRoute.isDirect = false
+    if (listed && galleryRoute.isDirect && isToolRefusal(listed)) return fail({ kind: 'failed', why: READ_FAILED })
+    const found = listed && galleryRoute.isDirect ? galleryFoundIn(toolAnswerText(listed), kept.url) : null
+    if (found) {
+      const known = { slug: found.slug, ...(found.version ? { version: found.version } : {}), upName: found.title ?? GALLERY_TITLE }
+      await changeShelf($, shelf => shelfWith(shelf, name, gallery => ({ ...gallery, ...known })))
+      sent = { ...kept, ...known }
+    } else sent = await leaveAddress()
+  }
+  if (!galleryRoute.isDirect) return ask(sent)
+  if (sent.slug && !sent.version) {
+    const version = await liveVersion(sent.slug)
+    if (!galleryRoute.isDirect) return ask(sent)
+    if (!version) return fail({ kind: 'failed', why: READ_FAILED })
+    sent = { ...sent, version }
+  }
+  const send = (one: Gallery): Promise<GalleryPublished> => callArtifact($, inputOf(one)).then(galleryPublishOutcome)
+  let ended = await send(sent)
+  if (ended.kind === 'conflict' && sent.slug) {
+    const version = await liveVersion(sent.slug)
+    if (version) {
+      sent = { ...sent, version }
+      ended = await send(sent)
+    }
+  }
+  if (ended.kind === 'no-tool') {
+    galleryRoute.isDirect = false
+
+    return ask(sent)
+  }
+  if (ended.kind === 'up') {
+    const said = ended.said
+    const title = inputOf(sent).title
+    await changeShelf($, shelf => shelfPublished(shelf, name, said, { mark, ...(typeof title === 'string' ? { title } : {}) }))
+  }
+
+  return fail(ended)
 }
 
-// Publishes the page, one publish at a time: asked again while one goes up, the page goes up once more after it if
-// it then misses something. 'busy' answers the one that asked meanwhile.
-const runGallery = async ($: Api): Promise<GalleryPublished | 'busy'> => {
+// One publish of the galleries' pages at a time; again: something asked for another while one was going up.
+const galleryRun = { busy: false, again: false }
+
+// Publishes every gallery whose page is due, oldest first, one publish at a time: asked again while one goes up,
+// the pages go up once more after it if they then miss something. isTurnEnd false (a moment after something was
+// gathered, the turn still going): only pages that are up already, and Claude is asked nothing. 'busy' answers the
+// one that asked meanwhile; null: nothing was due. The answer is the last gallery's — the current one's.
+const runGallery = async ($: Api, isTurnEnd: boolean, isAsked = false): Promise<GalleryRunEnd | 'busy' | null> => {
   if (galleryRun.busy) {
     galleryRun.again = true
 
@@ -702,16 +874,27 @@ const runGallery = async ($: Api): Promise<GalleryPublished | 'busy'> => {
   }
   galleryRun.busy = true
   try {
-    const first = await publishGallery($, await syncGallery($))
-    const rest = async (ended: GalleryPublished): Promise<GalleryPublished> => {
-      if (ended.kind !== 'up' || !galleryRun.again) return ended
-      galleryRun.again = false
-      const kept = await syncGallery($)
+    const pass = async (isForced: boolean): Promise<GalleryRunEnd | null> => {
+      const at = await $.clock.now()
+      const where = await galleryWhere($, at)
+      // a gallery from before names is named before it goes up: its page goes up under that name
+      const shelf = await changeShelf($, was => (was.now.name || was.now.items.length === 0 ? was : shelfNamed(was, at, where)))
+      const due = shelfDue(shelf, isTurnEnd)
+      // the person's own ask (the command, the button) sends the current gallery's page even when nothing is new
+      const all = isForced && shelf.now.items.length > 0 && !due.some(one => one.place === 'now') ? [...due, { place: 'now' as const, gallery: shelf.now }] : due
+      let last: GalleryRunEnd | null = null
+      for (const one of all) last = await publishOne($, one.place, one.gallery, isTurnEnd)
 
-      return galleryStale(kept) ? rest(await publishGallery($, kept)) : ended
+      return last
+    }
+    const rest = async (ended: GalleryRunEnd | null): Promise<GalleryRunEnd | null> => {
+      if (ended?.kind !== 'up' || !galleryRun.again) return ended
+      galleryRun.again = false
+
+      return rest((await pass(false)) ?? ended)
     }
 
-    return await rest(first)
+    return await rest(await pass(isAsked))
   } finally {
     galleryRun.busy = false
     galleryRun.again = false
@@ -722,32 +905,40 @@ const runGallery = async ($: Api): Promise<GalleryPublished | 'busy'> => {
 // by the mod itself. Nothing is written or published with nothing gathered. The answer is the one line shown.
 const openGallery = async ($: Api): Promise<string> => {
   const kept = await syncGallery($)
-  if (kept.items.length === 0) return '아직 모인 자료가 없습니다 — Claude 가 그림을 그리거나 영상 · 소리 · 그림 파일을 보내면 여기에 모입니다.'
-  const ended = await runGallery($)
+  const count = shelfCount(kept)
+  if (count === 0) return '아직 모인 자료가 없습니다 — Claude 가 그림을 그리거나 영상 · 소리 · 그림 파일을 보내면 여기에 모입니다.'
+  if (!galleryRoute.canPublish) return '이 세션에는 아티팩트를 올리는 도구가 없습니다.'
+  const ended = await runGallery($, true, true)
   if (ended === 'busy') return '이미 올리는 중입니다.'
+  // the current gallery holds nothing (everything is in closed ones): there is nothing to send
+  if (ended === null) return '아직 모인 자료가 없습니다 — Claude 가 그림을 그리거나 영상 · 소리 · 그림 파일을 보내면 여기에 모입니다.'
+  if (ended.kind === 'asked' || ended.kind === 'no-tool') return `갤러리 페이지를 Claude 에게 올려 달라고 했습니다(자료 ${count}개).`
 
-  return ended.kind === 'up'
-    ? `갤러리 페이지를 올렸습니다(자료 ${kept.items.length}개) — ${ended.url}`
-    : `갤러리 페이지를 올리지 못했습니다 — ${ended.kind === 'failed' ? ended.why : '올린 판을 읽지 못했습니다'}`
+  return ended.kind === 'up' ? `갤러리 페이지를 올렸습니다(자료 ${count}개) — ${ended.said.url}` : `갤러리 페이지를 올리지 못했습니다 — ${whyNotUp(ended) ?? READ_FAILED}`
 }
 
-// A page that is up and misses something gathered since goes up again by itself, to the same link: a moment after
-// the thing was gathered, and once more when a turn ends (the net for a publish that failed). The first publish
-// stays the person's own (the command or a press in the card) — with no link this does nothing.
-const refreshGallery = async ($: Api) => {
-  if (galleryStale(await syncGallery($))) await runGallery($)
+// A gallery's page goes up by itself: a moment after something was gathered — only a page that is up already — and
+// when a turn ends, where a first publish goes up too (a page starts private to its owner) and a publish that
+// failed is tried once more. Nothing in a session that has no artifacts server.
+const refreshGallery = async ($: Api, isTurnEnd: boolean) => {
+  if (!galleryRoute.canPublish) return
+  // Claude is asked only when a turn ends: while one runs, a session that cannot publish itself waits for its end
+  if (!isTurnEnd && !galleryRoute.isDirect) return
+  if (shelfDue(await syncGallery($), isTurnEnd).length > 0) await runGallery($, isTurnEnd)
 }
 
 // Reads from the session's tools whether a page can be shown inside the app, and keeps the answer for the card:
 // at the session's start and when a turn ends (the tools of a session reached from another device change after
 // its start). A list that could not be read changes nothing. A call that was refused for want of the tool counts
 // for more than the list: until the session starts again the card stays a link, so the two never take turns.
+// The same list says whether the session can publish at all.
 const galleryToolSeen = { isMissing: false }
 const checkGalleryTool = async ($: Api) => {
   const names = await Promise.resolve($.tool.list()).then(
     list => (Array.isArray(list) ? list.map(one => one.name) : []),
     () => [] as string[],
   )
+  galleryRoute.canPublish = galleryCanPublish(names)
   const can = galleryCanOpen(names) && !galleryToolSeen.isMissing
   if (names.length > 0 && can !== (await read($, galleryOpenTool))) await update($, galleryOpenTool, () => can)
 }
@@ -786,7 +977,7 @@ const openGalleryInApp = async ($: Api, url: string): Promise<GalleryOpened> => 
 // with none, it is published as the command does (its line as a toast) and, on the desktop, shown right after.
 // Only the desktop opens: any other surface draws a link, and an open there would show the page on this computer.
 const pressGallery = async ($: Api, surface: string) => {
-  const up = (await syncGallery($)).url
+  const up = (await syncGallery($)).now.url
   if (up) {
     await openGalleryInApp($, up)
 
@@ -1060,6 +1251,22 @@ const readGearActs = async ($: Api, core: string | null | undefined): Promise<st
 
 // Whether the installed SCV has the variants switch command: its script is there. Read at each refresh (a small file).
 const hasVariantsScript = async ($: Api, core: string | null | undefined): Promise<boolean> => (core ? (await readText($, `${core}/scripts/variants.sh`)) !== null : false)
+
+// Whether the installed SCV makes review material (a flow picture before, a replay screen after): its flow script
+// is there. Once found under an install it is not read again (an update installs under another folder); one not
+// found is looked for at each refresh.
+const reviewSeen: { core: string | null } = { core: null }
+const hasReviewScript = async ($: Api, core: string | null | undefined): Promise<boolean> => {
+  if (!core) return false
+  if (reviewSeen.core === core) return true
+  const isThere = (await readText($, `${core}/scripts/flow.sh`)) !== null
+  reviewSeen.core = isThere ? core : null
+
+  return isThere
+}
+
+// How long a caption of a gathered evidence file may be: the step's name or the card's goal, cut to one short line.
+const EVIDENCE_CAPTION_ROOM = 60
 
 // The run folders alone, read again: after a press that changes them, at a run's end, and on each beat of a
 // moving flow — so the row does not wait for the next full reading of the project.
@@ -1546,7 +1753,7 @@ const refresh = async ($: Api) => {
   const installed = await findCore($, project).catch(() => null)
   const core = installed ?? (project === current.cwd ? current.core : null)
   const gen = lightWrite.gen
-  const next = { ...(await readSources($, project, at)), root, core, gearActs: await readGearActs($, core), hasVariants: await hasVariantsScript($, core) }
+  const next = { ...(await readSources($, project, at)), root, core, gearActs: await readGearActs($, core), hasVariants: await hasVariantsScript($, core), hasReview: await hasReviewScript($, core) }
   await update($, snapshot, () => next)
   // SCV moved to another folder under this session (an update): the row reads that folder's version now.
   if (current.core && core && core !== current.core && project === current.cwd) {
@@ -1702,6 +1909,20 @@ const switchVariants = async ($: Api, args: readonly string[]) => {
     shot.core && shot.hasVariants
       ? await $.process.run(['bash', `${shot.core}/scripts/variants.sh`, ...args], { ...(shot.cwd ? { cwd: shot.cwd } : {}), timeoutMs: 15_000 }).catch(() => undefined)
       : undefined
+  if (ran?.exitCode === 0) {
+    await update($, toggleNote, () => null)
+
+    return void (await refresh($))
+  }
+  await update($, toggleNote, () => '설정을 바꾸지 못함')
+}
+
+// A press on the review row writes the value through SCV's own settings command (one key) and then reads the
+// settings file again — the row draws what the file says, never the value that was pressed. Never called where the
+// installed SCV has no review feature (the row is not drawn there).
+const switchReview = async ($: Api, to: ReviewMode) => {
+  const shot = await read($, snapshot)
+  const ran = shot.core && shot.hasReview ? await $.process.run(reviewSaveArgv(shot.core, to), { ...(shot.cwd ? { cwd: shot.cwd } : {}), timeoutMs: 15_000 }).catch(() => undefined) : undefined
   if (ran?.exitCode === 0) {
     await update($, toggleNote, () => null)
 
@@ -2144,7 +2365,8 @@ const mirrorState = async ($: Api) => ({
   toggleNote: await read($, toggleNote),
   wordsNote: await read($, wordsNote),
   // After 0.17.1: only how many things are gathered and the address of the page that is up — no item, no file path.
-  gallery: galleryWire(await read($, gallery)),
+  // After 0.23.0: a row for each gallery too (its name, its state, its page's address).
+  gallery: await read($, gallery),
   // After 0.20.2: the version row as it stands here — a viewer draws it and its buttons act on this session.
   version: versionWire(await read($, versions), await read($, updateRun)),
   gearRuns: await read($, gearRuns).then(all => Object.fromEntries(Object.entries(all).map(([name, run]) => [name, { ...run, tail: wireTail(run.tail) }]))),
@@ -2374,7 +2596,9 @@ const doAct = async ($: Api, act: Exclude<MirrorAct, { do: 'fill' }>, address: s
       return setLang($, act.to)
     // only publishes the page: the app that shows it is the viewer's own
     case 'galleryOpen':
-      return void (await runGallery($))
+      return void (await runGallery($, true, true))
+    case 'reviewMode':
+      return shot.hasReview && reviewModeOf(shot.settingsText) !== act.to ? switchReview($, act.to) : undefined
     case 'variants':
       return shot.hasVariants ? switchVariants($, variantsArgs(act.to)) : undefined
     case 'gearAsk':
@@ -2960,6 +3184,8 @@ export const register: Register = on => {
     // Where SCV is installed is found anew at every start: a reload after an update keeps this session's values,
     // and the folder kept from before the update would go on naming the old version. Not found: the kept one stays.
     const installed = await findCore($, project).catch(() => null)
+    // … and whether that install makes review material is looked up anew too
+    reviewSeen.core = null
     await update($, snapshot, value => ({ ...value, cwd: project, root, core: installed ?? value.core }))
     const kept = await $.store.get(runsKey(project)).catch(() => undefined)
     if (Array.isArray(kept)) await update($, runs, () => kept as TestRun[])
@@ -3003,6 +3229,9 @@ export const register: Register = on => {
     await update($, updateRun, () => NO_UPDATE_RUN)
     await syncGallery($).catch(() => undefined)
     galleryToolSeen.isMissing = false
+    // a new session tries the publishing tool itself again
+    galleryRoute.isDirect = true
+    galleryRoute.canPublish = true
     await dropKeptMissingTool($).catch(() => undefined)
     await checkGalleryTool($).catch(() => undefined)
     await readVersionsNow($).catch(() => undefined)
@@ -3261,7 +3490,7 @@ export const register: Register = on => {
         lightRun.pending = false
         lightRun.isClearing = false
       })
-      .then(async () => (lightRun.pending || lightRun.isClearing || (await read($, mirror)) ? undefined : refreshGallery($)))
+      .then(async () => (lightRun.pending || lightRun.isClearing || (await read($, mirror)) ? undefined : refreshGallery($, true)))
       .catch(() => undefined)
 
     return ended
@@ -3334,8 +3563,13 @@ export const register: Register = on => {
 
   // The mod's own phone notification asks no permission; the person's calls to it are judged as ever.
   on('tool.check', { tool: 'PushNotification' }, ($, e, next) => (isOwnCall(next.origin) ? { decision: 'allow' as const } : next(e)))
-  // The gallery's page is published by the mod's own call of the publishing tool.
+  // The gallery's page is shown inside the app, and published, by the mod's own calls: the tool that opens a page,
+  // the one that publishes from files, and the two that only read (a page's live version, the list of pages).
+  // Claude's own calls of them are judged as ever.
   on('tool.check', { tool: ARTIFACT_TOOL }, ($, e, next) => (isOwnCall(next.origin) ? { decision: 'allow' as const } : next(e)))
+  on('tool.check', { tool: PUBLISH_TOOL }, ($, e, next) => (isOwnCall(next.origin) ? { decision: 'allow' as const } : next(e)))
+  on('tool.check', { tool: ARTIFACT_GET_TOOL }, ($, e, next) => (isOwnCall(next.origin) ? { decision: 'allow' as const } : next(e)))
+  on('tool.check', { tool: ARTIFACT_LIST_TOOL }, ($, e, next) => (isOwnCall(next.origin) ? { decision: 'allow' as const } : next(e)))
 
   // The mod's own look at the terminal's tabs when a turn ends (it runs nothing) asks no permission; the model's is judged as ever.
   on('tool.check', { tool: TABS_TOOL }, ($, e, next) => (isOwnCall(next.origin) ? { decision: 'allow' as const } : next(e)))
@@ -3464,8 +3698,12 @@ export const register: Register = on => {
     const input = e as unknown as Record<string, unknown>
     const shot = await read($, snapshot)
     const paths = Array.isArray(input.evidence) ? input.evidence.filter((one): one is string => typeof one === 'string' && one.trim() !== '') : []
-    const judged = judgeCard({ goal: input.goal, notDoing: input.not_doing, check: input.check, paths }, await fileFacts($, shot.cwd, paths), await $.clock.now())
+    const at = await $.clock.now()
+    const judged = judgeCard({ goal: input.goal, notDoing: input.not_doing, check: input.check, paths }, await fileFacts($, shot.cwd, paths), at)
     await update($, cardExtra, () => (judged.extra.lines.length + judged.extra.files.length > 0 ? judged.extra : null))
+    // the files the card took as evidence go into the project's gallery, under the card's goal
+    const caption = typeof input.goal === 'string' ? cutLine(input.goal.replace(/\s+/g, ' ').trim(), EVIDENCE_CAPTION_ROOM) : ''
+    await gatherGallery($, galleryItemsOf(CARD_TOOL, { evidence: judged.extra.files.map(one => one.path), caption }, at, shot.cwd), at).catch(() => undefined)
 
     return { result: cardAnswer(judged) }
   })
@@ -3538,6 +3776,8 @@ export const register: Register = on => {
     await update($, startedSteps, started => nextStarted(started, asked))
 
     const at = await $.clock.now()
+    // the files a finished step showed as evidence go into the project's gallery, under the step's name
+    if (proof) await gatherGallery($, galleryItemsOf(STEP_TOOL, { evidence: proof.files.map(one => one.path), caption: cutLine(stepName ?? '', EVIDENCE_CAPTION_ROOM) }, at, shot.cwd), at).catch(() => undefined)
 
     return { result: signalAnswer(asked, plan && deriveStages(mergeMarks(plan, kept)).stages, backgroundSteps(kept, asked.plan), quietOpenSteps(kept, me, at).filter(one => one.plan !== asked.plan || one.step !== asked.step)) }
   }))
@@ -3584,12 +3824,12 @@ export const register: Register = on => {
         // A picture the drawing tool drew is kept with its input, to be drawn again after a clear.
         const drawn = visualOf(e.tool, input, at)
         if (drawn) await update($, turnVisuals, list => keepVisual(list, drawn))
-        // What the call drew or sent goes into the project's gallery; a publish of the gallery's page leaves its address.
-        const gathered = galleryItemsOf(e.tool, input, at, (await read($, snapshot)).cwd)
-        await rememberGallery($, gathered, artifactUrlOf(e.tool, input, typeof ran.text === 'string' ? ran.text : JSON.stringify(ran.result ?? ''))).catch(() => undefined)
-        // With a page up, what was just gathered goes up by itself a moment later — not in a session that only mirrors another.
-        if (gathered.length > 0 && (await read($, gallery)).url && !(await read($, mirror)))
-          void Promise.resolve($.clock.after(GALLERY_SETTLE_MS, () => void refreshGallery($).catch(() => undefined))).catch(() => undefined)
+        // What the call drew, sent or published goes into the project's galleries; a publish of a gallery's own page
+        // (Claude's, when the mod asked it to) leaves that page's address, slug and version.
+        const said = toolAnswerText(ran)
+        const published = galleryPublishedOf(e.tool, input, said)
+        if (published) await sawGalleryPublish($, published).catch(() => undefined)
+        await gatherGallery($, galleryItemsOf(e.tool, input, at, (await read($, snapshot)).cwd, said), at)
         const started = jobStartOf(e.tool, input, { result: ran.result, text: ran.text }, at)
         if (started) {
           await update($, jobs, board => applyJobEvent(board, { kind: 'start', job: started }))
@@ -4134,10 +4374,9 @@ export const register: Register = on => {
     const pressVersion = async (press: 'check' | 'update' | 'reload') =>
       mirrored ? void (await pressAct('limits', { do: 'version', press })) : press === 'update' ? pressUpdate($) : press === 'reload' ? pressReload($) : pressCheck($)
     // What the gallery card draws from: this session's own gallery, or (a viewer) what the working session sent of it.
-    const shelf = mirrored ? await read($, hostGallery) : null
-    const own = mirrored ? NO_GALLERY : await read($, gallery)
-    const shelfCount = mirrored ? (shelf?.count ?? 0) : own.items.length
-    const shelfUrl = mirrored ? shelf?.url : own.url
+    const shelf: GalleryWire = (mirrored ? await read($, hostGallery) : await read($, gallery)) ?? NO_GALLERY_WIRE
+    const galleryCount = shelf.count
+    const shelfUrl = shelf.url
     const shelfFail = mirrored ? null : await read($, galleryFail)
     const openFail = await read($, galleryOpenFail)
     // a viewer's publish press goes to the working session, and only to one that says it takes it
@@ -4146,7 +4385,12 @@ export const register: Register = on => {
     // the tool for it, and until the app refused once), and elsewhere a link the surface opens on the device it is
     // pressed on; Claude is asked nothing.
     const hasOpenTool = await read($, galleryOpenTool)
-    const shelfControl = galleryControl({ surface: e.surface, url: shelfUrl, count: shelfCount, hasLink: Boolean(Link), hasControls, hasOpenTool, isOpenRefused: openFail !== null })
+    const controlOf = (url: string | null, count: number) => galleryControl({ surface: e.surface, url, count, hasLink: Boolean(Link), hasControls, hasOpenTool, isOpenRefused: openFail !== null })
+    const shelfControl = controlOf(shelfUrl, galleryCount)
+    // The galleries by name, newest first — the newest few, then how many more. A name opens that gallery's page the
+    // way "크게 보기" opens the current one's (a button that shows it inside the app, or a link); one whose page is
+    // not up is its name alone.
+    const shelfRows = galleryRowsShown(shelf.rows)
     const folder = shot.root ? shortPath(shot.root, where.home) : null
     const branchLabel = where.branch ? (where.branch.isBranch ? where.branch.name : `${where.branch.name} (브랜치 없음)`) : null
     // The language row (after 0.6.2), last in the card: the project's SCV language, picked from the languages the
@@ -4220,14 +4464,33 @@ export const register: Register = on => {
           ]
         : []
 
+    // One gallery's row: its name — pressed, its page opens — and its state.
+    const galleryRow = (row: GalleryRow, index: number) => {
+      const control = row.url ? controlOf(row.url, 1) : { kind: 'none' as const }
+
+      return (
+        <Box key={`gallery-row-box-${index}`} flexDirection="row" gap={1} alignItems="center">
+          {control.kind === 'open' ? (
+            <Button key={`gallery-row-${index}`} label={row.name} onPress={() => void openGalleryInApp($, control.url).catch(() => undefined)} />
+          ) : control.kind === 'link' && Link ? (
+            <Link href={control.href} label={row.name} />
+          ) : (
+            <Text>{row.name}</Text>
+          )}
+          <Text dimColor>{row.state}</Text>
+        </Box>
+      )
+    }
+
     // The gallery: how many things are gathered and the one control that opens its page — a link once the page is up,
-    // before that a button that publishes it. No row per thing: the page shows them. No card with nothing gathered.
+    // before that a button that publishes it — then the galleries by name. No row per thing: the page shows them.
+    // No card with nothing gathered.
     const galleryCard = () =>
-      shelfCount > 0
+      galleryCount > 0
         ? card(
             <Box flexDirection="column">
               <Box flexDirection="row" gap={1} alignItems="center">
-                <Text bold>{`갤러리 · ${shelfCount}`}</Text>
+                <Text bold>{`갤러리 · ${galleryCount}`}</Text>
                 {shelfControl.kind === 'open' ? (
                   <Button key="gallery-open" label="크게 보기" onPress={() => void (mirrored ? openGalleryInApp($, shelfControl.url) : pressGallery($, e.surface)).catch(() => undefined)} />
                 ) : shelfControl.kind === 'link' && Link ? (
@@ -4236,6 +4499,8 @@ export const register: Register = on => {
                   <Button key="gallery-open" label="크게 보기" onPress={() => void (mirrored ? pressAct('limits', { do: 'galleryOpen' }) : pressGallery($, e.surface)).catch(() => undefined)} />
                 ) : null}
               </Box>
+              {shelfRows.rows.map(galleryRow)}
+              {shelfRows.more > 0 ? <Text dimColor>{`외 ${shelfRows.more}개`}</Text> : null}
               {shelfFail ? <Text dimColor>{`올리지 못함 — ${shelfFail}`}</Text> : null}
               {openFail ? <Text dimColor>{`앱에서 열지 못함 — ${openFail}`}</Text> : null}
             </Box>,
@@ -4372,7 +4637,35 @@ export const register: Register = on => {
       const act = variantsAct(args)
       if (act) await pressAct('askMode', act)
     }
-    // One card for the two switches, a line each, and under them what the last press said. The gears card below has
+    // The review row (검토 자료): which review material SCV makes — none, the flow picture before building, or that
+    // and the replay screen after. Three buttons with the chosen one pressed, and one line that says what the chosen
+    // value does. Only where the installed SCV makes review material; a viewer's press goes to the working session,
+    // and only to one that takes it — elsewhere the row says the value with no button.
+    const review = shot.hasReview ? reviewModeRow(shot.settingsText) : null
+    const canPickReview = hasControls && Boolean(shot.core) && (!mirrored || (await read($, hostActs)) >= MIRROR_ACTS_REVIEW)
+    const pressReview = async (to: ReviewMode) => {
+      if (!review || to === review.mode) return
+      if (!mirrored) return switchReview($, to)
+      await pressAct('askMode', { do: 'reviewMode', to })
+    }
+    const reviewRows = () =>
+      review
+        ? [
+            <Box key="review-row" flexDirection="row" justifyContent="space-between" alignItems="center">
+              <Text>{review.title}</Text>
+              <Box flexDirection="row" gap={1}>
+                {canPickReview
+                  ? review.buttons.map(one => (
+                      <Button key={one.key} label={one.label} {...(one.isPressed ? { variant: 'primary' as const } : {})} onPress={() => void pressReview(one.to).catch(() => undefined)} />
+                    ))
+                  : [<Text key="review-value" dimColor>{review.label}</Text>]}
+              </Box>
+            </Box>,
+            <Text key="review-note" dimColor>{review.note}</Text>,
+          ]
+        : []
+
+    // One card for the switches, a line each, and under them what the last press said. The gears card below has
     // its own note: a switch never speaks there.
     const switchCard = () =>
       card(
@@ -4391,6 +4684,7 @@ export const register: Register = on => {
               ))}
             </Box>
           </Box>
+          {reviewRows()}
           {switchMessage ? <Text dimColor>{switchMessage}</Text> : null}
           {sentNote('askMode')}
         </Box>,

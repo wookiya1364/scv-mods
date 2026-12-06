@@ -203,6 +203,8 @@ export type Snapshot = {
   gearActs?: string[]
   // Whether the installed SCV has scripts/variants.sh (the variants switch command).
   hasVariants?: boolean
+  // Whether the installed SCV has scripts/flow.sh (the review material: a flow picture before, a replay screen after).
+  hasReview?: boolean
 }
 
 // One gear run's state folder as read (scv/journal/.gear-run/<token>/): the texts of its files — the gear's name,
@@ -317,11 +319,12 @@ declare module 'claude-code' {
       langNote: string | null
       talks: { user: string; answer: string; visuals?: { tool: string; input: { title: string; widget_code: string; loading_messages: string[] }; title: string; size: number; at: number }[] }[]
       turnVisuals: { tool: string; input: { title: string; widget_code: string; loading_messages: string[] }; title: string; size: number; at: number }[]
-      gallery: { items: ({ kind: 'picture'; key: string; title: string; at: number; code: string } | { kind: 'image' | 'video' | 'audio'; key: string; title: string; at: number; path: string })[]; url?: string; up?: string }
+      // what the gallery card draws of the project's galleries: how many things, the current page's address, a row per gallery
+      galleryShown: { count: number; url: string | null; rows: { name: string; kind: 'now' | 'full' | 'moved'; state: string; url: string | null }[] }
       galleryFail: string | null
       galleryOpenFail: string | null
       galleryOpenTool: boolean
-      hostGallery: { count: number; url: string | null } | null
+      hostGallery: { count: number; url: string | null; rows: { name: string; kind: 'now' | 'full' | 'moved'; state: string; url: string | null }[] } | null
       hostVersion: {
         versions: { scv: { now: string | null; latest: string | null }; panel: { now: string | null; latest: string | null }; checkedAt: number }
         run: { state: 'idle' | 'checking' | 'updating' | 'reloading' | 'updated'; note: string | null }

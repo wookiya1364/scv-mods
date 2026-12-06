@@ -2526,6 +2526,7 @@ export type MirrorAct =
   | { do: 'variants'; to: 'on' | 'off' | number }
   | { do: 'gearAsk'; name: string; to: 'ask' | 'none' }
   | { do: 'version'; press: 'check' | 'update' | 'reload' }
+  | { do: 'reviewMode'; to: ReviewMode }
 
 // The acts a working session of this version takes; it says so in its state (`acts`). A viewer shows its controls
 // only for a host that says at least MIRROR_ACTS_MIN (1 would be the fill act alone — a host that takes only that
@@ -2535,14 +2536,16 @@ export type MirrorAct =
 // MIRROR_ACTS_GALLERY, and the buttons of the compaction row (compactSwitch · compactMark) only for one that says at
 // least MIRROR_ACTS_COMPACT.
 // The variants buttons, a gear's confirmation switch and the version row with its two buttons (variants · gearAsk ·
-// version) only for one that says at least MIRROR_ACTS_SWITCHES.
-export const MIRROR_ACTS = 7
+// version) only for one that says at least MIRROR_ACTS_SWITCHES, and the three buttons of the review row (reviewMode)
+// only for one that says at least MIRROR_ACTS_REVIEW.
+export const MIRROR_ACTS = 8
 export const MIRROR_ACTS_MIN = 2
 export const MIRROR_ACTS_LANG = 3
 export const MIRROR_ACTS_RUNS = 4
 export const MIRROR_ACTS_GALLERY = 5
 export const MIRROR_ACTS_COMPACT = 6
 export const MIRROR_ACTS_SWITCHES = 7
+export const MIRROR_ACTS_REVIEW = 8
 
 export type MirrorMessage =
   | { kind: 'hello'; address: string }
@@ -2651,6 +2654,8 @@ export const parseAct = (json: string): MirrorAct | null => {
       return gear && (act.to === 'ask' || act.to === 'none') ? { do: 'gearAsk', name: gear, to: act.to } : null
     case 'version':
       return act.press === 'check' || act.press === 'update' || act.press === 'reload' ? { do: 'version', press: act.press } : null
+    case 'reviewMode':
+      return isReviewMode(act.to) ? { do: 'reviewMode', to: act.to } : null
     default:
       return null
   }
@@ -2708,6 +2713,8 @@ export const actLabel = (act: MirrorAct, language: string | null = null): string
       return `기어 묻기 → ${act.to === 'ask' ? '켬' : '끔'} — ${act.name}`
     case 'version':
       return act.press === 'check' ? '버전 — 새 판 확인' : act.press === 'update' ? '버전 — 업데이트' : '버전 — 새로고침'
+    case 'reviewMode':
+      return `검토 자료 → ${reviewModeRow(JSON.stringify({ [REVIEW_KEY]: act.to })).label}`
   }
 }
 
@@ -3074,6 +3081,53 @@ export const variantsAct = (args: readonly string[]): Extract<MirrorAct, { do: '
   return count !== null && count >= VARIANT_MIN && count <= VARIANT_MAX ? { do: 'variants', to: count } : null
 }
 export const variantsArgs = (to: 'on' | 'off' | number): string[] => (typeof to === 'number' ? ['count', String(to)] : [to])
+
+// ── review material (검토 자료: 만들기 전 흐름 그림 · 만든 뒤 재생 화면) ─────────────
+
+export const REVIEW_KEY = 'SCV_REVIEW_VISUAL'
+export type ReviewMode = 'off' | 'flow' | 'replay'
+export const REVIEW_MODES: readonly ReviewMode[] = ['off', 'flow', 'replay']
+const REVIEW_TEXT: Record<ReviewMode, { label: string; note: string }> = {
+  off: { label: '끔', note: '검토 자료를 만들지 않습니다.' },
+  flow: { label: '흐름 그림', note: '만들기 전 흐름 그림만 꼭 만듭니다.' },
+  replay: { label: '흐름 그림 + 재생', note: '만들기 전 흐름 그림과 만든 뒤 재생 화면을 둘 다 꼭 만듭니다.' },
+}
+
+// Whether a value is one of the three review modes.
+export const isReviewMode = (value: unknown): value is ReviewMode => value === 'off' || value === 'flow' || value === 'replay'
+
+// The project's review mode from its settings text: off · flow · replay. A key that is missing, a value SCV does not
+// know and a text that cannot be read are all replay — the default, as SCV itself reads it.
+export const reviewModeOf = (settingsText: string | null | undefined): ReviewMode => {
+  if (!settingsText) return 'replay'
+  try {
+    const value = (JSON.parse(settingsText) as Record<string, unknown> | null)?.[REVIEW_KEY]
+    const word = typeof value === 'string' ? value.trim().toLowerCase() : ''
+
+    return isReviewMode(word) ? word : 'replay'
+  } catch {
+    return 'replay'
+  }
+}
+
+export type ReviewButton = { key: string; to: ReviewMode; label: string; isPressed: boolean }
+
+// The review row of the settings card: its title, the three values as buttons with the chosen one pressed, and the
+// one line that says what the chosen value makes SCV do.
+export const reviewModeRow = (settingsText: string | null | undefined): { title: string; mode: ReviewMode; label: string; buttons: ReviewButton[]; note: string } => {
+  const mode = reviewModeOf(settingsText)
+
+  return {
+    title: '검토 자료',
+    mode,
+    label: REVIEW_TEXT[mode].label,
+    buttons: REVIEW_MODES.map(to => ({ key: `review-${to}`, to, label: REVIEW_TEXT[to].label, isPressed: to === mode })),
+    note: REVIEW_TEXT[mode].note,
+  }
+}
+
+// The command that writes the review mode into the project's settings: SCV's own settings command, one key.
+export const reviewSaveArgv = (core: string, to: ReviewMode): string[] => ['bash', `${core}/scripts/settings-set.sh`, `${REVIEW_KEY}=${to}`]
 
 // One check-result line of a plan's fan-out/fan-out.rows, as core writes it: fields split by \x1f — name · approach ·
 // exit code · reason · … (more fields only when present). A line with no name is skipped; exit code 0 passes.
@@ -4965,17 +5019,27 @@ export const nowText = (view: NowView): string =>
 // The pictures drawn with the drawing tool and the picture, video and sound files sent to the person leave the screen
 // when the conversation is cleared. The pane keeps them by project, shows the newest in a row of its own, and builds a
 // page of them that Claude publishes as a private link — the phone draws no pane, and opens that link.
-export type GalleryFileKind = 'image' | 'video' | 'audio'
-export type GalleryKind = 'picture' | GalleryFileKind
-// key: what makes two items one thing — a picture's title and code, a file's full path.
+// page: an html file (a flow picture, a replay screen) shown in a frame from beside the gallery's page.
+export type GalleryFileKind = 'image' | 'video' | 'audio' | 'page'
+// link: an artifact Claude itself published — only its address is kept.
+export type GalleryKind = 'picture' | GalleryFileKind | 'link'
+// key: what makes two items one thing — a picture's title and code, a file's full path, a link's address.
+// size: a file's size in bytes as it was when gathered, where the file was there to measure.
 export type GalleryItem =
   | { kind: 'picture'; key: string; title: string; at: number; code: string }
-  | { kind: GalleryFileKind; key: string; title: string; at: number; path: string }
-// url: where the page was last published; the next publish goes to the same address.
+  | { kind: GalleryFileKind; key: string; title: string; at: number; path: string; size?: number }
+  | { kind: 'link'; key: string; title: string; at: number; url: string }
 // url: where the gallery's page went up. up: the mark of what it went up with — a gallery with another mark holds
-// something the page that is up does not.
-export type Gallery = { items: GalleryItem[]; url?: string; up?: string }
+// something the page that is up does not. name: the gallery's own name, the title its page goes up under. slug ·
+// version: what the publishing tool calls the page and the version of it that is up — the next publish names both.
+// upName: the title the page is up under (another one than `name` is sent with the next publish). asked: the mark
+// of what Claude was last asked to publish, where the mod cannot publish itself. closed: a gallery nothing is added
+// to any more — full, or (moved) an address from before the tool changed, kept so the link is not lost.
+export type Gallery = { items: GalleryItem[]; url?: string; up?: string; name?: string; slug?: string; version?: string; upName?: string; asked?: string; closed?: 'full' | 'moved' }
 export const NO_GALLERY: Gallery = { items: [] }
+// The project's galleries: the one things are added to now, and the closed ones, oldest first, kept as they are.
+export type GalleryShelf = { now: Gallery; closed: Gallery[] }
+export const NO_SHELF: GalleryShelf = { now: NO_GALLERY, closed: [] }
 export const GALLERY_ROOM = 60
 export const GALLERY_CODE_ROOM = 1_500_000
 export const GALLERY_FILE_LIMIT = 15 * 1024 * 1024
@@ -4983,14 +5047,24 @@ export const GALLERY_TOTAL_LIMIT = 60 * 1024 * 1024
 export const GALLERY_COMMAND = 'scv-gallery'
 export const GALLERY_DIR = 'scv/.gallery'
 export const GALLERY_PAGE = `${GALLERY_DIR}/index.html`
+export const GALLERY_TITLE = 'SCV 갤러리'
 export const SEND_TOOL = 'SendUserFile'
+// The tool that showed a page inside the app before the publishing tools changed (2026-12-06): only its open
+// action is still asked for, and a session without it draws a link instead.
 export const ARTIFACT_TOOL = 'Artifact'
+// The tools that publish and read artifacts since then.
+export const PUBLISH_TOOL = 'mcp__claude-artifacts__publish_files'
+export const ARTIFACT_GET_TOOL = 'mcp__claude-artifacts__get_artifact'
+export const ARTIFACT_LIST_TOOL = 'mcp__claude-artifacts__list_artifacts'
+const ARTIFACT_SERVER = 'mcp__claude-artifacts__'
+const ARTIFACT_WRITE_TOOLS: readonly string[] = [PUBLISH_TOOL, `${ARTIFACT_SERVER}publish_version`, `${ARTIFACT_SERVER}edit_version`]
 export const galleryKey = (cwd: string) => `scv-dashboard:gallery:${cwd}`
 
 const MEDIA_KINDS: Record<string, GalleryFileKind> = {
   png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', webp: 'image', svg: 'image',
   mp4: 'video', webm: 'video', mov: 'video', m4v: 'video',
   mp3: 'audio', wav: 'audio', m4a: 'audio', ogg: 'audio', aac: 'audio', flac: 'audio',
+  html: 'page', htm: 'page',
 }
 const galleryBaseName = (path: string) => path.split('/').pop() ?? path
 
@@ -5019,23 +5093,155 @@ const markOf = (text: string): string => {
   return mark.toString(36)
 }
 
-// One tool call as gallery items: a picture the drawing tool drew, or the picture, video and sound files a send-file
-// call carried (a path not from the root is under `cwd`). Any other call, and any other file: none.
-export const galleryItemsOf = (tool: string, input: Record<string, unknown>, at: number, cwd: string): GalleryItem[] => {
+// The files a step signal or a question card carried as evidence, each with the words sent along (`caption`: the
+// step's name or the card's goal, where the caller put one in); none for any other tool.
+export const evidenceFilesOf = (tool: string, input: Record<string, unknown>): { path: string; caption: string }[] => {
+  if (tool !== STEP_TOOL && tool !== CARD_TOOL) return []
+  const caption = typeof input.caption === 'string' ? input.caption.trim() : ''
+  const files = Array.isArray(input.evidence) ? input.evidence : []
+
+  return files.filter((one): one is string => typeof one === 'string' && one.trim() !== '').map(path => ({ path: path.trim(), caption }))
+}
+
+const ARTIFACT_URL = /https:\/\/claude\.ai\/[^\s"'<>)\\]*artifact[^\s"'<>)\\]*/
+
+// What an artifact tool's answer says of the page: its address, and what the tool calls it (slug), the version that
+// is up and its title, where the answer names them.
+export type ArtifactSaid = { url?: string; slug?: string; version?: string; title?: string }
+// The version an answer names: under `version`, else `version_id` or `versionId` (the tool's own words call it a
+// "version id"; which key a publish answers with was not seen when this was written) — a text, or a number as text.
+const artifactVersion = (one: Record<string, unknown>): string | null => {
+  const found = [one.version, one.version_id, one.versionId].find(value => (typeof value === 'string' && value !== '') || typeof value === 'number')
+
+  return found === undefined ? null : String(found)
+}
+const artifactFields = (one: Record<string, unknown>): ArtifactSaid => ({
+  ...(typeof one.url === 'string' && one.url.startsWith('https://') ? { url: one.url } : {}),
+  ...(typeof one.slug === 'string' && one.slug !== '' ? { slug: one.slug } : {}),
+  ...(artifactVersion(one) === null ? {} : { version: artifactVersion(one) as string }),
+  ...(typeof one.title === 'string' && one.title.trim() !== '' ? { title: one.title.trim() } : {}),
+})
+// Every record of an answer that names a page (by its address or its slug): the answer's own JSON, JSON kept as a
+// text inside it (a tool result's content blocks), and lists of either.
+const artifactRecords = (value: unknown, depth = 0): Record<string, unknown>[] => {
+  if (depth > 5) return []
+  if (typeof value === 'string') {
+    const text = value.trim()
+    if (!/^[[{]/.test(text)) return []
+    try {
+      return artifactRecords(JSON.parse(text) as unknown, depth + 1)
+    } catch {
+      return []
+    }
+  }
+  if (Array.isArray(value)) return value.flatMap(one => artifactRecords(one, depth + 1))
+  if (!isRecord(value)) return []
+  if (typeof value.url === 'string' || typeof value.slug === 'string') return [value]
+
+  return Object.values(value).flatMap(one => artifactRecords(one, depth + 1))
+}
+// An answer's text as records: the whole of it as JSON, else the JSON inside other words.
+const artifactAnswer = (answer: string): Record<string, unknown>[] => {
+  const whole = artifactRecords(answer)
+  if (whole.length > 0) return whole
+  const from = answer.search(/[[{]/)
+  const to = Math.max(answer.lastIndexOf('}'), answer.lastIndexOf(']'))
+
+  return from >= 0 && to > from ? artifactRecords(answer.slice(from, to + 1)) : []
+}
+// What a publish, an edit or a read of one artifact answered: the first page its JSON names, else an address found
+// in its words alone; nothing for an answer that names no page.
+export const artifactSaid = (answer: string): ArtifactSaid => {
+  const found = artifactAnswer(answer)[0]
+  if (found) return artifactFields(found)
+  const url = answer.match(ARTIFACT_URL)?.[0]
+
+  return url ? { url } : {}
+}
+
+// The page file of a gallery inside the project's gallery folder: the current one's, or a closed one's by its place
+// among the closed (each has a file of its own, so two that go up after each other never share one).
+export const galleryPageFile = (place: 'now' | number): string => (place === 'now' ? GALLERY_PAGE : `${GALLERY_DIR}/closed-${place}/index.html`)
+const GALLERY_PAGE_FILE = /(?:^|\/)scv\/\.gallery\/(?:closed-(\d+)\/)?index\.html$/
+
+// A publish of a gallery's own page — the mod's call, or Claude's when the mod asked it to: which gallery (the
+// current one, or a closed one by its place), what the answer says of the page, and the title the call sent. null
+// for any other call, and for an answer with no address.
+export type GalleryPublishSeen = { place: 'now' | number; said: ArtifactSaid & { url: string }; slug?: string; title?: string }
+export const galleryPublishedOf = (tool: string, input: Record<string, unknown>, answer: string): GalleryPublishSeen | null => {
+  if (tool !== PUBLISH_TOOL) return null
+  const files = Array.isArray(input.files) ? input.files : []
+  const page = files.flatMap(one => (isRecord(one) && one.as === 'index.html' && typeof one.path === 'string' ? [one.path.match(GALLERY_PAGE_FILE)] : [])).find(found => found !== null)
+  if (!page) return null
+  const said = artifactSaid(answer)
+  if (!said.url) return null
+
+  return {
+    place: page[1] === undefined ? 'now' : Number(page[1]),
+    said: { ...said, url: said.url },
+    ...(typeof input.slug === 'string' && input.slug !== '' ? { slug: input.slug } : {}),
+    ...(typeof input.title === 'string' && input.title !== '' ? { title: input.title } : {}),
+  }
+}
+
+// The name of the gallery a seen publish belongs to: the one the call named by its slug, else by its title (a
+// first publish goes up under the gallery's name), else the one whose page file it sent. null: none of the shelf's.
+export const publishedName = (shelf: GalleryShelf, seen: GalleryPublishSeen): string | null => {
+  const all = [shelf.now, ...shelf.closed]
+  const bySlug = seen.slug ? all.find(one => one.slug === seen.slug) : undefined
+  const byTitle = seen.title ? all.find(one => one.name === seen.title) : undefined
+  const byPlace = seen.place === 'now' ? shelf.now : shelf.closed[seen.place]
+
+  return (bySlug ?? byTitle ?? byPlace)?.name ?? null
+}
+
+// The shelf after a publish of one gallery's page was seen to go up: that gallery keeps the page's address, what
+// the tool calls it and the version that is up, the title it is up under, and — as what is up — the mark of what
+// was sent (`mark`; absent: the mark of what Claude was asked to publish).
+export const shelfPublished = (shelf: GalleryShelf, name: string, said: ArtifactSaid & { url: string }, sent: { mark?: string; title?: string }): GalleryShelf =>
+  shelfWith(shelf, name, gallery => {
+    const { asked, ...rest } = gallery
+    const up = sent.mark ?? asked ?? gallery.up
+    const upName = sent.title ?? said.title ?? gallery.upName
+
+    return { ...rest, url: said.url, ...(said.slug ? { slug: said.slug } : {}), ...(said.version ? { version: said.version } : {}), ...(up ? { up } : {}), ...(upName ? { upName } : {}) }
+  })
+
+// An artifact Claude itself put up, as a gallery item: a publish or an edit whose answer names the page's address
+// (titled as the answer says, else as the call did). null for any other call, for a publish of a gallery's own
+// page, and for an answer with no address.
+const artifactLinkOf = (tool: string, input: Record<string, unknown>, answer: string, at: number): GalleryItem | null => {
+  if (!ARTIFACT_WRITE_TOOLS.includes(tool)) return null
+  const files = Array.isArray(input.files) ? input.files : []
+  if (files.some(one => isRecord(one) && typeof one.path === 'string' && GALLERY_PAGE_FILE.test(one.path))) return null
+  const said = artifactSaid(answer)
+  if (!said.url) return null
+
+  return { kind: 'link', key: `l:${said.url}`, title: said.title ?? (typeof input.title === 'string' && input.title.trim() !== '' ? input.title.trim() : said.url), at, url: said.url }
+}
+
+// One tool call as gallery items: a picture the drawing tool drew; the picture, video, sound and page files a
+// send-file call carried, or a step signal or a question card named as evidence (a path not from the root is under
+// `cwd`; the same file named twice is one item); or the address of an artifact Claude published (`answer`: what the
+// tool answered). Any other call, and any other file: none.
+export const galleryItemsOf = (tool: string, input: Record<string, unknown>, at: number, cwd: string, answer = ''): GalleryItem[] => {
   const drawn = visualOf(tool, input, at)
   if (drawn) return [{ kind: 'picture', key: `p:${drawn.title}:${markOf(drawn.input.widget_code)}`, title: drawn.title.replace(/_/g, ' '), at, code: drawn.input.widget_code }]
-  const kept = sentFilesOf(tool, input).flatMap(one => {
+  const link = artifactLinkOf(tool, input, answer, at)
+  if (link) return [link]
+  const kept = [...sentFilesOf(tool, input), ...evidenceFilesOf(tool, input)].flatMap(one => {
     const kind = mediaKindOf(one.path)
 
     return kind ? [{ ...one, kind }] : []
   })
-
-  return kept.map(one => {
+  const items = kept.map((one): GalleryItem => {
     const full = one.path.startsWith('/') ? one.path : `${cwd ? `${cwd}/` : ''}${one.path}`
     const name = galleryBaseName(one.path)
 
     return { kind: one.kind, key: `f:${full}`, title: one.caption === '' ? name : kept.length > 1 ? `${one.caption} · ${name}` : one.caption, at, path: full }
   })
+
+  return [...new Map(items.map(one => [one.key, one])).values()]
 }
 
 // The gallery with new items in: the same thing is kept once, as its newest; over the room the oldest leave, and over
@@ -5061,33 +5267,164 @@ const isGalleryItem = (one: unknown): one is GalleryItem => {
   const item = (one ?? {}) as Record<string, unknown>
   if (typeof item.key !== 'string' || typeof item.title !== 'string' || typeof item.at !== 'number') return false
   if (item.kind === 'picture') return typeof item.code === 'string' && item.code !== ''
+  if (item.kind === 'link') return typeof item.url === 'string' && item.url.startsWith('https://')
 
-  return (item.kind === 'image' || item.kind === 'video' || item.kind === 'audio') && typeof item.path === 'string' && item.path !== ''
+  return (item.kind === 'image' || item.kind === 'video' || item.kind === 'audio' || item.kind === 'page') && typeof item.path === 'string' && item.path !== ''
 }
 
-// What the store holds, as a gallery: items of another shape are left out, and anything else is an empty gallery.
+const GALLERY_TEXT_FIELDS = ['url', 'up', 'name', 'slug', 'version', 'upName', 'asked'] as const
+
+// What the store holds, as one gallery: items of another shape are left out, a field of another shape is dropped,
+// and anything else is an empty gallery.
 export const parseGallery = (kept: unknown): Gallery => {
-  const one = (kept ?? {}) as { items?: unknown; url?: unknown; up?: unknown }
+  const one = (kept ?? {}) as Record<string, unknown>
   const items = Array.isArray(one.items) ? one.items.filter(isGalleryItem) : []
-  const up = typeof one.up === 'string' && one.up !== '' ? { up: one.up } : {}
+  const texts = Object.fromEntries(GALLERY_TEXT_FIELDS.flatMap(field => (typeof one[field] === 'string' && one[field] !== '' ? [[field, one[field]]] : []))) as Partial<Record<(typeof GALLERY_TEXT_FIELDS)[number], string>>
 
-  return typeof one.url === 'string' && one.url !== '' ? { items, url: one.url, ...up } : { items, ...up }
+  return { items, ...texts, ...(one.closed === 'full' || one.closed === 'moved' ? { closed: one.closed } : {}) }
 }
+
+// What the store holds, as the project's galleries. The value is the current gallery itself with the closed ones
+// under `closed` — so a value from before there was a shelf (one gallery, nothing closed) reads as a shelf of one
+// with nothing lost.
+export const parseShelf = (kept: unknown): GalleryShelf => {
+  const closed = isRecord(kept) && Array.isArray(kept.closed) ? kept.closed.map(parseGallery).map(one => ({ ...one, closed: one.closed ?? ('full' as const) })) : []
+  const { closed: _closed, ...now } = parseGallery(kept)
+
+  return { now, closed }
+}
+
+// The project's galleries as the store keeps them (what parseShelf reads back).
+export const shelfStored = (shelf: GalleryShelf): Omit<Gallery, 'closed'> & { closed: Gallery[] } => ({ ...shelf.now, closed: shelf.closed })
+
+// How many things the project's galleries hold together.
+export const shelfCount = (shelf: GalleryShelf): number => [shelf.now, ...shelf.closed].reduce((sum, one) => sum + one.items.length, 0)
 
 // The mark of what a gallery holds: one text for its things and when each was made, so the same picture drawn again
 // later changes it too.
-const galleryMark = (gallery: Gallery): string => markOf(gallery.items.map(one => `${one.key}@${one.at}`).join('|'))
+export const galleryMark = (gallery: Gallery): string => markOf(gallery.items.map(one => `${one.key}@${one.at}`).join('|'))
 
 // Whether the page that is up misses something: it went up once (there is a link), and the gallery holds something
-// other than what it went up with. With no link nothing is up, so nothing is missed — the first publish is the person's own.
+// other than what it went up with. With no link nothing is up, so nothing is missed.
 export const galleryStale = (gallery: Gallery): boolean => Boolean(gallery.url) && gallery.items.length > 0 && gallery.up !== galleryMark(gallery)
+
+// Whether a gallery's page is to go up when a turn ends: it holds something the page that is up does not — or no
+// page is up yet (the first publish is the mod's own too; a page starts private to its owner).
+export const galleryDue = (gallery: Gallery): boolean => gallery.items.length > 0 && gallery.up !== galleryMark(gallery)
 
 // The gallery marked as going up with everything it holds now.
 export const galleryMarked = (gallery: Gallery): Gallery => ({ ...gallery, up: galleryMark(gallery) })
 
-export const GALLERY_KIND_WORD: Record<GalleryKind, string> = { picture: '그림', image: '그림', video: '영상', audio: '소리' }
+// ── the shelf: a full gallery is closed as it is and a new one opens ──────────────────────────────────────────
+
+// A gallery's name: the title its page goes up under — the project's folder, the day it opened, its number that day.
+export const galleryName = (project: string, yyyymmdd: string, n: number): string => `${GALLERY_TITLE}-${project ? `${project}-` : ''}${yyyymmdd}-v${n}`
+
+// Where a name comes from: the project's folder name, and the person's clock (minutes ahead of UTC) for the day.
+export type GalleryWhere = { project: string; offsetMinutes: number }
+export type GalleryLimits = { room: number; codeRoom: number; totalLimit: number }
+export const GALLERY_LIMITS: GalleryLimits = { room: GALLERY_ROOM, codeRoom: GALLERY_CODE_ROOM, totalLimit: GALLERY_TOTAL_LIMIT }
+
+const galleryStamp = (at: number, offsetMinutes: number): string => new Date(at + offsetMinutes * 60_000).toISOString().slice(0, 10).replace(/-/g, '')
+
+// The next free number for a day among the shelf's names: the first of a day is 1.
+const nextGalleryNumber = (shelf: GalleryShelf, project: string, day: string): number => {
+  const head = galleryName(project, day, 0).slice(0, -1)
+  const used = [shelf.now, ...shelf.closed].flatMap(one => (one.name?.startsWith(head) && /^[0-9]+$/.test(one.name.slice(head.length)) ? [Number(one.name.slice(head.length))] : []))
+
+  return Math.max(0, ...used) + 1
+}
+
+// The shelf with its current gallery named: one that has no name yet (the first one, or one from before galleries
+// had names) is named by the day of its oldest thing — today with nothing in it — and the next free number of that day.
+export const shelfNamed = (shelf: GalleryShelf, now: number, where: GalleryWhere): GalleryShelf => {
+  if (shelf.now.name) return shelf
+  const oldest = shelf.now.items.reduce((first, one) => Math.min(first, one.at), now)
+  const day = galleryStamp(oldest, where.offsetMinutes)
+
+  return { ...shelf, now: { ...shelf.now, name: galleryName(where.project, day, nextGalleryNumber(shelf, where.project, day)) } }
+}
+
+const itemCode = (one: GalleryItem): number => (one.kind === 'picture' ? one.code.length : 0)
+const itemBytes = (one: GalleryItem): number => (one.kind === 'picture' || one.kind === 'link' ? 0 : (one.size ?? 0))
+
+// Whether a gallery has room for one more thing: its count, the code of its pictures and the bytes of its files all
+// stay within their limits with the thing in (a thing it already holds is counted once, as its newest).
+const galleryFits = (gallery: Gallery, item: GalleryItem, limits: GalleryLimits): boolean => {
+  const rest = gallery.items.filter(one => one.key !== item.key)
+  const total = (size: (one: GalleryItem) => number) => rest.reduce((sum, one) => sum + size(one), size(item))
+
+  return rest.length + 1 <= limits.room && total(itemCode) <= limits.codeRoom && total(itemBytes) <= limits.totalLimit
+}
+
+// The shelf with new items in. The same thing is kept once in the current gallery, as its newest. When a thing
+// would take the current gallery past a limit (count, picture code, file bytes), that gallery is closed as it is —
+// nothing leaves it — and a new one opens, named with today's date and the next number of that date; a gallery
+// with nothing in it takes the thing whatever its size. An address that is one of the shelf's own pages is no item.
+export const galleryRoll = (shelf: GalleryShelf, items: readonly GalleryItem[], now: number, where: GalleryWhere, limits: GalleryLimits = GALLERY_LIMITS): GalleryShelf => {
+  const own = new Set([shelf.now, ...shelf.closed].flatMap(one => (one.url ? [one.url] : [])))
+  const fresh = [...new Map(items.filter(one => one.kind !== 'link' || !own.has(one.url)).map(one => [one.key, one])).values()]
+
+  return fresh.reduce((acc, item) => {
+    const named = shelfNamed(acc, now, where)
+    const put = (gallery: Gallery): Gallery => ({ ...gallery, items: [...gallery.items.filter(one => one.key !== item.key), item] })
+    if (named.now.items.length === 0 || galleryFits(named.now, item, limits)) return { ...named, now: put(named.now) }
+    const closed: Gallery[] = [...named.closed, { ...named.now, closed: 'full' }]
+    const day = galleryStamp(now, where.offsetMinutes)
+
+    return { closed, now: { items: [item], name: galleryName(where.project, day, nextGalleryNumber({ now: NO_GALLERY, closed }, where.project, day)) } }
+  }, shelf)
+}
+
+// A gallery without the page it was up at: what it holds and its name stay, the address and all that went with it go.
+export const galleryUnpublished = (gallery: Gallery): Gallery => {
+  const { url: _url, up: _up, slug: _slug, version: _version, upName: _upName, asked: _asked, ...rest } = gallery
+
+  return rest
+}
+
+// The shelf after a gallery's address was left behind (a page put up before the tool changed, which the new tool
+// cannot find): the address stays on the shelf as a closed row of its own, last among the closed, and the gallery
+// — with everything it holds — goes up anew as a page of its own. `name`: the gallery (absent: the current one).
+// A gallery with no address, and a name the shelf does not hold: the shelf as it is.
+export const galleryRehomed = (shelf: GalleryShelf, name: string | undefined = shelf.now.name): GalleryShelf => {
+  const url = (shelf.now.name === name ? shelf.now : shelf.closed.find(one => one.name === name))?.url
+  if (!url) return shelf
+  const left: Gallery = { items: [], url, name: GALLERY_TITLE, closed: 'moved' }
+  if (shelf.now.name === name) return { now: galleryUnpublished(shelf.now), closed: [...shelf.closed, left] }
+
+  return { ...shelf, closed: [...shelf.closed.map(one => (one.name === name && one.closed !== 'moved' ? galleryUnpublished(one) : one)), left] }
+}
+
+// The rows of the gallery card, newest first: each gallery's name, what state it is in — the current one "지금
+// 쌓이는 곳", a full one "가득 참", an address left behind "옛 주소" — and the https address of its page (null: not up).
+export type GalleryRow = { name: string; kind: 'now' | 'full' | 'moved'; state: string; url: string | null }
+const GALLERY_STATE: Record<GalleryRow['kind'], string> = { now: '지금 쌓이는 곳', full: '가득 참', moved: '옛 주소' }
+export const galleryRowOf = (name: string, kind: GalleryRow['kind'], url: string | null): GalleryRow => ({ name, kind, state: GALLERY_STATE[kind], url })
+export const galleryShelf = (shelf: GalleryShelf): GalleryRow[] => [
+  ...(shelf.now.items.length > 0 || shelf.now.url ? [galleryRowOf(shelf.now.name ?? GALLERY_TITLE, 'now', galleryLink(shelf.now.url))] : []),
+  ...[...shelf.closed].reverse().map(one => galleryRowOf(one.name ?? GALLERY_TITLE, one.closed === 'moved' ? 'moved' : 'full', galleryLink(one.url))),
+]
+
+// The galleries whose page is to go up, oldest first, each with its place on the shelf: a closed one that holds
+// something its page does not (it goes up once more, and never after — nothing is added to it), then the current
+// one. isTurnEnd false (a moment after something was gathered, the turn still going): only a page that is up
+// already — a first publish waits for the turn's end.
+export const shelfDue = (shelf: GalleryShelf, isTurnEnd: boolean): { place: 'now' | number; gallery: Gallery }[] => [
+  ...shelf.closed.flatMap((gallery, place) => (gallery.closed !== 'moved' && galleryDue(gallery) && (isTurnEnd || gallery.url) ? [{ place, gallery }] : [])),
+  ...(galleryDue(shelf.now) && (isTurnEnd || shelf.now.url) ? [{ place: 'now' as const, gallery: shelf.now }] : []),
+]
+
+// The shelf with one of its galleries changed, by its name (a name is given once and never to two galleries; a
+// gallery's place changes when it is closed, its name does not). No gallery of that name: the shelf as it is.
+export const shelfWith = (shelf: GalleryShelf, name: string, change: (gallery: Gallery) => Gallery): GalleryShelf =>
+  shelf.now.name === name ? { ...shelf, now: change(shelf.now) } : { ...shelf, closed: shelf.closed.map(one => (one.name === name ? change(one) : one)) }
+
+export const GALLERY_KIND_WORD: Record<GalleryKind, string> = { picture: '그림', image: '그림', video: '영상', audio: '소리', page: '페이지', link: '링크' }
+type GalleryGroup = 'picture' | 'video' | 'audio' | 'page' | 'link'
+const GALLERY_GROUPS: readonly GalleryGroup[] = ['picture', 'video', 'audio', 'page', 'link']
 // The filter an item answers to: a drawn picture and a picture file are both pictures.
-const galleryGroup = (kind: GalleryKind): 'picture' | 'video' | 'audio' => (kind === 'image' ? 'picture' : kind)
+const galleryGroup = (kind: GalleryKind): GalleryGroup => (kind === 'image' ? 'picture' : kind)
 const two = (value: number) => String(value).padStart(2, '0')
 const galleryLocal = (at: number, offsetMinutes: number) => new Date(at + offsetMinutes * 60_000)
 const galleryDay = (at: number, offsetMinutes: number) => galleryLocal(at, offsetMinutes).toISOString().slice(0, 10)
@@ -5120,7 +5457,7 @@ export const galleryPublishFiles = (
     .reverse()
     .reduce<GalleryPublish & { total: number }>(
       (acc, { item, index }) => {
-        if (item.kind === 'picture') return acc
+        if (item.kind === 'picture' || item.kind === 'link') return acc
         const size = sizes[item.path]
         const skip = (why: string) => ({ ...acc, skipped: { ...acc.skipped, [item.key]: why } })
         if (size === null || size === undefined) return skip('파일 없음 — 지워졌거나 옮겨졌습니다')
@@ -5140,15 +5477,19 @@ const galleryEscape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g
 // JSON that can sit inside a script element: no '<' (so nothing closes the element) and no line separators.
 const galleryJson = (value: unknown) => JSON.stringify(value).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')
 
-const GALLERY_ICON: Record<'picture' | 'video' | 'audio', string> = {
+const GALLERY_ICON: Record<GalleryGroup, string> = {
+  page: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M3.5 9h17"/><path d="M7 13h6"/><path d="M7 16h9"/></svg>',
+  link: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>',
   picture: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M7 15.5l3.2-4 2.8 3 2-2.2 2 3.2"/><circle cx="8.6" cy="8.8" r="1.2"/></svg>',
   video: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M10.3 8.6l5 3.4-5 3.4z"/></svg>',
   audio: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 10v4h3l4 3.2V6.8L7.5 10z"/><path d="M15 9.2a4 4 0 0 1 0 5.6"/><path d="M17.6 6.8a7.4 7.4 0 0 1 0 10.4"/></svg>',
 }
 
 // The look of the page: every color is a token with a light and a dark value, and the viewer's own choice wins.
-const GALLERY_LIGHT = '--bg:#f5f4ef;--panel:#ffffff;--fg:#1c1b19;--muted:#6a6862;--line:#dcd9cf;--chip:#ebe9e1;--on:#1c1b19;--on-fg:#ffffff;--picture:#5b43c9;--picture-soft:#ebe7fb;--video:#0a7f79;--video-soft:#dcf1ef;--audio:#b85c09;--audio-soft:#fae8d6'
-const GALLERY_DARK = '--bg:#161614;--panel:#201f1d;--fg:#eeece6;--muted:#a09d95;--line:#35332f;--chip:#2a2926;--on:#eeece6;--on-fg:#161614;--picture:#b3a4f5;--picture-soft:#2c2650;--video:#6fd3cc;--video-soft:#10393a;--audio:#f0aa66;--audio-soft:#40280f'
+const GALLERY_LIGHT =
+  '--bg:#f5f4ef;--panel:#ffffff;--fg:#1c1b19;--muted:#6a6862;--line:#dcd9cf;--chip:#ebe9e1;--on:#1c1b19;--on-fg:#ffffff;--picture:#5b43c9;--picture-soft:#ebe7fb;--video:#0a7f79;--video-soft:#dcf1ef;--audio:#b85c09;--audio-soft:#fae8d6;--page:#1f6fb8;--page-soft:#deebf8;--link:#a93a72;--link-soft:#f8e3ee'
+const GALLERY_DARK =
+  '--bg:#161614;--panel:#201f1d;--fg:#eeece6;--muted:#a09d95;--line:#35332f;--chip:#2a2926;--on:#eeece6;--on-fg:#161614;--picture:#b3a4f5;--picture-soft:#2c2650;--video:#6fd3cc;--video-soft:#10393a;--audio:#f0aa66;--audio-soft:#40280f;--page:#7fb8ee;--page-soft:#122c44;--link:#ef9cc4;--link-soft:#431a2f'
 const GALLERY_STYLE = [
   `:root{${GALLERY_LIGHT};--font:"Inter",system-ui,-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif}`,
   `@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){${GALLERY_DARK};color-scheme:dark}}`,
@@ -5165,13 +5506,15 @@ const GALLERY_STYLE = [
   '.day{display:flex;flex-direction:column;gap:10px}',
   '.day h2{font-size:13px;font-weight:500;color:var(--muted);margin:0}',
   '.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}',
-  '.card{font:inherit;text-align:left;display:flex;flex-direction:column;min-width:0;padding:0;border:1px solid var(--line);border-radius:14px;background:var(--panel);color:var(--fg);overflow:hidden;cursor:pointer}',
+  '.card{font:inherit;text-align:left;display:flex;flex-direction:column;min-width:0;padding:0;border:1px solid var(--line);border-radius:14px;background:var(--panel);color:var(--fg);overflow:hidden;cursor:pointer;text-decoration:none}',
   '.card:hover{border-color:var(--muted)}',
   '.chip:focus-visible,.card:focus-visible,.back:focus-visible{outline:2px solid var(--picture);outline-offset:2px}',
   '.thumb{display:flex;align-items:center;justify-content:center;height:84px}',
   '.thumb.picture{background:var(--picture-soft);color:var(--picture)}',
   '.thumb.video{background:var(--video-soft);color:var(--video)}',
   '.thumb.audio{background:var(--audio-soft);color:var(--audio)}',
+  '.thumb.page{background:var(--page-soft);color:var(--page)}',
+  '.thumb.link{background:var(--link-soft);color:var(--link)}',
   '.thumb img{width:100%;height:84px;object-fit:cover;display:block}',
   '.name{font-size:14px;font-weight:500;padding:8px 10px 0;overflow-wrap:anywhere}',
   '.meta{font-size:12px;color:var(--muted);padding:2px 10px 10px;font-variant-numeric:tabular-nums}',
@@ -5183,7 +5526,8 @@ const GALLERY_STYLE = [
   '#v-body{border:1px solid var(--line);border-radius:14px;background:var(--panel);padding:10px;min-width:0}',
   '.stage{overflow-x:hidden;overflow-y:hidden}',
   '.stage.full{overflow-x:auto}',
-  '#v-body iframe{width:680px;height:320px;border:0;display:block;transform-origin:0 0}',
+  '#v-body .stage iframe{width:680px;height:320px;border:0;display:block;transform-origin:0 0}',
+  '#v-body iframe.page{width:100%;height:78vh;min-height:360px;border:0;display:block;border-radius:8px;background:#ffffff}',
   '.tools{display:flex;gap:8px;flex-wrap:wrap}',
   '#v-body img,#v-body video{max-width:100%;display:block;margin:0 auto;border-radius:8px}',
   '#v-body audio{width:100%}',
@@ -5235,12 +5579,13 @@ const GALLERY_SCRIPT = [
   'var data=JSON.parse(document.getElementById("gallery-data").textContent);',
   'var frames=JSON.parse(document.getElementById("gallery-frame").textContent);',
   'var list=document.getElementById("list"),viewer=document.getElementById("viewer"),body=document.getElementById("v-body"),zoom=document.getElementById("v-zoom"),full=false,tall=320;',
-  'function fit(){var f=body.querySelector("iframe");if(!f)return;var st=f.parentNode,s=full?1:Math.min(1,st.clientWidth/680);f.style.transform="scale("+s+")";st.style.height=Math.ceil(tall*s)+"px";st.classList.toggle("full",full);zoom.textContent=full?"화면에 맞춤":"원래 크기로"}',
+  'function fit(){var f=body.querySelector(".stage iframe");if(!f)return;var st=f.parentNode,s=full?1:Math.min(1,st.clientWidth/680);f.style.transform="scale("+s+")";st.style.height=Math.ceil(tall*s)+"px";st.classList.toggle("full",full);zoom.textContent=full?"화면에 맞춤":"원래 크기로"}',
   'function isDark(){var t=document.documentElement.getAttribute("data-theme");return t?t==="dark":!!(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches)}',
   'function frameDoc(code){var open="<scr"+"ipt>",close="</scr"+"ipt>";return "<!doctype html><meta charset=\\"utf-8\\"><style>"+(isDark()?frames.dark:frames.light)+frames.base+"</style><body>"+code+open+frames.script+close}',
   'function show(i){var it=data[i];if(!it)return;document.getElementById("v-title").textContent=it.t;document.getElementById("v-meta").textContent=it.m;body.textContent="";var el;',
   'if(it.x){el=document.createElement("p");el.className="note";el.textContent=it.x}',
   'else if(it.k==="picture"){var fr=document.createElement("iframe");fr.setAttribute("sandbox","allow-scripts");fr.setAttribute("title",it.t);fr.srcdoc=frameDoc(it.c);el=document.createElement("div");el.className="stage";el.appendChild(fr)}',
+  'else if(it.k==="page"){el=document.createElement("iframe");el.className="page";el.setAttribute("sandbox","allow-scripts");el.setAttribute("title",it.t);el.src=it.s}',
   'else if(it.k==="image"){el=document.createElement("img");el.src=it.s;el.alt=it.t}',
   'else if(it.k==="video"){el=document.createElement("video");el.controls=true;el.setAttribute("playsinline","");el.src=it.s}',
   'else{el=document.createElement("audio");el.controls=true;el.src=it.s}',
@@ -5248,37 +5593,46 @@ const GALLERY_SCRIPT = [
   'function back(){body.textContent="";viewer.hidden=true;list.hidden=false}',
   'function filter(kind){var chips=document.querySelectorAll(".chip");for(var i=0;i<chips.length;i++){var on=chips[i].getAttribute("data-filter")===kind;chips[i].classList.toggle("on",on);chips[i].setAttribute("aria-pressed",on?"true":"false")}',
   'var days=document.querySelectorAll(".day");for(var d=0;d<days.length;d++){var cards=days[d].querySelectorAll(".card"),shown=0;for(var c=0;c<cards.length;c++){var hide=kind!=="all"&&cards[c].getAttribute("data-group")!==kind;cards[c].hidden=hide;if(!hide)shown++}days[d].hidden=shown===0}}',
-  'window.addEventListener("message",function(e){var f=body.querySelector("iframe");if(f&&e.source===f.contentWindow&&e.data&&typeof e.data.scvHeight==="number"){tall=Math.min(Math.max(e.data.scvHeight,120),6000);f.style.height=tall+"px";fit()}});',
+  'window.addEventListener("message",function(e){var f=body.querySelector(".stage iframe");if(f&&e.source===f.contentWindow&&e.data&&typeof e.data.scvHeight==="number"){tall=Math.min(Math.max(e.data.scvHeight,120),6000);f.style.height=tall+"px";fit()}});',
   'window.addEventListener("resize",fit);',
-  'document.addEventListener("click",function(e){var t=e.target;if(!t||!t.closest)return;var card=t.closest(".card");if(card){show(Number(card.getAttribute("data-i")));return}var chip=t.closest(".chip");if(chip){filter(chip.getAttribute("data-filter"));return}if(t.closest("#v-zoom")){full=!full;fit();return}if(t.closest(".back"))back()});',
+  'document.addEventListener("click",function(e){var t=e.target;if(!t||!t.closest)return;var card=t.closest(".card");if(card){if(card.hasAttribute("href"))return;show(Number(card.getAttribute("data-i")));return}var chip=t.closest(".chip");if(chip){filter(chip.getAttribute("data-filter"));return}if(t.closest("#v-zoom")){full=!full;fit();return}if(t.closest(".back"))back()});',
   '})();',
 ].join('\n')
 
 // The gallery page: the count, a filter by kind, the items by day with the newest first, a card for each, and a viewer
-// a pressed card opens — a picture drawn in a frame of its own, a file shown or played from beside the page. The page
-// names no folder of the person's machine: a file is known by its served path alone.
+// a pressed card opens — a picture drawn in a frame of its own, a file shown or played from beside the page, a page
+// (html) opened in a frame from its own file beside the page. A link's card is the link itself: it goes to the
+// address. The page names no folder of the person's machine: a file is known by its served path alone.
 export const galleryPage = (gallery: Gallery, publish: GalleryPublish, now: number, offsetMinutes: number): string => {
   const items = newestFirst(gallery)
+  const title = galleryEscape(gallery.name ?? GALLERY_TITLE)
   const counts = items.reduce<Record<string, number>>((acc, one) => ({ ...acc, [galleryGroup(one.kind)]: (acc[galleryGroup(one.kind)] ?? 0) + 1 }), {})
   const metaOf = (one: GalleryItem) => `${GALLERY_KIND_WORD[one.kind]} · ${galleryDayWord(one.at, now, offsetMinutes) === '오늘' ? '' : `${galleryDate(one.at, offsetMinutes, now)} `}${galleryClock(one.at, offsetMinutes)}`
   const data = items.map(one => ({
     k: one.kind,
     t: one.title,
     m: metaOf(one),
-    ...(one.kind === 'picture' ? { c: one.code } : publish.served[one.key] ? { s: publish.served[one.key] } : { x: publish.skipped[one.key] ?? '파일 없음 — 지워졌거나 옮겨졌습니다' }),
+    ...(one.kind === 'picture'
+      ? { c: one.code }
+      : one.kind === 'link'
+        ? { u: one.url }
+        : publish.served[one.key]
+          ? { s: publish.served[one.key] }
+          : { x: publish.skipped[one.key] ?? '파일 없음 — 지워졌거나 옮겨졌습니다' }),
   }))
   const chips = [
     '<button type="button" class="chip on" data-filter="all" aria-pressed="true">전체</button>',
-    ...(['picture', 'video', 'audio'] as const)
-      .filter(group => (counts[group] ?? 0) > 0)
-      .map(group => `<button type="button" class="chip" data-filter="${group}" aria-pressed="false">${GALLERY_KIND_WORD[group]} ${counts[group]}</button>`),
+    ...GALLERY_GROUPS.filter(group => (counts[group] ?? 0) > 0).map(group => `<button type="button" class="chip" data-filter="${group}" aria-pressed="false">${GALLERY_KIND_WORD[group]} ${counts[group]}</button>`),
   ]
   const cardOf = (one: GalleryItem, index: number) => {
     const group = galleryGroup(one.kind)
     const served = one.kind === 'image' ? publish.served[one.key] : undefined
     const thumb = served ? `<span class="thumb ${group}"><img src="${galleryEscape(served)}" alt="" loading="lazy"></span>` : `<span class="thumb ${group}">${GALLERY_ICON[group]}</span>`
+    const inside = `${thumb}<span class="name">${galleryEscape(one.title)}</span><span class="meta">${galleryEscape(metaOf(one))}</span>`
 
-    return `<button type="button" class="card" data-group="${group}" data-i="${index}">${thumb}<span class="name">${galleryEscape(one.title)}</span><span class="meta">${galleryEscape(metaOf(one))}</span></button>`
+    return one.kind === 'link'
+      ? `<a class="card" data-group="${group}" href="${galleryEscape(one.url)}" rel="noopener noreferrer">${inside}</a>`
+      : `<button type="button" class="card" data-group="${group}" data-i="${index}">${inside}</button>`
   }
   const days = items.reduce<{ day: string; label: string; cards: string[] }[]>((acc, one, index) => {
     const day = galleryDay(one.at, offsetMinutes)
@@ -5291,11 +5645,15 @@ export const galleryPage = (gallery: Gallery, publish: GalleryPublish, now: numb
   const frames = { light: FRAME_LIGHT + frameRamps(false), dark: FRAME_DARK + frameRamps(true), base: FRAME_BASE, script: FRAME_SCRIPT }
 
   return [
-    '<title>SCV 갤러리</title>',
+    // the publishing tool takes a page only as a whole HTML document: the doctype says it is one
+    '<!DOCTYPE html>',
+    '<meta charset="utf-8">',
+    '<meta name="viewport" content="width=device-width,initial-scale=1">',
+    `<title>${title}</title>`,
     '<meta name="claude:viewport-fit-sides" content="cover">',
     `<style>\n${GALLERY_STYLE}\n</style>`,
     '<div class="wrap">',
-    `<header class="head"><h1>SCV 갤러리</h1><span class="count">자료 ${items.length}개</span></header>`,
+    `<header class="head"><h1>${title}</h1><span class="count">자료 ${items.length}개</span></header>`,
     '<div id="list">',
     `<div class="filters" role="group" aria-label="종류로 걸러 보기">${chips.join('')}</div>`,
     ...(items.length === 0 ? ['<p class="empty">아직 모인 자료가 없습니다.</p>'] : days.map(one => `<section class="day"><h2>${galleryEscape(one.label)}</h2><div class="grid">${one.cards.join('')}</div></section>`)),
@@ -5309,31 +5667,96 @@ export const galleryPage = (gallery: Gallery, publish: GalleryPublish, now: numb
   ].join('\n')
 }
 
-// What the mod itself sends the publishing tool: the page, the files beside it, and the address the page is up at —
-// the first time, the page's icon instead. No turn of Claude's is part of it.
-export const galleryPublishInput = (pagePath: string, files: Readonly<Record<string, string>>, url: string | null): Record<string, unknown> => ({
-  tool: ARTIFACT_TOOL,
-  action: 'publish',
-  file_path: pagePath,
-  ...(Object.keys(files).length > 0 ? { files } : {}),
-  ...(url ? { url } : { icon: 'gallery' }),
-})
+// What the mod itself sends the publishing tool for one gallery: the page as index.html and the files beside it,
+// each with the path it is served at. A first publish goes up under the gallery's name with the gallery icon; a
+// later one names the page (slug) and the version that is up (base_version), takes away the files it no longer
+// names, and carries the title only when the page is up under another one. No turn of Claude's is part of it.
+export const galleryPublishInput = (pagePath: string, files: Readonly<Record<string, string>>, gallery: Pick<Gallery, 'name' | 'slug' | 'version' | 'upName'>): Record<string, unknown> => {
+  const sent = [{ as: 'index.html', path: pagePath }, ...Object.entries(files).map(([as, path]) => ({ as, path }))]
+  const title = gallery.name ?? GALLERY_TITLE
 
-const ARTIFACT_URL = /https:\/\/claude\.ai\/[^\s"'<>)\\]*artifact[^\s"'<>)\\]*/
+  return gallery.slug && gallery.version
+    ? { tool: PUBLISH_TOOL, slug: gallery.slug, base_version: gallery.version, files: sent, mode: 'replace', ...(gallery.upName === title ? {} : { title }) }
+    : { tool: PUBLISH_TOOL, files: sent, title, icon: 'gallery' }
+}
+
+// What the mod sends to read a page's live version, and to find a page by the title it went up under.
+export const galleryGetInput = (slug: string): Record<string, unknown> => ({ tool: ARTIFACT_GET_TOOL, slug })
+export const galleryListInput = (title: string = GALLERY_TITLE): Record<string, unknown> => ({ tool: ARTIFACT_LIST_TOOL, query: title, limit: 50 })
+
+// The page a list of artifacts holds at an address: what the tool calls it, with its version and title where the
+// list names them. null: the list holds no page at that address (or could not be read).
+export const galleryFoundIn = (answer: string, url: string): ArtifactSaid & { slug: string } | null => {
+  const clean = (one: string) => one.replace(/\/+$/, '')
+  const found = artifactAnswer(answer)
+    .map(artifactFields)
+    .find(one => one.slug !== undefined && one.url !== undefined && clean(one.url) === clean(url))
+
+  return found?.slug ? { ...found, slug: found.slug } : null
+}
+
+// A tool call's answer as one text: its words, else its result as JSON. An artifact tool called by the mod answers
+// with no words: its result is a list of content blocks whose text is the tool's JSON (seen in the real app,
+// 2026-12-06) — and the same blocks come under `content` when the server is called directly. artifactSaid and
+// galleryFoundIn read the JSON inside either.
+export const toolAnswerText = (answer: { text?: unknown; result?: unknown; content?: unknown } | null | undefined): string => {
+  if (typeof answer?.text === 'string' && answer.text !== '') return answer.text
+  const body = answer?.result ?? answer?.content ?? ''
+
+  return blockTexts(body) ?? (isRecord(body) ? blockTexts(body.content) : null) ?? JSON.stringify(body)
+}
+// The texts of a list of content blocks, a line each; null for anything else.
+const blockTexts = (value: unknown): string | null =>
+  Array.isArray(value) && value.length > 0 && value.every(one => isRecord(one) && typeof one.text === 'string') ? value.map(one => (one as { text: string }).text).join('\n') : null
+
+// Whether an answer says the mod cannot call the tool at all (a refusal, or an answer that says it is an error).
+export const saysNoTool = (answer: { deny?: unknown; text?: unknown; result?: unknown; content?: unknown; isError?: unknown } | null | undefined): boolean =>
+  typeof answer?.deny === 'string' ? NO_PUBLISH_TOOL.test(answer.deny) : answer?.isError === true && NO_PUBLISH_TOOL.test(toolAnswerText(answer))
+
+// Whether an answer is a refusal or says it is an error — the tool did not do what was asked.
+export const isToolRefusal = (answer: { deny?: unknown; isError?: unknown } | null | undefined): boolean => typeof answer?.deny === 'string' || answer?.isError === true
+
 const GALLERY_WHY_ROOM = 80
 const firstLine = (text: string) => (text.split('\n').find(line => line.trim() !== '') ?? '').trim().slice(0, GALLERY_WHY_ROOM)
+// A refusal that says the version sent as the one that is up is not: someone published since.
+const PUBLISH_CONFLICT = /conflict|base_version|no longer (the )?live|not the live version/i
+// A refusal that says the mod cannot call the tool at all: this session has none of that name, or a mod is not let to.
+const NO_PUBLISH_TOOL = /no tool named|no such tool|unknown tool|tool (was |is )?not found|not available|unavailable|not (allowed|permitted|enabled)|is disabled|permission denied|blocked/i
 
-// How a publish ended, read from the tool's answer: up (with its address), read-first (the tool takes another version
-// only after the one that is up was read), or failed with the reason's first line.
-export type GalleryPublished = { kind: 'up'; url: string } | { kind: 'read-first' } | { kind: 'failed'; why: string }
-export const galleryPublishOutcome = (answer: { deny?: unknown; text?: unknown; result?: unknown; isError?: unknown } | null | undefined): GalleryPublished => {
+// How a publish ended, read from the tool's answer: up (with the page's address, and its slug and version where the
+// answer names them), conflict (the version sent is no longer the live one), no-tool (the mod cannot call the tool:
+// Claude is asked instead), or failed with the reason's first line.
+export type GalleryPublished = { kind: 'up'; said: ArtifactSaid & { url: string } } | { kind: 'conflict' } | { kind: 'no-tool' } | { kind: 'failed'; why: string }
+export const galleryPublishOutcome = (answer: { deny?: unknown; text?: unknown; result?: unknown; content?: unknown; isError?: unknown } | null | undefined): GalleryPublished => {
   const deny = typeof answer?.deny === 'string' ? answer.deny : null
-  if (deny !== null) return /haven't viewed|re-read it|read it with/i.test(deny) ? { kind: 'read-first' } : { kind: 'failed', why: firstLine(deny) || '거절됨' }
-  const said = typeof answer?.text === 'string' && answer.text !== '' ? answer.text : JSON.stringify(answer?.result ?? '')
-  const url = answer?.isError === true ? undefined : said.match(ARTIFACT_URL)?.[0]
+  const words = deny ?? toolAnswerText(answer)
+  const said = deny === null && answer?.isError !== true ? artifactSaid(words) : {}
+  if (said.url) return { kind: 'up', said: { ...said, url: said.url } }
+  if (PUBLISH_CONFLICT.test(words)) return { kind: 'conflict' }
+  if (NO_PUBLISH_TOOL.test(words)) return { kind: 'no-tool' }
 
-  return url ? { kind: 'up', url } : { kind: 'failed', why: firstLine(said.replace(/^""$/, '')) || '답이 없음' }
+  return { kind: 'failed', why: firstLine(words.replace(/^""$/, '').replace(/^\{\}$/, '')) || (deny === null ? '답이 없음' : '거절됨') }
 }
+
+// What Claude is asked when the mod cannot call the publishing tool itself: call it once with the input given, as
+// it is, and answer with the link alone. The mod reads the address from that call's answer, not from Claude's words.
+export const galleryPrompt = (input: Record<string, unknown>): string => {
+  const { tool, ...rest } = input
+
+  return [
+    `<${REPIN_TAG}>`,
+    `[SCV 갤러리] SCV 창이 갤러리 페이지를 스스로 올리지 못해 대신 부탁합니다. ${String(tool)} 도구를 아래 입력 그대로 한 번 불러 페이지를 올리고(비공개 그대로), 올린 링크만 한 줄로 답하세요. 페이지 파일은 고치지 말고, 다른 일은 하지 마세요.`,
+    `input: ${JSON.stringify(rest)}`,
+    typeof rest.slug === 'string'
+      ? `전에 올린 페이지를 새 내용으로 바꾸는 일입니다. base_version 이 지금 판과 다르다고 거절되면 ${ARTIFACT_GET_TOOL} 로 지금 판을 읽어 base_version 만 바꿔 한 번 더 부르세요.`
+      : '처음 올리는 페이지입니다.',
+    `</${REPIN_TAG}>`,
+  ].join('\n')
+}
+
+// Whether this session can publish at all: a tool of the artifacts server is among its tools. A list that could not
+// be read (empty) says nothing, and a publish is tried.
+export const galleryCanPublish = (names: readonly string[]): boolean => names.length === 0 || names.some(name => name.startsWith(ARTIFACT_SERVER))
 
 // What the mod itself sends the publishing tool to show a page that is up inside the app, in place of the web browser.
 export const galleryOpenInput = (url: string): Record<string, unknown> => ({ tool: ARTIFACT_TOOL, action: 'open', url })
@@ -5360,14 +5783,6 @@ export const galleryOpenOutcome = (answer: { deny?: unknown; text?: unknown; res
 // How long the mod waits after something new was gathered before it publishes: things made right after each other
 // go up together.
 export const GALLERY_SETTLE_MS = 1500
-
-// The address a publish of the gallery page answered with; null for any other call, and for an answer with none.
-export const artifactUrlOf = (tool: string, input: Record<string, unknown>, answer: string): string | null => {
-  if (tool !== ARTIFACT_TOOL || typeof input.file_path !== 'string' || !input.file_path.endsWith(GALLERY_PAGE)) return null
-  if (input.action !== undefined && input.action !== 'publish') return null
-
-  return answer.match(ARTIFACT_URL)?.[0] ?? null
-}
 
 // The gallery with the address its page went up at.
 export const galleryWithUrl = (gallery: Gallery, url: string): Gallery => ({ ...gallery, url })
@@ -5415,15 +5830,30 @@ export const galleryControl = (input: { surface: string; url: string | undefined
   return input.hasControls ? { kind: 'publish' } : { kind: 'none' }
 }
 
-// What the working session tells a viewer of its gallery: how many things are gathered and the https address of the
-// page that is up — never what the things are or where their files sit. A viewer reads it back with takeGalleryWire.
-export type GalleryWire = { count: number; url: string | null }
-export const galleryWire = (gallery: Gallery): GalleryWire => ({ count: gallery.items.length, url: galleryLink(gallery.url) })
+// What the pane draws of the project's galleries, and what the working session tells a viewer of them: how many
+// things are gathered in all, the https address of the current gallery's page, and a row for each gallery (its
+// name, its state, its page's address) — never what the things are or where their files sit. A viewer reads it
+// back with takeGalleryWire; one sent by a version from before the rows has none.
+export type GalleryWire = { count: number; url: string | null; rows: GalleryRow[] }
+export const NO_GALLERY_WIRE: GalleryWire = { count: 0, url: null, rows: [] }
+export const GALLERY_ROWS_SHOWN = 5
+const GALLERY_ROWS_MAX = 50
+const GALLERY_NAME_MAX = 200
+export const galleryWire = (shelf: GalleryShelf): GalleryWire => ({ count: shelfCount(shelf), url: galleryLink(shelf.now.url), rows: galleryShelf(shelf).slice(0, GALLERY_ROWS_MAX) })
+const takeGalleryRow = (value: unknown): GalleryRow[] => {
+  if (!isRecord(value) || typeof value.name !== 'string' || value.name === '' || value.name.length > GALLERY_NAME_MAX) return []
+  if (value.kind !== 'now' && value.kind !== 'full' && value.kind !== 'moved') return []
+
+  return [galleryRowOf(value.name, value.kind, typeof value.url === 'string' ? galleryLink(value.url) : null)]
+}
 export const takeGalleryWire = (value: unknown): GalleryWire | null => {
   if (!isRecord(value)) return null
-  const { count, url } = value
+  const { count, url, rows } = value
   if (typeof count !== 'number' || !Number.isInteger(count) || count < 0) return null
   if (url !== null && typeof url !== 'string') return null
 
-  return { count, url: typeof url === 'string' ? galleryLink(url) : null }
+  return { count, url: typeof url === 'string' ? galleryLink(url) : null, rows: Array.isArray(rows) ? rows.slice(0, GALLERY_ROWS_MAX).flatMap(takeGalleryRow) : [] }
 }
+
+// The rows the gallery card shows: the newest few, and how many more there are.
+export const galleryRowsShown = (rows: readonly GalleryRow[], room = GALLERY_ROWS_SHOWN): { rows: GalleryRow[]; more: number } => ({ rows: rows.slice(0, room), more: Math.max(0, rows.length - room) })
