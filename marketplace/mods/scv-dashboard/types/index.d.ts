@@ -242,7 +242,8 @@ export type Expanded = { steps: boolean; tests: boolean; blocks: boolean; more?:
 export type Mirror = { host: string; at: number; askedAt: number; name?: string | null; hostAt?: number; from?: string }
 
 // The viewer sessions a working session sends its state to, by address: what was sent last, when, and failed sends in a row.
-export type Viewers = Record<string, { sent: string; at: number; misses: number }>
+// review: the mark of the review picture and log this viewer was last sent whole (it is sent the mark alone after).
+export type Viewers = Record<string, { sent: string; at: number; misses: number; review?: string }>
 
 // A gear run the pane started itself (no model): when it started and ended, the end of what it wrote, how it ended
 // (exitCode null while it runs; 11: it stands before a step that reaches outside), and whether the person stopped it.
@@ -321,6 +322,13 @@ declare module 'claude-code' {
       turnVisuals: { tool: string; input: { title: string; widget_code: string; loading_messages: string[] }; title: string; size: number; at: number }[]
       // what the gallery card draws of the project's galleries: how many things, the current page's address, a row per gallery
       galleryShown: { count: number; url: string | null; rows: { name: string; kind: 'now' | 'full' | 'moved'; state: string; url: string | null }[] }
+      // the review card: the plan's flow picture and recorded runs as read here (plan: whose), the step in view
+      // per plan, whether the replay runs, what a working session sent of its own, and which cards are folded
+      review: { plan: string; svg: string; steps: { label: string; ok: boolean; cmd: string; nodes: string[]; out: string }[]; labels: Record<string, string> } | null
+      reviewAt: Record<string, number>
+      reviewPlaying: boolean
+      hostReview: { mark: string; svg: string; steps: { label: string; ok: boolean; cmd: string; nodes: string[]; out: string }[]; labels: Record<string, string> } | null
+      folds: { limits: boolean; switch: boolean; gears: boolean; review: boolean; plan: boolean; agents: boolean; gallery: boolean; words: boolean; more: boolean }
       galleryFail: string | null
       galleryOpenFail: string | null
       galleryOpenTool: boolean

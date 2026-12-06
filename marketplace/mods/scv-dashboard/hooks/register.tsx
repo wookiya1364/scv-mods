@@ -342,6 +342,28 @@ import {
   reviewModeOf,
   reviewModeRow,
   reviewSaveArgv,
+  REVIEW_BOXES_FILE,
+  REVIEW_FLOW_FILE,
+  REVIEW_PLAY_MS,
+  REVIEW_SHORT,
+  REVIEW_SVG_LIMIT,
+  REVIEW_TRACE_FILE,
+  reviewCountLine,
+  reviewDataOf,
+  reviewIdsOf,
+  reviewLogCard,
+  reviewMove,
+  reviewPaint,
+  reviewSummary,
+  reviewView,
+  reviewWire,
+  reviewWireMark,
+  takeReviewWire,
+  DEFAULT_FOLDS,
+  FOLD_TITLE,
+  foldOf,
+  foldSummary,
+  foldToggled,
   takeVersionWire,
   variantsAct,
   variantsArgs,
@@ -413,7 +435,7 @@ import {
   wordsRemoveCommand,
   wordsSaid,
 } from './model'
-import type { AskMode, BranchNow, ClearKept, CompactState, Talk, Visual, Gallery, GalleryItem, GalleryOpened, GalleryPublished, GalleryRow, GalleryShelf, GalleryWire, ReviewMode, VersionWire, ConfirmStop, Flight, FlowEnd, FlowScene, GearRunRow, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
+import type { AskMode, BranchNow, ClearKept, CompactState, Talk, Visual, Gallery, GalleryItem, GalleryOpened, GalleryPublished, GalleryRow, GalleryShelf, GalleryWire, ReviewMode, ReviewData, ReviewWire, FoldFacts, FoldId, Folds, VersionWire, ConfirmStop, Flight, FlowEnd, FlowScene, GearRunRow, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
 
 const PANE = 'scv-dashboard'
 const TITLE = 'SCV'
@@ -518,6 +540,16 @@ const galleryOpenFail = atom({ plugin: 'scv-dashboard', key: 'galleryOpenFail' }
 // galleryOpenTool: whether this session has the tool that shows a page inside the app. True until the session's
 // tools say otherwise (a session reached from another device has none) — then the card draws its link from the start.
 const galleryOpenTool = atom({ plugin: 'scv-dashboard', key: 'galleryOpenTool' } as const, true as boolean)
+// The review card. flowReview: the flow picture and recorded runs of the plan in view, as read from its folder (null:
+// the plan has none). reviewAt: the step in view, per plan — this session's own, never sent. reviewPlaying: the
+// replay moves on by itself. hostReview: what the working session sent of its own, in a session that mirrors it.
+const flowReview = atom({ plugin: 'scv-dashboard', key: 'review' } as const, null as (ReviewData & { plan: string }) | null)
+const reviewAt = atom({ plugin: 'scv-dashboard', key: 'reviewAt' } as const, {} as Record<string, number>)
+const reviewPlaying = atom({ plugin: 'scv-dashboard', key: 'reviewPlaying' } as const, false as boolean)
+const hostReview = atom({ plugin: 'scv-dashboard', key: 'hostReview' } as const, null as ReviewWire | null)
+// folds: which cards are folded — kept per project in the store, and this session's own (a viewer folds its own).
+const folds = atom({ plugin: 'scv-dashboard', key: 'folds' } as const, DEFAULT_FOLDS as Folds)
+const foldsKey = (project: string) => `scv-dashboard:folds:${project}`
 // hostGallery: a viewer session's copy of what the working session said of its gallery (how many things, the address
 // of the page that is up) — null when it said nothing (an older version).
 const hostGallery = atom({ plugin: 'scv-dashboard', key: 'hostGallery' } as const, null as GalleryWire | null)
@@ -1724,6 +1756,71 @@ const nowAnswer = async ($: Api) => {
   })
 }
 
+// Reads the review card's files for the plan in view alone: the boxes file first — a plan without it has no card
+// and nothing more is read — then the picture's page and the recorded runs. Where the files' times can be read and
+// none changed, they are not read again. The card's value is written only when what was read differs.
+const reviewFiles = { stamp: '', said: '' }
+const readReview = async ($: Api, project: string) => {
+  const plan = await planInView($)
+  const drop = async () => {
+    reviewFiles.stamp = ''
+    reviewFiles.said = ''
+    if ((await read($, flowReview)) !== null) await update($, flowReview, () => null)
+  }
+  if (!plan) return drop()
+  const dir = `${project ? `${project}/` : ''}scv/${plan.isArchived ? 'archive' : 'promote'}/${plan.slug}`
+  const paths = [REVIEW_BOXES_FILE, REVIEW_FLOW_FILE, REVIEW_TRACE_FILE].map(name => `${dir}/${name}`)
+  const times = await Promise.all(paths.map(path => $.fs.stat(path).then(found => `${found.mtimeMs}:${found.size}`, () => null)))
+  const stamp = times[0] !== null && times[1] !== null ? `${dir}|${times.join('|')}` : ''
+  if (stamp !== '' && stamp === reviewFiles.stamp) return
+  const boxes = await readText($, paths[0] as string)
+  if (boxes === null) return drop()
+  const data = reviewDataOf(await readText($, paths[1] as string), await readText($, paths[2] as string), boxes)
+  if (!data) return drop()
+  const said = JSON.stringify([plan.slug, data])
+  reviewFiles.stamp = stamp
+  if (said === reviewFiles.said && (await read($, flowReview)) !== null) return
+  reviewFiles.said = said
+  await update($, flowReview, () => ({ ...data, plan: plan.slug }))
+}
+
+// The replay of the review card moves on by itself: one step every beat, stopped at the last step, by the person
+// (the button, 이전 · 다음) and at a session's start. One timer at a time; the button shows it only for its own plan.
+const reviewTimer = { cancel: null as (() => void) | null, plan: null as string | null }
+const stopReview = async ($: Api) => {
+  reviewTimer.cancel?.()
+  reviewTimer.cancel = null
+  reviewTimer.plan = null
+  if (await read($, reviewPlaying)) await update($, reviewPlaying, () => false)
+}
+const beatReview = async ($: Api, slug: string, count: number) => {
+  const at = (await read($, reviewAt))[slug] ?? 0
+  const next = reviewMove(at, 'next', count)
+  if (next !== at) await update($, reviewAt, all => ({ ...all, [slug]: next }))
+  if (next >= count - 1) await stopReview($)
+}
+const playReview = async ($: Api, slug: string, count: number) => {
+  await stopReview($)
+  if (count < 2) return
+  // from the last step a replay starts over
+  if (((await read($, reviewAt))[slug] ?? 0) >= count - 1) await update($, reviewAt, all => ({ ...all, [slug]: reviewMove(0, 'first', count) }))
+  const timer = $.clock.every(REVIEW_PLAY_MS, () => void beatReview($, slug, count).catch(() => undefined))
+  reviewTimer.cancel = () => timer.cancel()
+  reviewTimer.plan = slug
+  // last: the pane draws again on this, and the button reads the timer's plan
+  await update($, reviewPlaying, () => true)
+}
+
+// A card folds or opens (isFolded absent: the other way), and the store keeps it for the project this session
+// started in — a session that mirrors another folds its own cards, under its own project.
+const foldsHome = { project: '' }
+const setFold = async ($: Api, id: FoldId, isFolded?: boolean): Promise<Folds> => {
+  const next = await update($, folds, value => (isFolded === undefined ? foldToggled(value, id) : value[id] === isFolded ? value : { ...value, [id]: isFolded }))
+  await $.store.set(foldsKey(foldsHome.project), next).catch(() => undefined)
+
+  return next
+}
+
 const refresh = async ($: Api) => {
   const at = await $.clock.now()
   // The agent card lets go of the agents that ended a while ago (only when one leaves is the list written).
@@ -1755,6 +1852,7 @@ const refresh = async ($: Api) => {
   const gen = lightWrite.gen
   const next = { ...(await readSources($, project, at)), root, core, gearActs: await readGearActs($, core), hasVariants: await hasVariantsScript($, core), hasReview: await hasReviewScript($, core) }
   await update($, snapshot, () => next)
+  await readReview($, project).catch(() => undefined)
   // SCV moved to another folder under this session (an update): the row reads that folder's version now.
   if (current.core && core && core !== current.core && project === current.cwd) {
     await readVersionsNow($).catch(() => undefined)
@@ -2367,6 +2465,9 @@ const mirrorState = async ($: Api) => ({
   // After 0.17.1: only how many things are gathered and the address of the page that is up — no item, no file path.
   // After 0.23.0: a row for each gallery too (its name, its state, its page's address).
   gallery: await read($, gallery),
+  // After 0.23.0: the review card of the plan in view here — the flow picture, the recorded runs, the boxes' words —
+  // under a mark of the whole; a viewer that was sent this mark gets the mark alone (pushPass).
+  review: reviewWire(await read($, flowReview)),
   // After 0.20.2: the version row as it stands here — a viewer draws it and its buttons act on this session.
   version: versionWire(await read($, versions), await read($, updateRun)),
   gearRuns: await read($, gearRuns).then(all => Object.fromEntries(Object.entries(all).map(([name, run]) => [name, { ...run, tail: wireTail(run.tail) }]))),
@@ -2392,6 +2493,8 @@ const takeControls = async ($: Api, state: Partial<MirrorState>) => {
   const acts = typeof state.acts === 'number' ? state.acts : 0
   await update($, hostActs, () => acts)
   await update($, hostGallery, () => takeGalleryWire(state.gallery))
+  // the review card as the working session has it; a mark alone means "what you hold" (an older one sends none)
+  await update($, hostReview, held => takeReviewWire(state.review, held))
   await update($, hostVersion, () => (acts >= MIRROR_ACTS_SWITCHES ? takeVersionWire(state.version) : null))
   if (acts < MIRROR_ACTS_MIN) return
   await update($, light, () => parseLight(state.light))
@@ -2423,6 +2526,7 @@ const dropControls = async ($: Api, isOwnAgain: boolean) => {
   hostGear.open = undefined
   await update($, hostActs, () => 0)
   await update($, hostGallery, () => null)
+  await update($, hostReview, () => null)
   await update($, hostVersion, () => null)
   await update($, hostLive, () => [])
   await update($, viewPicks, () => ({}))
@@ -2439,8 +2543,10 @@ const dropControls = async ($: Api, isOwnAgain: boolean) => {
   await update($, lightSaid, () => null)
   await update($, compact, () => null)
   await update($, compactNote, () => null)
-  await update($, wordsView, () => NO_WORDS_VIEW)
-  await update($, gearsView, () => NO_GEARS_VIEW)
+  // the two cards' own state is let go; whether each is folded stays as this session's folds say
+  const foldsNow = await read($, folds)
+  await update($, wordsView, () => ({ ...NO_WORDS_VIEW, isOpen: !foldsNow.words }))
+  await update($, gearsView, () => ({ ...NO_GEARS_VIEW, isFolded: foldsNow.gears }))
   clearWordsTyped()
   typedValues.clear()
   if (!isOwnAgain) return
@@ -2507,19 +2613,22 @@ const takeMirror = async ($: Api, body: string) => {
 // whatever the gap, so its pane shows what came of the press.
 const pushPass = async ($: Api, answerTo?: string) => {
   const state = await mirrorState($)
-  const body = JSON.stringify(state)
+  // The review card's picture and log are large and change seldom: what is compared, and what goes to a viewer that
+  // was sent them already, carries their mark alone — so a state that changed elsewhere does not send them again.
+  const light = { ...state, review: reviewWireMark(state.review) }
+  const body = JSON.stringify(light)
   const at = await $.clock.now()
   // The send time rides along but is not compared, so an unchanged state is still not sent again.
-  const wire = JSON.stringify({ ...state, sentAt: at })
+  const wireOf = (isHeld: boolean) => JSON.stringify({ ...(isHeld ? light : state), sentAt: at })
   for (const [address, last] of Object.entries(await read($, viewers))) {
     if (address !== answerTo && !isMirrorDue(last, body, at, MIRROR_GAP_MS)) continue
     const sent = await $.session
-      .send({ to: { sessionId: address }, text: mirrorText({ kind: 'state', body: wire }) })
+      .send({ to: { sessionId: address }, text: mirrorText({ kind: 'state', body: wireOf(state.review !== null && last.review === state.review.mark) }) })
       .catch((error: unknown) => ({ isDelivered: false as const, reason: String(error) }))
     await update($, viewers, value => {
       const { [address]: current, ...rest } = value
       if (!current) return value
-      if (sent.isDelivered) return { ...rest, [address]: { sent: body, at, misses: 0 } }
+      if (sent.isDelivered) return { ...rest, [address]: { sent: body, at, misses: 0, ...(state.review ? { review: state.review.mark } : {}) } }
 
       return current.misses + 1 >= MIRROR_MISSES ? rest : { ...rest, [address]: { ...current, misses: current.misses + 1 } }
     })
@@ -3197,8 +3306,19 @@ export const register: Register = on => {
     await $.command.register({ name: 'scv-now', description: "Answer the SCV pane's state as text: versions, plan, context, folder", immediate: true })
     await $.tool.register(STEP_TOOL_SPEC).catch(() => undefined)
     await $.tool.register(CARD_TOOL_SPEC).catch(() => undefined)
+    // Which cards are folded, as the person left them in this project. With nothing kept yet, 'more' takes over what
+    // the older key said of it. The gears card and the word dictionary keep their own fold, set from the same value.
     const more = await $.store.get(MORE_KEY).catch(() => undefined)
-    await update($, expanded, value => ({ ...value, more: more === true }))
+    foldsHome.project = project
+    const keptFolds = foldOf(await $.store.get(foldsKey(project)).catch(() => undefined), typeof more === 'boolean' ? more : undefined)
+    await update($, folds, () => keptFolds)
+    await update($, expanded, value => ({ ...value, more: !keptFolds.more }))
+    await update($, gearsView, one => (one.isFolded === keptFolds.gears ? one : { ...one, isFolded: keptFolds.gears }))
+    await update($, wordsView, one => (one.isOpen === !keptFolds.words ? one : { ...one, isOpen: !keptFolds.words }))
+    // a replay that ran when the mod was loaded again has no timer any more
+    await stopReview($)
+    reviewFiles.stamp = ''
+    reviewFiles.said = ''
     const keptMotion = await $.store.get(MOTION_KEY).catch(() => undefined)
     await update($, motion, () => keptMotion !== false)
     const keptLight = await $.store.get(LIGHT_KEY).catch(() => undefined)
@@ -3974,9 +4094,31 @@ export const register: Register = on => {
     // The agent card, in the working session's own pane: over the step flow, or under the top cards where no plan
     // is on screen. The working one's sign blinks as the pane redraws. A row is one value to a line — name and time,
     // step, plan (when not the one on screen), tags, tool — so each reads at a glance in a narrow pane.
+    // Every card folds. Its title line is one button — the sign, the title in bold and, dimmed, the one line the card
+    // keeps when folded (open: openLine, mostly none) — and a press folds or opens it; the project's store keeps
+    // which. foldFacts: what the folded lines are made from, filled in as this drawing learns it (the cards are
+    // built last, when all of it is known). The gears card and the word dictionary fold with their own title lines.
+    const foldsNow = await read($, folds)
+    const foldFacts: FoldFacts = {}
+    const foldCard = (id: FoldId, body: RenderChildren | null, color?: string, openLine = '', key = `fold-${id}`) => {
+      if (body === null) return null
+      const isFolded = foldsNow[id]
+      const line = isFolded ? foldSummary(id, foldFacts) : openLine
+
+      const head = (
+        <Button key={key} plain onPress={() => void (id === 'more' ? toggleMore() : setFold($, id)).catch(() => undefined)}>
+          {[isFolded ? '▸ ' : '▾ ', <Text key={`${key}-title`} bold>{FOLD_TITLE[id]}</Text>, ...(line ? [' ', <Text key={`${key}-line`} dimColor>{line}</Text>] : [])]}
+        </Button>
+      )
+
+      return card(isFolded ? head : [head, body], color)
+    }
+
     const agentBox = mirrored ? null : agentCard(team, at, formatDuration, Math.floor(at / REFRESH_MS), picked?.slug ?? null)
+    foldFacts.agentsWorking = agentsAtWork(team).length
     const agentCardEl = agentBox
-          ? card(
+          ? foldCard(
+              'agents',
               <Box key="agent-card" flexDirection="column">
                 <Box flexDirection="row" justifyContent="space-between">
                   <Text bold color="#4f8cff">
@@ -4105,7 +4247,14 @@ export const register: Register = on => {
     const answerHere = async (name: string, isYes: boolean) => (mirrored ? void (await pressAct('gears', { do: 'gearConfirm', name, isYes })) : answerConfirm($, name, isYes))
     const stopHere = async (name: string) => (mirrored ? void (await pressAct('gears', { do: 'gearStop', name })) : stopGear($, name))
     // The card's title line: a press folds the card to that line, and unfolds it. Each session folds its own.
-    const toggleGears = () => update($, gearsView, one => ({ ...one, isFolded: !one.isFolded, asking: null, refusal: null }))
+    const toggleGears = async () => {
+      const one = await update($, gearsView, was => ({ ...was, isFolded: !was.isFolded, asking: null, refusal: null }))
+      await setFold($, 'gears', one.isFolded)
+    }
+    const toggleWords = async () => {
+      const one = await update($, wordsView, was => ({ ...was, isOpen: !was.isOpen }))
+      await setFold($, 'words', !one.isOpen)
+    }
     // A gear's line opened or folded; a question about its removal goes with the fold. A row that moves starts its beat.
     const openGearLine = async (name: string) => {
       await update($, gearsView, one => (one.asking ? { ...one, asking: null, refusal: null } : one))
@@ -4320,9 +4469,11 @@ export const register: Register = on => {
       </Box>
     )
 
+    // 'more' folds like every card; the older key is still written, so a version before the folds reads it as it was
     const toggleMore = async () => {
-      const value = await update($, expanded, one => ({ ...one, more: !one.more }))
-      await $.store.set(MORE_KEY, value.more === true).catch(() => undefined)
+      const next = await setFold($, 'more')
+      await update($, expanded, one => ({ ...one, more: !next.more }))
+      await $.store.set(MORE_KEY, !next.more).catch(() => undefined)
     }
 
     const lightState = await read($, light)
@@ -4487,7 +4638,8 @@ export const register: Register = on => {
     // No card with nothing gathered.
     const galleryCard = () =>
       galleryCount > 0
-        ? card(
+        ? foldCard(
+            'gallery',
             <Box flexDirection="column">
               <Box flexDirection="row" gap={1} alignItems="center">
                 <Text bold>{`갤러리 · ${galleryCount}`}</Text>
@@ -4510,7 +4662,8 @@ export const register: Register = on => {
     // The folder and branch the session works in, then context · usage; a row only for a value this session has.
     const limitsCard = () =>
       usage || context || folder || langView || verRow
-        ? card(
+        ? foldCard(
+            'limits',
             <Box flexDirection="column">
               {verRow ? (
                 <Box flexDirection="row" gap={1} alignItems="center">
@@ -4668,7 +4821,8 @@ export const register: Register = on => {
     // One card for the switches, a line each, and under them what the last press said. The gears card below has
     // its own note: a switch never speaks there.
     const switchCard = () =>
-      card(
+      foldCard(
+        'switch',
         <Box flexDirection="column">
           <Box flexDirection="row" justifyContent="space-between" alignItems="center">
             <Text>{askSwitch.line}</Text>
@@ -4944,11 +5098,116 @@ export const register: Register = on => {
           <Button key="words-add" label="낱말 추가 — 입력창에 /scv:words add" onPress={() => void fillWords('/scv:words add ', "뒤에 '피할 말 → 바꿀 말' 을 적어 보내 주세요").catch(() => undefined)} />
         </Box>
       )
+    // What the folded title lines say of the cards above (the plan's, where one is on screen, is set further down).
+    const versNow = mirrored ? (hostVer?.versions ?? null) : await read($, versions)
+    foldFacts.version = versNow?.panel.now ?? null
+    foldFacts.contextPercent = fillNow
+    foldFacts.isAskAll = typeof shot.settingsText === 'string' ? parseAskMode(shot.settingsText) === 'all' : null
+    foldFacts.review = shot.hasReview ? REVIEW_SHORT[reviewModeOf(shot.settingsText)] : null
+    foldFacts.gears = gearView.total
+    foldFacts.gallery = galleryCount
+    foldFacts.words = wordList.length
+
+    // The review card, right over the plan: the plan's flow picture — the core's own svg, with only the colours of
+    // the step in view put in — and, once something was run, the real log replayed on it a step at a time. From this
+    // session's own files; or (a viewer) from what the working session sent, for the plan in view there. The step in
+    // view and the replay are this session's own. No card: no plan on screen, review material switched off, or a
+    // plan without the files.
+    const reviewKept = mirrored ? ((await read($, hostInView)) === plan?.slug ? await read($, hostReview) : null) : await read($, flowReview).then(one => (one && one.plan === plan?.slug ? one : null))
+    const reviewData: ReviewData | null = plan && reviewModeOf(shot.settingsText) !== 'off' ? reviewKept : null
+    const reviewIds = reviewData ? reviewIdsOf(reviewData.svg) : { nodes: [], edges: [] }
+    const reviewNow = reviewData && plan ? reviewView(reviewData.steps, (await read($, reviewAt))[plan.slug] ?? 0, reviewIds) : null
+    // read every time (not behind the other checks): the pane draws again when a value it read changes
+    const isReplayOn = await read($, reviewPlaying)
+    const isReviewPlaying = isReplayOn && reviewNow !== null && reviewNow.count > 1 && reviewTimer.plan === plan?.slug
+    if (reviewNow) foldFacts.reviewLine = reviewSummary(reviewNow)
+    const moveReview = async (how: 'prev' | 'next') => {
+      if (!plan || !reviewNow) return
+      await stopReview($)
+      await update($, reviewAt, all => ({ ...all, [plan.slug]: reviewMove(reviewNow.at, how, reviewNow.count) }))
+    }
+    const pressReviewPlay = async () => {
+      if (!plan || !reviewNow) return
+      await (isReviewPlaying ? stopReview($) : playReview($, plan.slug, reviewNow.count))
+    }
+    // The large screen: the gallery's page (the replay screen's page is gathered there), opened the way the gallery
+    // card opens it. No page up: no button.
+    const reviewBig = (label: string) =>
+      shelfControl.kind === 'open'
+        ? [<Button key="review-big" label={label} onPress={() => void (mirrored ? openGalleryInApp($, shelfControl.url) : pressGallery($, e.surface)).catch(() => undefined)} />]
+        : shelfControl.kind === 'link' && Link
+          ? [<Link key="review-big" href={shelfControl.href} label={label} />]
+          : []
+    const reviewCard = () => {
+      if (!reviewData || !reviewNow) return null
+      const isBefore = reviewNow.count === 0
+      const step = reviewData.steps[reviewNow.at]
+      const log = step ? reviewLogCard(step, reviewNow.at, reviewData.labels) : null
+      const painted = reviewPaint(reviewData.svg, reviewNow.now, reviewNow.seen, 'auto', !isBefore)
+
+      return foldCard(
+        'review',
+        <Box key="review-card" flexDirection="column">
+          <Box key="review-buttons" flexDirection="row" justifyContent="space-between" alignItems="center">
+            <Box flexDirection="row" gap={1}>
+              {isBefore
+                ? []
+                : [
+                    <Button key="review-prev" label="이전" onPress={() => void moveReview('prev').catch(() => undefined)} />,
+                    <Button key="review-next" label="다음" onPress={() => void moveReview('next').catch(() => undefined)} />,
+                    <Button key="review-play" label={isReviewPlaying ? '멈춤' : '재생'} variant="primary" onPress={() => void pressReviewPlay().catch(() => undefined)} />,
+                  ]}
+              {reviewBig(isBefore ? '큰 화면으로 보기' : '큰 화면')}
+            </Box>
+            <Text key="review-count" dimColor>{isBefore ? `칸 ${reviewIds.nodes.length} · 화살표 ${reviewIds.edges.length}` : `${reviewNow.at + 1} / ${reviewNow.count}`}</Text>
+          </Box>
+          {!Svg ? (
+            <Text key="review-no-picture" dimColor>이 화면은 그림을 그리지 못합니다.</Text>
+          ) : painted.length > REVIEW_SVG_LIMIT ? (
+            <Text key="review-too-big" dimColor>그림이 너무 커서 창에 싣지 못합니다 — 큰 화면에서 보세요.</Text>
+          ) : (
+            <Box key="review-figure" flexDirection="row" justifyContent="center">
+              <Svg source={painted} alt={isBefore ? '흐름 그림' : `흐름 그림 ${reviewNow.at + 1} / ${reviewNow.count}`} />
+            </Box>
+          )}
+          {isBefore
+            ? []
+            : [
+                <Box key="review-legend" flexDirection="row" gap={1}>
+                  <Text color="#4f8cff">■</Text>
+                  <Text dimColor>지금 단계</Text>
+                  <Text color="#3fb950">■</Text>
+                  <Text dimColor>앞에서 지난 칸</Text>
+                  <Text color="#6e7681">□</Text>
+                  <Text dimColor>아직 안 지난 칸</Text>
+                </Box>,
+                <Text key="review-visited">{reviewCountLine(reviewNow)}</Text>,
+              ]}
+          {log
+            ? [
+                <Box key="review-log" flexDirection="column" borderStyle="round" borderColor="#4f8cff" paddingX={1}>
+                  <Box flexDirection="row" gap={1}>
+                    <Text bold>{log.title}</Text>
+                    <Text color={log.isOk ? '#3fb950' : '#f85149'}>{log.result}</Text>
+                  </Box>
+                  {log.last ? <Text dimColor>{log.last}</Text> : null}
+                  {log.cmd ? <Text>{log.cmd}</Text> : null}
+                  {log.out ? <Text dimColor>{log.out}</Text> : null}
+                </Box>,
+              ]
+            : []}
+          <Text key="review-hint" dimColor>{isBefore ? '아직 돌린 기록이 없습니다. 만든 뒤에는 이 그림 위에서 실제 로그가 재생됩니다.' : '끝까지 넘겨도 색이 없는 칸 = 돌려 보지 않은 갈래'}</Text>
+        </Box>,
+        undefined,
+        isBefore ? '만들기 전 — 흐름 그림' : '실제 로그 재생',
+      )
+    }
+
     const wordsCard = () =>
       card(
         <Box flexDirection="column">
           <Box flexDirection="row">
-            <Button key="words-toggle" plain onPress={() => void update($, wordsView, one => ({ ...one, isOpen: !one.isOpen }))}>
+            <Button key="words-toggle" plain onPress={() => void toggleWords().catch(() => undefined)}>
               {`${wordsOpen.isOpen ? '▾' : '▸'} 낱말 사전 ${wordList.length}`}
             </Button>
           </Box>
@@ -5565,11 +5824,41 @@ export const register: Register = on => {
         hung
       )
 
+    // The blocked-work card (it folds its own details). It is no part of what the plan card folds away: with the
+    // plan card folded it is drawn right above it, so work that is stuck is never out of sight.
+    const blocksEl =
+      shownBlocks.length > 0
+        ? card(
+            <>
+              <Box flexDirection="row" justifyContent="space-between">
+                <Text bold color="#f85149">{`막힌 작업 ${shownBlocks.length}`}</Text>
+                <Button key="blocks-toggle" label={open.blocks ? '접기' : '펼치기'} onPress={toggle('blocks')} />
+              </Box>
+              {shownBlocks.map(block => (
+                <>
+                  <Text color="#f85149">{block.title}</Text>
+                  {open.blocks && <Text dimColor>{block.detail}</Text>}
+                </>
+              ))}
+            </>,
+            '#f85149',
+          )
+        : null
+    foldFacts.planTitle = plan.title
+    foldFacts.stepsDone = count.done
+    foldFacts.stepsTotal = count.total
+
     return (
       <Box flexDirection="column">
         {mirrorLine}
         {order[0] === 'card' ? turnCardEl : null}
         {topCards(sections)}
+        {agentCardEl}
+        {reviewCard()}
+        {foldsNow.plan ? blocksEl : null}
+        {foldCard(
+          'plan',
+          <Box key="plan-fold" flexDirection="column">
         {barNow ? (
           <Box key="now-bar" flexDirection="row" gap={1} alignItems="center" borderStyle="round" borderColor={STATE_COLOR.doing} paddingX={1}>
             {Svg ? (
@@ -5604,26 +5893,9 @@ export const register: Register = on => {
         {plan.isArchived ? <Text dimColor>진행 중인 계획이 없어 최근 끝난 계획을 보여 줍니다.</Text> : null}
         {plans.length > 1 && Select ? null : <Text bold>{plan.title}</Text>}
         <Text dimColor>{`상태: ${statusWords(plan.status, stages, plan.pausedBy ? titleOf(plans, plan.pausedBy) : '')}`}</Text>
-        {shownBlocks.length > 0
-          ? card(
-              <>
-                <Box flexDirection="row" justifyContent="space-between">
-                  <Text bold color="#f85149">{`막힌 작업 ${shownBlocks.length}`}</Text>
-                  <Button key="blocks-toggle" label={open.blocks ? '접기' : '펼치기'} onPress={toggle('blocks')} />
-                </Box>
-                {shownBlocks.map(block => (
-                  <>
-                    <Text color="#f85149">{block.title}</Text>
-                    {open.blocks && <Text dimColor>{block.detail}</Text>}
-                  </>
-                ))}
-              </>,
-              '#f85149',
-            )
-          : null}
+        {blocksEl}
 
         {isNowFirst ? nowEl : null}
-        {agentCardEl}
         {card(
           <>
             <Box flexDirection="row" justifyContent="space-between">
@@ -5786,12 +6058,14 @@ export const register: Register = on => {
               </Box>,
             )
           : null}
+          </Box>,
+        )}
 
         {galleryCard()}
         {sections.includes('words') ? wordsCard() : null}
-        <Button key="more-toggle" label={open.more ? '접기 — 진행률 · 시험 결과 · 변경 이력' : '더 보기 — 진행률 · 시험 결과 · 변경 이력'} onPress={() => void toggleMore().catch(() => undefined)} />
-        {open.more ? (
-          <Box flexDirection="column" marginTop={1}>
+        {foldCard(
+          'more',
+          <Box key="more-fold" flexDirection="column">
         {returnLine(plan, plans) ? <Text dimColor>{returnLine(plan, plans)}</Text> : null}
         {plan.history.length > 0 ? (
           <Box flexDirection="column">
@@ -5899,8 +6173,11 @@ export const register: Register = on => {
               rows.map(row => <Text color={RESULT_COLOR[row.result]}>{`${row.id} ${row.name} — ${RESULT_LABEL[row.result]}`}</Text>)}
           </>,
         )}
-          </Box>
-        ) : null}
+          </Box>,
+          undefined,
+          '',
+          'more-toggle',
+        )}
       </Box>
     )
   })

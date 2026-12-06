@@ -789,7 +789,9 @@ test('no-lookback T1 회고 요약 칸은 없다 — 요약 파일이 남아 있
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   const drawn = await drawnText($)
 
-  expect(drawn).toContain('접기 — 진행률 · 시험 결과 · 변경 이력')
+  // the cards under 더 보기 are open here: its title line is there, and a line only those cards draw
+  expect(drawn).toContain('"key":"more-toggle"')
+  expect(drawn).toContain('진행률')
   for (const gone of ['아직 셀 것이 없음', '개선점', '보고서 열기', '2026-10-22']) expect(drawn).not.toContain(gone)
   expect((await ui.findAll({ type: 'Button' })).map(button => String(button.props.label ?? '')).filter(label => /보고서|개선점/.test(label))).toEqual([])
   await ui.unmount()
@@ -11013,6 +11015,8 @@ test('agent-card T4 오래된 줄을 지운다', () => {
   expect(agentCard([], now, formatDuration)).toBe(null)
 })
 
+// The card's place: above the step flow, as its own plan set it (it must catch the eye) — since the pane's cards fold,
+// that is above the review card and the plan card.
 test('agent-card T5 에이전트 칸이 단계 흐름 위에 그려지고 줄마다 값이 보인다', async ($, on) => {
   engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: CARD_STEPS }) })
   agentEngine(on)
@@ -15169,3 +15173,605 @@ test('review T18f 거울 — 작업 세션은 갤러리의 줄(이름 · 상태 
   expect(textsOf(await drawnNodes($)).filter(one => one === '가득 참' || one === '지금 쌓이는 곳')).toEqual(['지금 쌓이는 곳', '가득 참', '가득 참'])
   await remote.unmount()
 })
+
+// ── after pane 0.23.0: the review card over the plan (the core's flow picture, the real log replayed on it), ──
+// ── and every card folds — a title line that is one button, a summary that stays, kept per project ──
+import {
+  DEFAULT_FOLDS,
+  FOLD_IDS,
+  REVIEW_PLAY_MS,
+  REVIEW_SVG_LIMIT,
+  foldOf,
+  foldSummary,
+  foldToggled,
+  reviewCountLine,
+  reviewDataOf,
+  reviewIdsOf,
+  reviewLabelsOf,
+  reviewLogCard,
+  reviewMove,
+  reviewPaint,
+  reviewRunsOf,
+  reviewSummary,
+  reviewSvgOf,
+  reviewView,
+  reviewWire,
+  reviewWireMark,
+  takeReviewWire,
+} from './model'
+
+// A flow picture as the core draws one: an arrow is a group 'e-<from>--<to>' with a line and a head, a box a group
+// 'n-<id>' with a shape and its words. Four boxes; box d is on a branch no recorded run goes through.
+const flowEdge = (from: string, to: string, label = '') => `<g class="edge" id="e-${from}--${to}"><polyline class="ln" points="10,10 10,40"/><polygon class="hd" points="6,33 14,33 10,40"/>${label ? `<text x="18" y="24" text-anchor="start">${label}</text>` : ''}</g>`
+const flowNode = (id: string, kind: string, words: string) => `<g class="node k-${kind}" id="n-${id}"><rect class="shape" x="28" y="38" width="148" height="48" rx="6"/><text x="102" y="66">${words}</text></g>`
+const FLOW_SVG = `<svg viewBox="0 0 200 320" role="img" aria-label="demo 흐름">\n${[flowEdge('a', 'b'), flowEdge('b', 'c', '예'), flowEdge('b', 'd', '아니오'), flowNode('a', 'start', '시작'), flowNode('b', 'decision', '가르기'), flowNode('c', 'step', '만들기'), flowNode('d', 'step', '거절')].join('\n')}\n</svg>`
+const FLOW_HTML = `<!DOCTYPE html>\n<html lang="ko"><head><title>흐름 그림</title><style>.node .shape{fill:var(--panel)}</style></head>\n<body><main><div class="fig">${FLOW_SVG}</div></main><script>var at = 0</script></body></html>`
+const FLOW_BOXES = JSON.stringify({
+  title: 'demo 흐름',
+  nodes: [{ id: 'a', label: '시작', kind: 'start' }, { id: 'b', label: '가르기', kind: 'decision' }, { id: 'c', label: '만들기', kind: 'step' }, { id: 'd', label: '거절', kind: 'step' }],
+  edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'c', label: '예' }, { from: 'b', to: 'd', label: '아니오' }],
+})
+// Three recorded runs, with a line that is no JSON and one that names no boxes between them.
+const FLOW_TRACE = [
+  JSON.stringify({ at: '2026-12-06T11:59:26+0900', label: 'S1 첫 걸음', cmd: 'bash tests/one.sh', exit: 0, nodes: ['a', 'b'], ok: true, out: 'ok S1 첫 걸음', cut: false }),
+  '{ not json',
+  JSON.stringify({ label: 'S2 갈래', cmd: 'bash tests/two.sh', exit: 1, nodes: ['b', 'c'], ok: false, out: 'bad S2 갈래\n둘째 줄' }),
+  JSON.stringify({ label: '칸이 없는 줄', cmd: 'true' }),
+  '',
+  JSON.stringify({ label: 'S3 끝', cmd: 'bash tests/three.sh', exit: 0, nodes: ['c'], out: '' }),
+].join('\n')
+const FLOW_IDS = { nodes: ['a', 'b', 'c', 'd'], edges: ['a--b', 'b--c', 'b--d'] }
+
+// A project whose plan 'a' has the review files (trace: none before anything was run).
+const reviewPlanKit = (on: On, opts: { trace?: string; settings?: string; hasBoxes?: boolean; isClockMocked?: boolean } = {}) => {
+  const kit = engine(on, { a: plan({ title: '검토 자료 계획', status: 'in_progress', steps: ['[x] a', 'b', 'c'] }) }, { at: 1_000_000 }, {}, opts.isClockMocked ?? false)
+  withProject(kit, { settings: opts.settings ?? '{"SCV_LANG":"korean"}' })
+  if (opts.hasBoxes !== false) kit.extra['scv/promote/a/FLOW.json'] = FLOW_BOXES
+  kit.extra['scv/promote/a/evidence/flow.html'] = FLOW_HTML
+  if (opts.trace) kit.extra['scv/promote/a/TRACE.jsonl'] = opts.trace
+
+  return kit
+}
+const reviewPicture = (nodes: readonly Drawn[]) => nodes.find(node => node.type === 'Svg' && String(node.props?.alt).startsWith('흐름 그림'))
+const stepCount = (ui: Parameters<typeof text>[0]) => text(ui, /^\d+ \/ \d+$/)
+
+test('pane-review R1 순수함수 — 본체의 페이지에서 그림을 꺼내고, 기록을 읽고(깨진 줄은 건너뜀), 칸의 글을 읽는다', () => {
+  // the picture: the page's one svg element, as written
+  expect(reviewSvgOf(FLOW_HTML)).toBe(FLOW_SVG)
+  expect(reviewSvgOf('<html><body>그림 없음</body></html>')).toBeNull()
+  expect(reviewSvgOf(null)).toBeNull()
+  expect(reviewSvgOf('<svg viewBox="0 0 1 1"><rect/>')).toBeNull()
+  // the recorded runs: a line that is no JSON, or names no boxes, is skipped — the rest still replay
+  const runs = reviewRunsOf(FLOW_TRACE)
+  expect(runs).toEqual([
+    { label: 'S1 첫 걸음', ok: true, cmd: 'bash tests/one.sh', nodes: ['a', 'b'], out: 'ok S1 첫 걸음' },
+    { label: 'S2 갈래', ok: false, cmd: 'bash tests/two.sh', nodes: ['b', 'c'], out: 'bad S2 갈래\n둘째 줄' },
+    // no word of its own on passing: the command's exit code says it
+    { label: 'S3 끝', ok: true, cmd: 'bash tests/three.sh', nodes: ['c'], out: '' },
+  ])
+  expect(reviewRunsOf('')).toEqual([])
+  expect(reviewRunsOf(null)).toEqual([])
+  expect(reviewRunsOf('[1,2]\n"글"\n{"nodes":"a"}')).toEqual([])
+  // the boxes' words, and the names the picture itself draws
+  expect(reviewLabelsOf(FLOW_BOXES)).toEqual({ a: '시작', b: '가르기', c: '만들기', d: '거절' })
+  expect(reviewLabelsOf('{ not json')).toBeNull()
+  expect(reviewLabelsOf('{"title":"x"}')).toBeNull()
+  expect(reviewIdsOf(FLOW_SVG)).toEqual(FLOW_IDS)
+  expect(reviewIdsOf('<svg><g class="node k-step" id="n-x{}"></g><g class="node k-step" id="n-ok_1"></g></svg>').nodes).toEqual(['ok_1'])
+  // what the card is drawn from: nothing without the boxes file, nothing without a picture
+  expect(reviewDataOf(FLOW_HTML, FLOW_TRACE, FLOW_BOXES)).toEqual({ svg: FLOW_SVG, steps: runs, labels: { a: '시작', b: '가르기', c: '만들기', d: '거절' } })
+  expect(reviewDataOf(FLOW_HTML, null, FLOW_BOXES)?.steps).toEqual([])
+  expect(reviewDataOf(FLOW_HTML, FLOW_TRACE, null)).toBeNull()
+  expect(reviewDataOf('<p>그림 없음</p>', FLOW_TRACE, FLOW_BOXES)).toBeNull()
+})
+
+test('pane-review R2 순수함수 — 한 단계가 칠하는 것과 색 넣기: 지금 · 지난 칸과 화살표의 규칙이 style 에 있고, 본체의 그림은 그대로다', () => {
+  const runs = reviewRunsOf(FLOW_TRACE)
+  // the second step: its boxes and the arrow between them are now; what the first step painted and this one does not is seen
+  const second = reviewView(runs, 1, FLOW_IDS)
+  expect(second).toEqual({ at: 1, count: 3, now: ['n-b', 'n-c', 'e-b--c'], seen: ['n-a', 'e-a--b'], visited: 3, total: 4, isLast: false, untried: 1 })
+  expect(reviewView(runs, 0, FLOW_IDS)).toMatchObject({ now: ['n-a', 'n-b', 'e-a--b'], seen: [], visited: 2 })
+  expect(reviewView(runs, 2, FLOW_IDS)).toMatchObject({ now: ['n-c'], seen: ['n-a', 'n-b', 'e-a--b', 'e-b--c'], visited: 3, isLast: true, untried: 1 })
+  // a step past either end is the nearest one; a box or an arrow the picture does not draw is left out
+  expect(reviewView(runs, 9, FLOW_IDS).at).toBe(2)
+  expect(reviewView(runs, -3, FLOW_IDS).at).toBe(0)
+  expect(reviewView([{ label: 'x', ok: true, cmd: '', nodes: ['c', 'a', 'zz'], out: '' }], 0, FLOW_IDS).now).toEqual(['n-c', 'n-a'])
+  expect(reviewView([], 0, FLOW_IDS)).toEqual({ at: 0, count: 0, now: [], seen: [], visited: 0, total: 4, isLast: false, untried: 4 })
+
+  const painted = reviewPaint(FLOW_SVG, second.now, second.seen, 'dark')
+  const style = painted.match(/<style>(.*?)<\/style>/)?.[1] ?? ''
+  // the step in view: blue boxes with dark bold words, a thicker blue arrow
+  expect(style).toContain('#n-b .shape,#n-c .shape{fill:#4f8cff;stroke:#4f8cff}')
+  expect(style).toContain('#n-b text,#n-c text{fill:#06121f;font-weight:600}')
+  expect(style).toContain('#e-b--c .ln{stroke:#4f8cff;stroke-width:2.5}')
+  expect(style).toContain('#e-b--c .hd{fill:#4f8cff}')
+  // what a step before went through: green
+  expect(style).toContain('#n-a .shape{fill:#153326;stroke:#3fb950}')
+  expect(style).toContain('#e-a--b .ln{stroke:#3fb950}')
+  // the colours as drawn, and — while the log replays — what no step went through yet is dimmed
+  expect(style).toContain('.node .shape{fill:#161b22;stroke:#6e7681;stroke-width:1.5}')
+  expect(style).toContain('.node .shape{stroke:#3d444d}.node text{fill:#8b949e}')
+  expect(style).not.toContain('#n-d')
+  // the core's picture is as written: one style element after the opening tag, which gets the svg namespace and a size
+  expect(painted.match(/<style>/g)).toHaveLength(1)
+  expect(painted.startsWith('<svg viewBox="0 0 200 320" role="img" aria-label="demo 흐름" xmlns="http://www.w3.org/2000/svg" width="200" height="320"><style>')).toBe(true)
+  expect(painted.endsWith(FLOW_SVG.slice(FLOW_SVG.indexOf('>') + 1))).toBe(true)
+  expect(painted.replace(/<style>.*?<\/style>/, '').replace(' xmlns="http://www.w3.org/2000/svg" width="200" height="320"', '')).toBe(FLOW_SVG)
+  // a wider picture is drawn 300 wide, its height in step; a size the picture has is kept
+  expect(reviewPaint('<svg viewBox="0 0 380 892"><g/></svg>', [], [], 'dark')).toContain('width="300" height="704"')
+  expect(reviewPaint('<svg xmlns="http://www.w3.org/2000/svg" width="90" height="40" viewBox="0 0 380 892"><g/></svg>', [], [], 'dark').startsWith('<svg xmlns="http://www.w3.org/2000/svg" width="90" height="40" viewBox="0 0 380 892"><style>')).toBe(true)
+  // before anything was run: the colours as drawn only — no step colour, nothing dimmed
+  const before = reviewPaint(FLOW_SVG, [], [], 'dark', false)
+  expect(before).not.toContain('#3d444d')
+  expect(before).not.toContain('#n-')
+  // both looks: the light values alone, or (auto) the dark ones with the light ones under the surface's own choice
+  expect(reviewPaint(FLOW_SVG, second.now, second.seen, 'light')).toContain('#n-b .shape,#n-c .shape{fill:#0b6bcb;stroke:#0b6bcb}')
+  expect(reviewPaint(FLOW_SVG, second.now, second.seen, 'light')).not.toContain('#4f8cff')
+  const auto = reviewPaint(FLOW_SVG, second.now, second.seen)
+  expect(auto).toContain('#n-b .shape,#n-c .shape{fill:#4f8cff;stroke:#4f8cff}')
+  expect(auto).toContain('@media (prefers-color-scheme:light){')
+  expect(auto.slice(auto.indexOf('@media'))).toContain('#n-b .shape,#n-c .shape{fill:#0b6bcb;stroke:#0b6bcb}')
+  // a name a style rule cannot carry safely makes no rule; a text that is no svg comes back as it is
+  expect(reviewPaint(FLOW_SVG, ['n-a}*{display:none', 'n-b'], [], 'dark')).not.toContain('display:none')
+  expect(reviewPaint('<p>그림 아님</p>', ['n-a'], [])).toBe('<p>그림 아님</p>')
+})
+
+test('pane-review R3 순수함수 — 단계 넘김은 양 끝에서 멈추고, 로그 한 장과 지난 칸의 줄을 만든다', () => {
+  expect([reviewMove(0, 'prev', 3), reviewMove(0, 'next', 3), reviewMove(1, 'next', 3), reviewMove(2, 'next', 3), reviewMove(2, 'prev', 3), reviewMove(2, 'first', 3)]).toEqual([0, 1, 2, 2, 1, 0])
+  expect([reviewMove(0, 'next', 0), reviewMove(0, 'prev', 0), reviewMove(5, 'next', 1), reviewMove(Number.NaN, 'next', 3)]).toEqual([0, 0, 0, 1])
+
+  const runs = reviewRunsOf(FLOW_TRACE)
+  const labels = reviewLabelsOf(FLOW_BOXES) ?? {}
+  expect(reviewLogCard(runs[1] as never, 1, labels)).toEqual({ title: '2. S2 갈래', isOk: false, result: '실패', last: '→ 만들기', cmd: '$ bash tests/two.sh', out: 'bad S2 갈래\n둘째 줄' })
+  expect(reviewLogCard(runs[0] as never, 0, labels)).toMatchObject({ title: '1. S1 첫 걸음', isOk: true, result: '통과', last: '→ 가르기' })
+  // nothing written, no command, a last box the boxes file does not name: those lines are left out
+  expect(reviewLogCard({ label: '', ok: true, cmd: '', nodes: ['zz'], out: ' \n' }, 4, labels)).toEqual({ title: '5. 이름 없는 단계', isOk: true, result: '통과', last: null, cmd: null, out: null })
+  // a long output: its end only
+  const long = reviewLogCard({ label: 'x', ok: true, cmd: 'c', nodes: [], out: `${'앞'.repeat(900)}끝` }, 0, labels).out ?? ''
+  expect(long).toHaveLength(601)
+  expect(long.startsWith('…')).toBe(true)
+  expect(long.endsWith('끝')).toBe(true)
+
+  // how many boxes were gone through; at the last step, how many no run went through
+  expect(reviewCountLine(reviewView(runs, 1, FLOW_IDS))).toBe('칸 4개 중 3개를 지남')
+  expect(reviewCountLine(reviewView(runs, 2, FLOW_IDS))).toBe('칸 4개 중 3개를 지남 · 돌려 보지 않은 갈래 1개')
+  expect(reviewCountLine(reviewView(runs, 2, { nodes: ['a', 'b', 'c'], edges: [] }))).toBe('칸 3개 중 3개를 지남 · 돌려 보지 않은 갈래 없음')
+  // the folded card's one line
+  expect(reviewSummary(reviewView(runs, 1, FLOW_IDS))).toBe('2 / 3 단계 · 칸 4개 중 3개 지남')
+  expect(reviewSummary(reviewView([], 0, FLOW_IDS))).toBe('만들기 전 — 흐름 그림')
+})
+
+test('pane-review R4 창 — 기록이 없는 계획: 검토 칸이 위 카드 아래 · 계획 위에 있고, 색 없는 그림과 칸 · 화살표 수, 안내 줄이 보인다', async ($, on) => {
+  reviewPlanKit(on)
+  await start($)
+  const nodes = await drawnNodes($)
+  const texts = textsOf(nodes)
+  for (const said of ['검토', '만들기 전 — 흐름 그림', '칸 4 · 화살표 3', '아직 돌린 기록이 없습니다. 만든 뒤에는 이 그림 위에서 실제 로그가 재생됩니다.']) expect(texts).toContain(said)
+  const picture = reviewPicture(nodes)
+  expect(picture?.props?.alt).toBe('흐름 그림')
+  const source = String(picture?.props?.source)
+  expect(source).toContain('<style>.node .shape{fill:#161b22')
+  expect(source).not.toContain('#n-')
+  expect(source).not.toContain('#3d444d')
+  expect(source.endsWith(FLOW_SVG.slice(FLOW_SVG.indexOf('>') + 1))).toBe(true)
+  // the picture takes its own width (up to the pane's): no width is forced on the element
+  expect(picture?.props?.width).toBeUndefined()
+  // nothing to step through, and no page up to open: no button but the card's own title line
+  expect(keyed(nodes, 'Button', 'review-')).toEqual([])
+  for (const none of ['지금 단계', '실제 로그 재생']) expect(texts).not.toContain(none)
+  // the place: under the top cards, over the plan
+  const drawn = await drawnText($)
+  const at = (part: string) => {
+    expect(drawn).toContain(part)
+
+    return drawn.indexOf(part)
+  }
+  expect(at('저장해 둔 일(기어)')).toBeLessThan(at('만들기 전 — 흐름 그림'))
+  expect(at('만들기 전 — 흐름 그림')).toBeLessThan(at('"key":"fold-plan"'))
+  expect(at('"key":"fold-plan"')).toBeLessThan(at('단계 흐름'))
+})
+
+test('pane-review R5 창 — 기록이 있는 계획: 이전 · 다음으로 단계를 넘기면 그림의 색 · 로그 한 장 · 지난 칸의 줄이 그 단계의 것이 되고, 양 끝에서 멈춘다', async ($, on) => {
+  // the replay's beat waits on the clock: the test's own clock holds it
+  mock.clock(on, { now: 1_000_000 })
+  reviewPlanKit(on, { trace: FLOW_TRACE, isClockMocked: true })
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await stepCount(ui)).toBe('1 / 3')
+  expect(await labelsOf(ui, ['review-prev', 'review-next', 'review-play'])).toEqual(['이전', '다음', '재생'])
+  // no gallery page is up: no button for the large screen
+  expect(await has(ui, 'review-big')).toBe(false)
+  const first = textsOf(await drawnNodes($))
+  for (const said of ['실제 로그 재생', '1. S1 첫 걸음', '통과', '→ 가르기', '$ bash tests/one.sh', 'ok S1 첫 걸음', '칸 4개 중 2개를 지남', '지금 단계', '앞에서 지난 칸', '아직 안 지난 칸', '끝까지 넘겨도 색이 없는 칸 = 돌려 보지 않은 갈래']) expect(first).toContain(said)
+
+  await ui.press({ key: 'review-next' })
+  expect(await stepCount(ui)).toBe('2 / 3')
+  const nodes = await drawnNodes($)
+  const picture = reviewPicture(nodes)
+  expect(picture?.props?.alt).toBe('흐름 그림 2 / 3')
+  const source = String(picture?.props?.source)
+  expect(source).toContain('#n-b .shape,#n-c .shape{fill:#4f8cff;stroke:#4f8cff}')
+  expect(source).toContain('#n-a .shape{fill:#153326;stroke:#3fb950}')
+  expect(source.length).toBeLessThanOrEqual(REVIEW_SVG_LIMIT)
+  const second = textsOf(nodes)
+  for (const said of ['2. S2 갈래', '실패', '→ 만들기', '$ bash tests/two.sh', 'bad S2 갈래\n둘째 줄', '칸 4개 중 3개를 지남']) expect(second).toContain(said)
+  expect(second).not.toContain('1. S1 첫 걸음')
+
+  // the last step says how many boxes no run went through, and a press past it stays there
+  await ui.press({ key: 'review-next' })
+  await ui.press({ key: 'review-next' })
+  expect(await stepCount(ui)).toBe('3 / 3')
+  expect(textsOf(await drawnNodes($))).toContain('칸 4개 중 3개를 지남 · 돌려 보지 않은 갈래 1개')
+  for (let press = 0; press < 4; press += 1) await ui.press({ key: 'review-prev' })
+  expect(await stepCount(ui)).toBe('1 / 3')
+
+  // 재생: the button says 멈춤 while the replay runs — from the first step here — and a press stops it
+  await ui.press({ key: 'review-play' })
+  expect(await labelOf(ui, 'review-play')).toBe('멈춤')
+  await ui.press({ key: 'review-play' })
+  expect(await labelOf(ui, 'review-play')).toBe('재생')
+  // a press on 이전 · 다음 stops a replay too
+  await ui.press({ key: 'review-play' })
+  await ui.press({ key: 'review-next' })
+  expect(await labelOf(ui, 'review-play')).toBe('재생')
+  expect(await stepCount(ui)).toBe('2 / 3')
+  await ui.unmount()
+})
+
+test('pane-review R5b 창 — 재생은 박자마다 다음 단계로 넘어가 끝에서 멈추고, 끝에서 누르면 처음부터 다시 돈다', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_000_000 })
+  reviewPlanKit(on, { trace: FLOW_TRACE, isClockMocked: true })
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'review-play' })
+  expect(await stepCount(ui)).toBe('1 / 3')
+  expect(await labelOf(ui, 'review-play')).toBe('멈춤')
+  // short of a beat nothing moves; each beat is one step on
+  await clock.advance(REVIEW_PLAY_MS - 100)
+  expect(await stepCount(ui)).toBe('1 / 3')
+  await clock.advance(100)
+  expect(await stepCount(ui)).toBe('2 / 3')
+  expect(await labelOf(ui, 'review-play')).toBe('멈춤')
+  // the second beat is the last of the three steps: the replay stops by itself, and no later beat moves anything
+  await clock.advance(REVIEW_PLAY_MS)
+  expect(await stepCount(ui)).toBe('3 / 3')
+  expect(await labelOf(ui, 'review-play')).toBe('재생')
+  await clock.advance(REVIEW_PLAY_MS * 3)
+  expect(await stepCount(ui)).toBe('3 / 3')
+  // pressed at the end: from the first step again
+  await ui.press({ key: 'review-play' })
+  expect(await stepCount(ui)).toBe('1 / 3')
+  expect(await labelOf(ui, 'review-play')).toBe('멈춤')
+  await ui.press({ key: 'review-play' })
+  expect(await labelOf(ui, 'review-play')).toBe('재생')
+  await clock.advance(REVIEW_PLAY_MS * 2)
+  expect(await stepCount(ui)).toBe('1 / 3')
+  await ui.unmount()
+})
+
+test('pane-review R5c 창 — 갤러리 페이지가 올라가 있으면 "큰 화면"이 그 페이지를 앱 안에서 열고(크게 보기와 같은 길), 그림이 한도를 넘으면 그림 대신 한 줄이다', async ($, on) => {
+  const a = await galleryPressKit($, on)
+  await $.command.run({ command: 'scv-gallery', args: '' } as never)
+  await settle()
+  expect(a.tool.publishes()).toHaveLength(1)
+  // the plan's review files: read with the project at the next start
+  a.kit.extra['scv/promote/a/FLOW.json'] = FLOW_BOXES
+  a.kit.extra['scv/promote/a/evidence/flow.html'] = FLOW_HTML
+  a.kit.extra['scv/promote/a/TRACE.jsonl'] = FLOW_TRACE
+  await start($)
+  await settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await labelOf(ui, 'review-big')).toBe('큰 화면')
+  await ui.press({ key: 'review-big' })
+  await settle()
+  expect(a.tool.opens().map(({ tool, action, url }) => ({ tool, action, url }))).toEqual([{ tool: 'Artifact', action: 'open', url: GAL_URL }])
+  await ui.unmount()
+  // before anything was run the same control reads 큰 화면으로 보기
+  delete a.kit.extra['scv/promote/a/TRACE.jsonl']
+  await start($)
+  await settle()
+  expect(keyed(await drawnNodes($), 'Button', 'review-big').map(button => button.props?.label)).toEqual(['큰 화면으로 보기'])
+  // a picture over what the pane can carry: one line in its place, the rest of the card as it is
+  a.kit.extra['scv/promote/a/evidence/flow.html'] = FLOW_HTML.replace('</svg>', `<!--${'x'.repeat(REVIEW_SVG_LIMIT)}--></svg>`)
+  await start($)
+  await settle()
+  const big = await drawnNodes($)
+  expect(reviewPicture(big)).toBeUndefined()
+  expect(textsOf(big)).toContain('그림이 너무 커서 창에 싣지 못합니다 — 큰 화면에서 보세요.')
+  expect(textsOf(big)).toContain('칸 4 · 화살표 3')
+})
+
+test('pane-review R6 창 — 검토 자료가 끔이거나, 흐름 자료가 없는 계획이거나, 계획이 없으면 검토 칸이 없다', async ($, on) => {
+  const kit = reviewPlanKit(on, { trace: FLOW_TRACE, settings: '{"SCV_REVIEW_VISUAL":"off"}' })
+  await start($)
+  const off = await drawnNodes($)
+  expect(textsOf(off)).not.toContain('검토')
+  expect(reviewPicture(off)).toBeUndefined()
+  // switched on again: the card is there at the next refresh
+  kit.extra['scv/scv_settings.json'] = '{"SCV_REVIEW_VISUAL":"flow"}'
+  await start($)
+  expect(textsOf(await drawnNodes($))).toContain('검토')
+  // the boxes file is gone: no card, whatever else the folder holds
+  delete kit.extra['scv/promote/a/FLOW.json']
+  await start($)
+  const bare = await drawnNodes($)
+  expect(textsOf(bare)).not.toContain('검토')
+  expect(reviewPicture(bare)).toBeUndefined()
+})
+
+test('pane-review R6b 창 — 계획이 없는 화면에는 검토 칸을 두지 않는다', async ($, on) => {
+  const kit = engine(on, {})
+  withProject(kit)
+  kit.extra['scv/promote/a/FLOW.json'] = FLOW_BOXES
+  kit.extra['scv/promote/a/evidence/flow.html'] = FLOW_HTML
+  await start($)
+  const nodes = await drawnNodes($)
+  expect(textsOf(nodes)).not.toContain('검토')
+  expect(reviewPicture(nodes)).toBeUndefined()
+})
+
+test('pane-review R7 원격 창 — 작업 세션이 보낸 그림과 기록으로 같은 칸을 그리고, 단계 번호는 보는 쪽 것이다. 옛 판 작업 세션이면 칸이 없다', async ($, on) => {
+  const data = reviewDataOf(FLOW_HTML, FLOW_TRACE, FLOW_BOXES)
+  if (!data) throw new Error('fixture')
+  const wire = reviewWire(data)
+  if (!wire) throw new Error('fixture')
+  // pure: what is sent — the picture, the runs with each output's end, the boxes' words, under a mark of the whole
+  expect(Object.keys(wire).sort()).toEqual(['labels', 'mark', 'steps', 'svg'])
+  expect({ svg: wire.svg, steps: wire.steps, labels: wire.labels }).toEqual(data)
+  expect(reviewWire(null)).toBeNull()
+  expect(reviewWireMark(wire)).toEqual({ mark: wire.mark })
+  expect(reviewWireMark(null)).toBeNull()
+  const long = { ...data, steps: data.steps.map(step => ({ ...step, out: `${'x'.repeat(1000)}끝` })) }
+  expect(reviewWire(long)?.steps.map(step => step.out.length)).toEqual([300, 300, 300])
+  expect(reviewWire(long)?.steps[0]?.out.endsWith('끝')).toBe(true)
+  expect(reviewWire(long)?.mark).not.toBe(wire.mark)
+  // over the room: the outputs are left out; still over it: nothing is sent
+  const bare = JSON.stringify({ svg: data.svg, steps: data.steps.map(step => ({ ...step, out: '' })), labels: data.labels }).length
+  expect(reviewWire(long, bare + 20)?.steps.map(step => step.out)).toEqual(['', '', ''])
+  expect(reviewWire(long, bare - 1)).toBeNull()
+  // pure: what a viewer takes — the whole, or (a mark alone) what it holds under that mark; anything else is no card
+  expect(takeReviewWire(JSON.parse(JSON.stringify(wire)), null)).toEqual(wire)
+  expect(takeReviewWire({ mark: wire.mark }, wire)).toEqual(wire)
+  expect(takeReviewWire({ mark: wire.mark }, null)).toBeNull()
+  expect(takeReviewWire({ mark: 'another' }, wire)).toBeNull()
+  for (const wrong of [undefined, null, 'x', {}, { svg: FLOW_SVG }, { mark: 'm', svg: FLOW_SVG, steps: 'x', labels: {} }, { mark: 'm', svg: 'x'.repeat(REVIEW_SVG_LIMIT + 1), steps: [], labels: {} }]) expect(takeReviewWire(wrong, wire)).toBeNull()
+  expect(takeReviewWire({ mark: 'm', svg: FLOW_SVG, steps: [{ label: 'ok', ok: true, cmd: 'c', nodes: ['a'], out: 'o' }, { label: 'no nodes' }, 7], labels: { a: '시작', b: 3 } }, null)).toEqual({
+    mark: 'm',
+    svg: FLOW_SVG,
+    steps: [{ label: 'ok', ok: true, cmd: 'c', nodes: ['a'], out: 'o' }],
+    labels: { a: '시작' },
+  })
+
+  const env = await startViewer($, on)
+  await hostSends($, HOST_STATE({ review: wire, inView: 'p' }))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await stepCount(ui)).toBe('1 / 3')
+  expect(reviewPicture(await drawnNodes($))?.props?.alt).toBe('흐름 그림 1 / 3')
+  // a press moves this pane's own step, and sends the working session nothing
+  await ui.press({ key: 'review-next' })
+  expect(await stepCount(ui)).toBe('2 / 3')
+  expect(actsOf(env)).toEqual([])
+  // a later state carries the mark alone: the card stays, at the step this viewer left it
+  await hostSends($, HOST_STATE({ review: { mark: wire.mark }, inView: 'p' }))
+  expect(await stepCount(ui)).toBe('2 / 3')
+  expect(textsOf(await drawnNodes($))).toContain('2. S2 갈래')
+  // the working session looks at another plan than this pane: its picture is not drawn over this one
+  await hostSends($, HOST_STATE({ review: { mark: wire.mark }, inView: 'another-plan' }))
+  expect(await stepCount(ui)).toBeUndefined()
+  // a working session of a version before the card sends none: no card
+  await hostSends($, HOST_STATE({ inView: 'p' }))
+  expect(textsOf(await drawnNodes($))).not.toContain('검토')
+  expect(reviewPicture(await drawnNodes($))).toBeUndefined()
+  await ui.unmount()
+})
+
+test('pane-review R8 작업 세션 — 그림과 기록을 한 번 보내고, 같은 것이면 다음부터는 표시만 보낸다', async ($, on) => {
+  const kit = reviewPlanKit(on, { trace: FLOW_TRACE })
+  await start($)
+  await $.session.receive(hello())
+  const first = lastSent(kit).review as { mark: string; svg?: string; steps?: unknown[]; labels?: unknown }
+  expect(first.svg).toBe(FLOW_SVG)
+  expect(first.steps).toHaveLength(3)
+  expect(first.labels).toEqual({ a: '시작', b: '가르기', c: '만들기', d: '거절' })
+  // the state goes again (the answer to a press): the picture and the log are the same — the mark alone
+  await actFrom($, { do: 'galleryOpen' })
+  await settle()
+  expect(lastSent(kit).review).toEqual({ mark: first.mark })
+  // a viewer that asks anew is sent the whole again
+  await $.session.receive(hello())
+  expect((lastSent(kit).review as { svg?: string }).svg).toBe(FLOW_SVG)
+  // the log grew: the whole goes again, under another mark
+  kit.extra['scv/promote/a/TRACE.jsonl'] = `${FLOW_TRACE}\n${JSON.stringify({ label: 'S4 더', cmd: 'bash tests/four.sh', exit: 0, nodes: ['b', 'd'], ok: true, out: '' })}`
+  await start($)
+  await $.session.receive(hello())
+  const grown = lastSent(kit).review as { mark: string; steps?: unknown[] }
+  expect(grown.steps).toHaveLength(4)
+  expect(grown.mark).not.toBe(first.mark)
+})
+
+test('fold F1 순수함수 — 접은 칸의 기억을 읽고(옛 더 보기 값을 이어받음), 뒤집고, 접은 줄의 요약을 만든다', () => {
+  // as the pane was before cards folded: all open — but 더 보기 and the word dictionary, folded at first
+  expect(foldOf(undefined)).toEqual(DEFAULT_FOLDS)
+  expect(FOLD_IDS.filter(id => DEFAULT_FOLDS[id])).toEqual(['words', 'more'])
+  // nothing kept yet: 더 보기 takes over what the older key said of it
+  expect(foldOf(undefined, true).more).toBe(false)
+  expect(foldOf(undefined, false).more).toBe(true)
+  expect(foldOf(null, true)).toEqual({ ...DEFAULT_FOLDS, more: false })
+  // a kept value wins over the older key; a card it does not name, or names wrongly, keeps its default
+  expect(foldOf({ plan: true, more: true }, true)).toEqual({ ...DEFAULT_FOLDS, plan: true, more: true })
+  expect(foldOf({ plan: 'yes', limits: true, other: true })).toEqual({ ...DEFAULT_FOLDS, limits: true })
+  expect(foldOf('x')).toEqual(DEFAULT_FOLDS)
+  // a press on a title line
+  const once = foldToggled(DEFAULT_FOLDS, 'plan')
+  expect(once).toEqual({ ...DEFAULT_FOLDS, plan: true })
+  expect(foldToggled(once, 'plan')).toEqual(DEFAULT_FOLDS)
+  expect(DEFAULT_FOLDS.plan).toBe(false)
+
+  // the one line a folded card keeps
+  expect(foldSummary('limits', { version: '0.24.0', contextPercent: 41.4 })).toBe('버전 0.24.0 · 컨텍스트 41%')
+  expect(foldSummary('limits', { version: null, contextPercent: 12 })).toBe('컨텍스트 12%')
+  expect(foldSummary('limits', {})).toBe('')
+  expect(foldSummary('switch', { isAskAll: false, review: '흐름 + 재생' })).toBe('끝에서만 물음 · 검토: 흐름 + 재생')
+  expect(foldSummary('switch', { isAskAll: true, review: null })).toBe('결정마다 물음')
+  expect(foldSummary('gears', { gears: 3 })).toBe('3')
+  expect(foldSummary('review', { reviewLine: '6 / 10 단계 · 칸 11개 중 7개 지남' })).toBe('6 / 10 단계 · 칸 11개 중 7개 지남')
+  expect(foldSummary('plan', { planTitle: '검토 자료 — 만들기 전 흐름 그림, 만든 뒤 재생 화면', stepsDone: 11, stepsTotal: 18 })).toBe('검토 자료 — 만들기 전 흐름 … · 11/18')
+  expect(foldSummary('plan', { planTitle: '짧은 계획', stepsDone: 0, stepsTotal: 3 })).toBe('짧은 계획 · 0/3')
+  expect(foldSummary('agents', { agentsWorking: 1 })).toBe('1 일하는 중')
+  expect(foldSummary('agents', { agentsWorking: 0 })).toBe('')
+  expect(foldSummary('gallery', { gallery: 12 })).toBe('12')
+  expect(foldSummary('words', { words: 3 })).toBe('3')
+  expect(foldSummary('more', {})).toBe('요약 · 진행률 · 시험 결과')
+})
+
+const FOLD_STORE = 'scv-dashboard:folds:/work'
+const foldLine = async ($: Engine, key: string) => rowText(keyed(await drawnNodes($), 'Button', key)[0])
+
+test('fold F2 창 — 칸마다 제목 줄이 단추다: 누르면 접히고 요약이 남으며, 접은 상태를 프로젝트마다 기억해 새 세션에서도 그대로다', async ($, on) => {
+  const kit = reviewPlanKit(on, { trace: FLOW_TRACE })
+  kit.extra['scv/words/WORDS.tsv'] = WORDS_TSV
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // at first every card is open, as the pane was (더 보기 as the older key says: open in this kit)
+  expect(await foldLine($, 'fold-switch')).toBe('[▾ 설정]')
+  expect(await foldLine($, 'fold-review')).toBe('[▾ 검토 실제 로그 재생]')
+  expect(await foldLine($, 'fold-plan')).toBe('[▾ 계획]')
+  expect(await foldLine($, 'more-toggle')).toBe('[▾ 더 보기]')
+  expect(textsOf(await drawnNodes($))).toContain('진행률')
+  expect(kit.store.get(FOLD_STORE)).toBeUndefined()
+
+  // the plan card folded: its band, picker, status and step flow are gone — one line with the title and the steps done
+  await ui.press({ key: 'fold-plan' })
+  expect(await foldLine($, 'fold-plan')).toBe('[▸ 계획 검토 자료 계획 · 1/3]')
+  const folded = await drawnText($)
+  for (const gone of ['단계 흐름', '상태: ']) expect(folded).not.toContain(gone)
+  expect(kit.store.get(FOLD_STORE)).toMatchObject({ plan: true, review: false, more: false })
+  // the review card and the settings card, each with its own line
+  await ui.press({ key: 'fold-review' })
+  expect(await foldLine($, 'fold-review')).toBe('[▸ 검토 1 / 3 단계 · 칸 4개 중 2개 지남]')
+  expect(reviewPicture(await drawnNodes($))).toBeUndefined()
+  await ui.press({ key: 'fold-switch' })
+  expect(await foldLine($, 'fold-switch')).toBe('[▸ 설정 결정마다 물음]')
+  expect(await drawnText($)).not.toContain('결정마다 물어보기')
+  // 더 보기 folds like every card, and the older key follows it
+  await ui.press({ key: 'more-toggle' })
+  expect(await foldLine($, 'more-toggle')).toBe('[▸ 더 보기 요약 · 진행률 · 시험 결과]')
+  expect(textsOf(await drawnNodes($))).not.toContain('진행률')
+  expect(kit.store.get('scv-dashboard:more')).toBe(false)
+  expect(kit.store.get(FOLD_STORE)).toEqual({ ...DEFAULT_FOLDS, plan: true, review: true, switch: true, more: true })
+  await ui.unmount()
+
+  // a new session of the project: the cards are as they were left
+  await start($)
+  expect(await foldLine($, 'fold-plan')).toBe('[▸ 계획 검토 자료 계획 · 1/3]')
+  expect(await foldLine($, 'fold-review')).toBe('[▸ 검토 1 / 3 단계 · 칸 4개 중 2개 지남]')
+  expect(await foldLine($, 'more-toggle')).toBe('[▸ 더 보기 요약 · 진행률 · 시험 결과]')
+  // … and a press opens one again
+  const again = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await again.press({ key: 'fold-plan' })
+  expect(await foldLine($, 'fold-plan')).toBe('[▾ 계획]')
+  expect(await drawnText($)).toContain('단계 흐름')
+  expect(kit.store.get(FOLD_STORE)).toMatchObject({ plan: false, review: true })
+  await again.unmount()
+})
+
+test('fold F2b 창 — 접은 상태 · 에이전트 · 갤러리 칸의 줄: 창의 버전과 컨텍스트 채움, 일하는 에이전트 수, 모은 것의 수', async ($, on) => {
+  const kit = versionKit(on)
+  agentEngine(on)
+  on('session.usage', () => ({ value: { rateLimits: LIMITS, context: { percent: 41.2 } } }) as never)
+  kit.store.set('scv-dashboard:gallery:/work', shelfStored(threeShelf()))
+  await start($)
+  await settle()
+  await spawnMore($, '테스트 조사')
+  const open = await drawnText($)
+  for (const shown of ['"폴더"', '[Explore] [haiku] [뒤에서]', '가득 참']) expect(open).toContain(shown)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  for (const key of ['fold-limits', 'fold-agents', 'fold-gallery']) await ui.press({ key })
+  expect([await foldLine($, 'fold-limits'), await foldLine($, 'fold-agents'), await foldLine($, 'fold-gallery')]).toEqual(['[▸ 상태 버전 0.12.0 · 컨텍스트 41%]', '[▸ 에이전트 1 일하는 중]', '[▸ 갤러리 5]'])
+  const folded = await drawnText($)
+  for (const gone of ['"폴더"', '[Explore] [haiku] [뒤에서]', '가득 참']) expect(folded).not.toContain(gone)
+  await ui.unmount()
+})
+
+test('fold F3 창 — 기어 칸과 낱말 사전은 제 제목 줄로 접히고(단추가 두 겹이 아니다), 그 상태도 같은 곳에 기억된다', async ($, on) => {
+  const kit = reviewPlanKit(on)
+  kit.extra['scv/words/WORDS.tsv'] = WORDS_TSV
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // one title line each, their own: no second one from the folds
+  for (const none of ['fold-gears', 'fold-words']) expect(await has(ui, none)).toBe(false)
+  for (const own of ['gears-toggle', 'words-toggle']) expect(await has(ui, own)).toBe(true)
+  await ui.press({ key: 'gears-toggle' })
+  await ui.press({ key: 'words-toggle' })
+  expect(kit.store.get(FOLD_STORE)).toMatchObject({ gears: true, words: false })
+  await ui.unmount()
+  // a new session: the gears card folded, the dictionary open — as left
+  await start($)
+  const nodes = await drawnNodes($)
+  expect(keyed(nodes, 'Button', 'gears-fold').map(button => button.props?.label)).toEqual(['펼치기'])
+  expect(await drawnText($)).toContain('▾ 낱말 사전 3')
+})
+
+test('fold F4 창 — 계획 칸을 접어도 막힌 작업 카드와 답을 기다리는 질문 카드는 보인다', async ($, on) => {
+  const kit = engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: FIVE }) })
+  kit.store.set(FOLD_STORE, { plan: true })
+  const held = dialog(on)
+  await start($)
+  await signal($, 1, 'done')
+  await signal($, 2, 'blocked', '시험 실패 — T3')
+  const blocked = await drawnNodes($)
+  expect(textsOf(blocked)).toContain('막힌 작업 1')
+  expect(textsOf(blocked)).toContain('b — 시험 실패 — T3')
+  expect(textsOf(blocked)).not.toContain('단계 흐름')
+  // the blocked-work card has no title line of the folds: it is never folded away (its own details fold as before)
+  expect(keyed(blocked, 'Button', 'blocks-toggle')).toHaveLength(1)
+  expect(keyed(blocked, 'Button', 'fold-blocks')).toEqual([])
+  // open, the plan card holds it where it always was: once, not twice
+  const asked = $.tool.call(ASK3) as Asked
+  await settle()
+  const nodes = await drawnNodes($)
+  expect(textsOf(nodes)).toContain(CARD_TITLE)
+  expect(textsOf(nodes)).toContain(Q3)
+  expect(nodes.find(node => node.props?.borderStyle !== undefined)?.props?.key).toBe('turn-card')
+  held.end?.({ result: { answers: {} } })
+  await asked
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'fold-plan' })
+  expect(textsOf(await drawnNodes($)).filter(one => one === '막힌 작업 1')).toHaveLength(1)
+  expect(await drawnText($)).toContain('단계 흐름')
+  await ui.unmount()
+})
+
+test('fold F5 영어 · 일본어를 고르면 제목 줄 · 접은 줄 · 검토 칸에 한글이 남지 않는다', async ($, on) => {
+  const kit = reviewPlanKit(on, { trace: FLOW_TRACE, settings: EN })
+  kit.store.set(FOLD_STORE, { switch: true, more: true })
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'review-next' })
+  await ui.press({ key: 'review-next' })
+  const drawn = await drawnText($)
+  for (const said of ['Review', 'Replay of the real log', 'Back', 'Next', 'Play', '3 / 3', 'this step', 'passed before', 'not passed yet', '3 of 4 boxes passed · 1 branches never run', 'asks at every decision', 'summary · progress · test results', 'Settings', 'More'])
+    expect(drawn).toContain(`"${said}"`)
+  // what the project itself wrote (the plan's title, a run's name and output, a box's words, a gear's own line)
+  // stays as written
+  expect(koreanLeft(drawn).filter(one => !/검토 자료 계획|S\d|만들기|가르기|시작|거절|흐름|묶음|만듦|돌림/.test(one))).toEqual([])
+  await ui.unmount()
+  const ja = toLang(PACKS.japanese ?? null)
+  expect(['상태', '검토', '에이전트', '만들기 전 — 흐름 그림', '6 / 10 단계 · 칸 11개 중 7개 지남', '1 일하는 중', '큰 화면으로 보기'].map(ja)).toEqual(['状態', 'レビュー', 'エージェント', '作る前 — フロー図', 'ステップ 6 / 10 · 11 個中 7 個通過', '1 作業中', '大きな画面で見る'])
+})
+
+// The pane's rows as one text each: a button in [ ] (● before a pressed one), a link with its address, a picture by
+// what it says and how long its source is.
+function rowText(node: unknown): string {
+  if (typeof node === 'string') return node
+  if (Array.isArray(node)) return node.map(rowText).filter(one => one !== '').join(' ')
+  if (!node || typeof node !== 'object') return ''
+  const one = node as Drawn
+  const kids = rowText(one.children ?? [])
+  const label = typeof one.props?.label === 'string' && kids === '' ? one.props.label : kids
+  if (one.type === 'Button') return `[${one.props?.variant === 'primary' ? '●' : ''}${label.replace(/\s+/g, ' ').trim()}]`
+  if (one.type === 'Link') return `<${label} → ${String(one.props?.href)}>`
+  if (one.type === 'Svg') return `(그림: ${String(one.props?.alt ?? '')})`
+
+  return kids
+}

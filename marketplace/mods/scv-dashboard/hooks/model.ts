@@ -5857,3 +5857,277 @@ export const takeGalleryWire = (value: unknown): GalleryWire | null => {
 
 // The rows the gallery card shows: the newest few, and how many more there are.
 export const galleryRowsShown = (rows: readonly GalleryRow[], room = GALLERY_ROWS_SHOWN): { rows: GalleryRow[]; more: number } => ({ rows: rows.slice(0, room), more: Math.max(0, rows.length - room) })
+
+// ── the review card: the plan's flow picture over the plan, and the real log replayed on it ───────────────
+// SCV's core makes three files in a plan's folder: evidence/flow.html (a page with the flow picture), FLOW.json
+// (the picture's boxes) and TRACE.jsonl (one line per thing that was really run, with the boxes it went through).
+// The pane draws the same picture — the core's own svg, with only the colours of the step in view put in.
+
+// One recorded run: its name, whether it passed, the command, the boxes it went through in order, and its output.
+export type ReviewStep = { label: string; ok: boolean; cmd: string; nodes: string[]; out: string }
+// What the card is drawn from: the picture, the recorded runs (none before anything was run) and each box's words.
+export type ReviewData = { svg: string; steps: ReviewStep[]; labels: Record<string, string> }
+
+export const REVIEW_FLOW_FILE = 'evidence/flow.html'
+export const REVIEW_TRACE_FILE = 'TRACE.jsonl'
+export const REVIEW_BOXES_FILE = 'FLOW.json'
+export const REVIEW_SVG_LIMIT = 131072
+export const REVIEW_WIDTH = 300
+export const REVIEW_PLAY_MS = 1600
+const REVIEW_OUT_ROOM = 600
+const REVIEW_STEPS_MAX = 400
+
+// The flow picture inside the core's page: its one svg element, as written. null: the page holds none.
+export const reviewSvgOf = (html: string | null | undefined): string | null => {
+  const from = (html ?? '').search(/<svg[\s>]/)
+  const to = (html ?? '').indexOf('</svg>', Math.max(0, from))
+
+  return from >= 0 && to > from ? (html ?? '').slice(from, to + '</svg>'.length) : null
+}
+
+// The recorded runs of a trace text: one JSON object a line. A line that is not one, or names no boxes list, is
+// skipped — the rest still replay. (The plan calls this one reviewStepsOf; that name is taken here by the steps
+// that await a person's look, so this is the runs' reader.)
+export const reviewRunsOf = (traceText: string | null | undefined): ReviewStep[] =>
+  (traceText ?? '')
+    .split('\n')
+    .flatMap((line): ReviewStep[] => {
+      if (line.trim() === '') return []
+      try {
+        const one = JSON.parse(line) as unknown
+        if (!isRecord(one) || !Array.isArray(one.nodes)) return []
+
+        return [
+          {
+            label: typeof one.label === 'string' ? one.label : '',
+            ok: one.ok === true || (one.ok === undefined && one.exit === 0),
+            cmd: typeof one.cmd === 'string' ? one.cmd : '',
+            nodes: one.nodes.filter((node): node is string => typeof node === 'string'),
+            out: typeof one.out === 'string' ? one.out : '',
+          },
+        ]
+      } catch {
+        return []
+      }
+    })
+    .slice(0, REVIEW_STEPS_MAX)
+
+// Each box's words from the boxes file (id → label); none for a text that is not such a file.
+export const reviewLabelsOf = (boxesText: string | null | undefined): Record<string, string> | null => {
+  try {
+    const one = JSON.parse(boxesText ?? '') as unknown
+    if (!isRecord(one) || !Array.isArray(one.nodes)) return null
+
+    return Object.fromEntries(one.nodes.flatMap(node => (isRecord(node) && typeof node.id === 'string' && typeof node.label === 'string' ? [[node.id, node.label] as const] : [])))
+  } catch {
+    return null
+  }
+}
+
+// What the card is drawn from, out of the three files' texts. null: no boxes file or no picture — then no card.
+export const reviewDataOf = (flowHtml: string | null | undefined, traceText: string | null | undefined, boxesText: string | null | undefined): ReviewData | null => {
+  const svg = reviewSvgOf(flowHtml)
+  const labels = reviewLabelsOf(boxesText)
+
+  return svg && labels ? { svg, steps: reviewRunsOf(traceText), labels } : null
+}
+
+// The boxes and arrows the picture itself draws, by the names the core gave them (a box 'n-<id>', an arrow
+// 'e-<from>--<to>'): only a name a style rule can safely carry.
+const REVIEW_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/
+export const reviewIdsOf = (svg: string): { nodes: string[]; edges: string[] } => {
+  const named = (kind: string, prefix: string) => [...svg.matchAll(new RegExp(`<g class="${kind}[^"]*" id="${prefix}-([^"]+)"`, 'g'))].map(found => found[1] ?? '').filter(name => REVIEW_NAME.test(name))
+
+  return { nodes: named('node', 'n'), edges: named('edge', 'e') }
+}
+
+// What one step of the replay looks like on the picture. now: the boxes the step in view went through and the
+// arrows between neighbours among them; seen: what the steps before it painted and this one does not; visited ·
+// total: how many of the picture's boxes were gone through so far; isLast: the last step is in view; untried: the
+// boxes no step went through (said only at the end). Names are the picture's own ('n-…', 'e-…').
+export type ReviewView = { at: number; count: number; now: string[]; seen: string[]; visited: number; total: number; isLast: boolean; untried: number }
+export const reviewView = (steps: readonly ReviewStep[], at: number, ids: { nodes: readonly string[]; edges: readonly string[] }): ReviewView => {
+  const shown = Math.max(0, Math.min(at, steps.length - 1))
+  const paintOf = (step: ReviewStep): string[] => [
+    ...step.nodes.filter(node => ids.nodes.includes(node)).map(node => `n-${node}`),
+    ...step.nodes.flatMap((node, i) => (i > 0 && ids.edges.includes(`${step.nodes[i - 1]}--${node}`) ? [`e-${step.nodes[i - 1]}--${node}`] : [])),
+  ]
+  const now = steps[shown] ? [...new Set(paintOf(steps[shown] as ReviewStep))] : []
+  const before = [...new Set(steps.slice(0, shown).flatMap(paintOf))]
+  const visited = new Set([...before, ...now].filter(name => name.startsWith('n-'))).size
+
+  return { at: shown, count: steps.length, now, seen: before.filter(name => !now.includes(name)), visited, total: ids.nodes.length, isLast: steps.length > 0 && shown === steps.length - 1, untried: ids.nodes.length - visited }
+}
+
+// The step in view after a press: one back, one on (never past either end), or the first.
+export const reviewMove = (at: number, how: 'prev' | 'next' | 'first', count: number): number => {
+  const last = Math.max(0, count - 1)
+  if (how === 'first') return 0
+
+  return Math.max(0, Math.min(last, (Number.isInteger(at) ? at : 0) + (how === 'next' ? 1 : -1)))
+}
+
+// The colours of the picture, dark and light: a box and an arrow as drawn, one no step went through yet while the
+// log replays (dim), one a step before went through (seen), and the step in view (now).
+type ReviewTone = { box: string; line: string; text: string; label: string; dimLine: string; dimText: string; seenFill: string; seenLine: string; seenText: string; nowFill: string; nowText: string }
+const REVIEW_DARK: ReviewTone = { box: '#161b22', line: '#6e7681', text: '#c9d1d9', label: '#8b949e', dimLine: '#3d444d', dimText: '#8b949e', seenFill: '#153326', seenLine: '#3fb950', seenText: '#e6edf3', nowFill: '#4f8cff', nowText: '#06121f' }
+const REVIEW_LIGHT: ReviewTone = { box: '#ffffff', line: '#5d6b79', text: '#17222d', label: '#5d6b79', dimLine: '#cfd8e0', dimText: '#5d6b79', seenFill: '#e3f4ec', seenLine: '#1f8a5b', seenText: '#17222d', nowFill: '#0b6bcb', nowText: '#ffffff' }
+const REVIEW_FONT = '"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",system-ui,sans-serif'
+const reviewRules = (tone: ReviewTone, now: readonly string[], seen: readonly string[], isReplay: boolean): string => {
+  const pick = (names: readonly string[], prefix: string, part: string) => names.filter(name => name.startsWith(prefix) && REVIEW_NAME.test(name)).map(name => `#${name} ${part}`).join(',')
+  const rule = (selector: string, body: string) => (selector === '' ? '' : `${selector}{${body}}`)
+
+  return [
+    `.node .shape{fill:${tone.box};stroke:${tone.line};stroke-width:1.5}`,
+    `.node text{fill:${tone.text};font-family:${REVIEW_FONT};font-size:12px;text-anchor:middle}`,
+    `.edge .ln{fill:none;stroke:${tone.line};stroke-width:1.5}.edge .hd{fill:${tone.line}}`,
+    `.edge text{fill:${tone.label};font-family:${REVIEW_FONT};font-size:11px}`,
+    ...(isReplay ? [`.node .shape{stroke:${tone.dimLine}}.node text{fill:${tone.dimText}}.edge .ln{stroke:${tone.dimLine}}.edge .hd{fill:${tone.dimLine}}`] : []),
+    rule(pick(seen, 'n-', '.shape'), `fill:${tone.seenFill};stroke:${tone.seenLine}`),
+    rule(pick(seen, 'n-', 'text'), `fill:${tone.seenText}`),
+    rule(pick(seen, 'e-', '.ln'), `stroke:${tone.seenLine}`),
+    rule(pick(seen, 'e-', '.hd'), `fill:${tone.seenLine}`),
+    rule(pick(now, 'n-', '.shape'), `fill:${tone.nowFill};stroke:${tone.nowFill}`),
+    rule(pick(now, 'n-', 'text'), `fill:${tone.nowText};font-weight:600`),
+    rule(pick(now, 'e-', '.ln'), `stroke:${tone.nowFill};stroke-width:2.5`),
+    rule(pick(now, 'e-', '.hd'), `fill:${tone.nowFill}`),
+  ].join('')
+}
+
+// The picture with its colours put in. The pane draws an svg as an image, which the page's own styles do not
+// reach: one style element goes right after the opening tag — the colours as drawn, then a rule for each box and
+// arrow of the step in view (now) and of the steps before it (seen). isReplay false: before anything was run, the
+// picture has no step colours and nothing is dimmed. theme 'auto' carries both looks and lets the surface's own
+// choice pick. The opening tag also gets what an image needs (the svg namespace) and the width the pane draws it
+// at (it shrinks with a narrower pane). Everything after the opening tag is the core's picture as written.
+export const reviewPaint = (svg: string, now: readonly string[], seen: readonly string[], theme: 'dark' | 'light' | 'auto' = 'auto', isReplay = true): string => {
+  const open = svg.match(/^<svg\b[^>]*>/)?.[0]
+  if (!open) return svg
+  const box = open.match(/viewBox="\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)\s*"/)
+  const width = box ? Math.min(REVIEW_WIDTH, Math.round(Number(box[1]))) : REVIEW_WIDTH
+  const height = box && Number(box[1]) > 0 ? Math.round((width * Number(box[2])) / Number(box[1])) : null
+  const sized = [
+    /\sxmlns=/.test(open) ? '' : ' xmlns="http://www.w3.org/2000/svg"',
+    /\swidth=/.test(open) ? '' : ` width="${width}"`,
+    /\sheight=/.test(open) || height === null ? '' : ` height="${height}"`,
+  ].join('')
+  const rules =
+    theme === 'auto'
+      ? `${reviewRules(REVIEW_DARK, now, seen, isReplay)}@media (prefers-color-scheme:light){${reviewRules(REVIEW_LIGHT, now, seen, isReplay)}}`
+      : reviewRules(theme === 'light' ? REVIEW_LIGHT : REVIEW_DARK, now, seen, isReplay)
+
+  return `${open.slice(0, -1)}${sized}><style>${rules}</style>${svg.slice(open.length)}`
+}
+
+// The one log card under the picture: the step's number and name, whether it passed, the words of the last box it
+// went through, its command, and the end of its output.
+export type ReviewLogCard = { title: string; isOk: boolean; result: string; last: string | null; cmd: string | null; out: string | null }
+export const reviewLogCard = (step: ReviewStep, index: number, labels: Readonly<Record<string, string>>): ReviewLogCard => {
+  const lastNode = step.nodes[step.nodes.length - 1]
+  const out = step.out.trim()
+
+  return {
+    title: `${index + 1}. ${step.label || '이름 없는 단계'}`,
+    isOk: step.ok,
+    result: step.ok ? '통과' : '실패',
+    last: lastNode !== undefined && labels[lastNode] ? `→ ${labels[lastNode]}` : null,
+    cmd: step.cmd ? `$ ${step.cmd}` : null,
+    out: out === '' ? null : out.length > REVIEW_OUT_ROOM ? `…${out.slice(-REVIEW_OUT_ROOM)}` : out,
+  }
+}
+
+// The card's own lines. Before anything was run: how many boxes and arrows the picture has. Replaying: where the
+// step in view stands ('6 / 10'), how many boxes were gone through — with, at the last step, how many no run went
+// through — and the folded card's one line.
+export const reviewCountLine = (view: ReviewView): string =>
+  `칸 ${view.total}개 중 ${view.visited}개를 지남${view.isLast ? (view.untried > 0 ? ` · 돌려 보지 않은 갈래 ${view.untried}개` : ' · 돌려 보지 않은 갈래 없음') : ''}`
+export const reviewSummary = (view: ReviewView): string => (view.count === 0 ? '만들기 전 — 흐름 그림' : `${view.at + 1} / ${view.count} 단계 · 칸 ${view.total}개 중 ${view.visited}개 지남`)
+
+// What the working session tells a viewer of the review card: the picture, the runs (each output's end only) and
+// the boxes' words, under a mark of the whole — a viewer that holds the mark is sent the mark alone. Over the
+// room, the outputs are left out; still over it, nothing is sent (null) and the viewer draws no card.
+export type ReviewWire = ReviewData & { mark: string }
+export const REVIEW_WIRE_ROOM = 60_000
+const REVIEW_WIRE_OUT = 300
+export const reviewWire = (data: ReviewData | null, room = REVIEW_WIRE_ROOM): ReviewWire | null => {
+  if (!data) return null
+  const withOut = (keep: number): ReviewData => ({ svg: data.svg, steps: data.steps.map(step => ({ ...step, out: keep > 0 ? step.out.slice(-keep) : '' })), labels: data.labels })
+  const fit = [withOut(REVIEW_WIRE_OUT), withOut(0)].find(one => JSON.stringify(one).length <= room)
+
+  return fit ? { ...fit, mark: markOf(JSON.stringify(fit)) } : null
+}
+// The same with the mark alone: what goes to a viewer that was already sent this very picture and log.
+export const reviewWireMark = (wire: ReviewWire | null): { mark: string } | null => (wire ? { mark: wire.mark } : null)
+
+// What a viewer takes of it. A whole wire: that; a mark alone that the viewer holds: what it holds; anything else
+// (an older working session sends none): null — no card.
+export const takeReviewWire = (value: unknown, held: ReviewWire | null): ReviewWire | null => {
+  if (!isRecord(value) || typeof value.mark !== 'string' || value.mark === '') return null
+  if (typeof value.svg !== 'string') return held && held.mark === value.mark ? held : null
+  if (value.svg.length > REVIEW_SVG_LIMIT || !Array.isArray(value.steps) || !isRecord(value.labels)) return null
+  const steps = reviewRunsOf(value.steps.map(step => JSON.stringify(step)).join('\n'))
+  const labels = Object.fromEntries(Object.entries(value.labels).filter((pair): pair is [string, string] => typeof pair[1] === 'string'))
+
+  return { mark: value.mark, svg: value.svg, steps, labels }
+}
+
+// ── every card folds: a title line that is one button, a summary that stays when folded, kept per project ─────
+export type FoldId = 'limits' | 'switch' | 'gears' | 'review' | 'plan' | 'agents' | 'gallery' | 'words' | 'more'
+export const FOLD_IDS: readonly FoldId[] = ['limits', 'switch', 'gears', 'review', 'plan', 'agents', 'gallery', 'words', 'more']
+export const FOLD_TITLE: Record<FoldId, string> = { limits: '상태', switch: '설정', gears: '기어', review: '검토', plan: '계획', agents: '에이전트', gallery: '갤러리', words: '낱말 사전', more: '더 보기' }
+// Which cards are folded (true: folded).
+export type Folds = Record<FoldId, boolean>
+// As the pane was before cards folded: everything open — but 'more', folded until the person opens it, and the
+// word dictionary, which was always folded at first.
+export const DEFAULT_FOLDS: Folds = { limits: false, switch: false, gears: false, review: false, plan: false, agents: false, gallery: false, words: true, more: true }
+
+// The folds the store kept for a project, read back: a card the value does not name keeps its default. With no
+// value kept, 'more' takes over what the older key said of it (isMoreOpen: true · false, or undefined: never set).
+export const foldOf = (kept: unknown, isMoreOpen?: boolean): Folds => {
+  const one = isRecord(kept) ? kept : {}
+  const base: Folds = isRecord(kept) || isMoreOpen === undefined ? DEFAULT_FOLDS : { ...DEFAULT_FOLDS, more: !isMoreOpen }
+
+  return Object.fromEntries(FOLD_IDS.map(id => [id, typeof one[id] === 'boolean' ? one[id] : base[id]])) as Folds
+}
+
+// The folds after a press on one card's title line.
+export const foldToggled = (folds: Folds, id: FoldId): Folds => ({ ...folds, [id]: !folds[id] })
+
+// The one line a folded card keeps beside its title, from what the pane knows (a value it does not know is left
+// out; '' when nothing is known).
+export type FoldFacts = {
+  version?: string | null
+  contextPercent?: number | null
+  isAskAll?: boolean | null
+  review?: string | null
+  gears?: number | null
+  reviewLine?: string | null
+  planTitle?: string | null
+  stepsDone?: number
+  stepsTotal?: number
+  agentsWorking?: number
+  gallery?: number
+  words?: number
+}
+// a plan's title in the folded line: this many letters, then " …" (the pane is narrow)
+const FOLD_TITLE_ROOM = 16
+export const foldSummary = (id: FoldId, facts: FoldFacts): string => {
+  const joined = (parts: readonly (string | null | undefined | false)[]) => parts.filter((part): part is string => typeof part === 'string' && part !== '').join(' · ')
+  const count = (value: number | null | undefined) => (typeof value === 'number' ? String(value) : '')
+  if (id === 'limits') return joined([facts.version && `버전 ${facts.version}`, typeof facts.contextPercent === 'number' && `컨텍스트 ${Math.round(facts.contextPercent)}%`])
+  if (id === 'switch') return joined([facts.isAskAll === true ? '결정마다 물음' : facts.isAskAll === false ? '끝에서만 물음' : null, facts.review && `검토: ${facts.review}`])
+  if (id === 'gears') return count(facts.gears)
+  if (id === 'review') return facts.reviewLine ?? ''
+  if (id === 'plan') {
+    const title = (facts.planTitle ?? '').trim()
+
+    return joined([title.length > FOLD_TITLE_ROOM ? `${title.slice(0, FOLD_TITLE_ROOM).trimEnd()} …` : title, facts.stepsTotal ? `${facts.stepsDone ?? 0}/${facts.stepsTotal}` : null])
+  }
+  if (id === 'agents') return facts.agentsWorking ? `${facts.agentsWorking} 일하는 중` : ''
+  if (id === 'gallery') return count(facts.gallery)
+  if (id === 'words') return count(facts.words)
+
+  return '요약 · 진행률 · 시험 결과'
+}
+// The short word for a review mode in the settings card's folded line.
+export const REVIEW_SHORT: Record<ReviewMode, string> = { off: '끔', flow: '흐름 그림', replay: '흐름 + 재생' }
