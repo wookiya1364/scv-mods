@@ -789,7 +789,9 @@ test('no-lookback T1 회고 요약 칸은 없다 — 요약 파일이 남아 있
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   const drawn = await drawnText($)
 
-  expect(drawn).toContain('접기 — 진행률 · 시험 결과 · 변경 이력')
+  // the cards under 더 보기 are open here: its title line is there, and a line only those cards draw
+  expect(drawn).toContain('"key":"more-toggle"')
+  expect(drawn).toContain('진행률')
   for (const gone of ['아직 셀 것이 없음', '개선점', '보고서 열기', '2026-10-22']) expect(drawn).not.toContain(gone)
   expect((await ui.findAll({ type: 'Button' })).map(button => String(button.props.label ?? '')).filter(label => /보고서|개선점/.test(label))).toEqual([])
   await ui.unmount()
@@ -2451,6 +2453,8 @@ const NOTICE = (id: string, status: string, summary: string) =>
 // The publishing tool's answer for a test under nowEngine, which answers every tool call itself (set by artifactBy).
 // seen: told of every other tool call there, and may answer it (the call that brings the artifact pane into view).
 const ARTIFACT_ANSWER: { by: null | ((input: Record<string, unknown>) => Promise<unknown>); seen: null | ((input: Record<string, unknown>) => unknown) } = { by: null, seen: null }
+// the app's own tool that shows a page, and the artifact server's tools (publish · read · list)
+const isArtifactTool = (tool: string) => tool === 'Artifact' || tool.startsWith('mcp__claude-artifacts__')
 const nowEngine = (on: On, isClockMocked = false) => {
   ARTIFACT_ANSWER.by = null
   ARTIFACT_ANSWER.seen = null
@@ -2468,8 +2472,8 @@ const nowEngine = (on: On, isClockMocked = false) => {
   })
   let serial = 0
   on('tool.call', (_, e) => {
-    if (e.tool === 'Artifact' && ARTIFACT_ANSWER.by) return ARTIFACT_ANSWER.by(e as never) as never
-    const told = e.tool !== 'Artifact' && ARTIFACT_ANSWER.seen ? ARTIFACT_ANSWER.seen(e as never) : undefined
+    if (isArtifactTool(e.tool) && ARTIFACT_ANSWER.by) return ARTIFACT_ANSWER.by(e as never) as never
+    const told = !isArtifactTool(e.tool) && ARTIFACT_ANSWER.seen ? ARTIFACT_ANSWER.seen(e as never) : undefined
     if (told) return told as never
     const input = e as unknown as Record<string, unknown>
     if (e.tool === 'Bash' && input.run_in_background === true) {
@@ -11011,6 +11015,8 @@ test('agent-card T4 오래된 줄을 지운다', () => {
   expect(agentCard([], now, formatDuration)).toBe(null)
 })
 
+// The card's place: above the step flow, as its own plan set it (it must catch the eye) — since the pane's cards fold,
+// that is above the review card and the plan card.
 test('agent-card T5 에이전트 칸이 단계 흐름 위에 그려지고 줄마다 값이 보인다', async ($, on) => {
   engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: CARD_STEPS }) })
   agentEngine(on)
@@ -11235,11 +11241,16 @@ test('per-session T7 ~ T9 창의 띠는 이 세션의 계획, 그 아래에 다�
 // ── pane: the gallery of what Claude drew and sent ───────────────────────────────
 import {
   ARTIFACT_TOOL,
+  ARTIFACT_GET_TOOL,
+  ARTIFACT_LIST_TOOL,
+  PUBLISH_TOOL,
   GALLERY_ROOM,
   NO_GALLERY,
+  NO_SHELF,
   SEND_TOOL,
   GALLERY_SETTLE_MS,
-  artifactUrlOf,
+  artifactSaid,
+  galleryPublishedOf,
   galleryItemsOf,
   galleryLink,
   galleryMarked,
@@ -11252,9 +11263,10 @@ import {
   keepGallery,
   mediaKindOf,
   parseGallery,
+  parseShelf,
   sentFilesOf,
 } from './model'
-import type { Gallery, GalleryItem } from './model'
+import type { Gallery, GalleryItem, GalleryShelf } from './model'
 
 const GAL_HOUR = 3_600_000
 const DAY = 24 * GAL_HOUR
@@ -11266,6 +11278,8 @@ const galleryOf = (...items: GalleryItem[]): Gallery => keepGallery(NO_GALLERY, 
 // The project's gallery as the store holds it (whatever folder the session took for the project).
 const galleryIn = (kit: { store: Map<string, unknown> }): Gallery =>
   parseGallery([...kit.store.entries()].find(([key]) => key.startsWith('scv-dashboard:gallery:'))?.[1])
+// … and all of the project's galleries: the current one and the closed ones
+const shelfIn = (kit: { store: Map<string, unknown> }): GalleryShelf => parseShelf([...kit.store.entries()].find(([key]) => key.startsWith('scv-dashboard:gallery:'))?.[1])
 const galleryKeyIn = (kit: { store: Map<string, unknown> }) => [...kit.store.keys()].find(key => key.startsWith('scv-dashboard:gallery:')) ?? ''
 const writesBy = (on: On) => {
   const writes: Record<string, string> = {}
@@ -11278,28 +11292,61 @@ const writesBy = (on: On) => {
   return writes
 }
 
-// The publishing tool as the mod's own calls meet it: a publish goes up at the address — unless a refusal is left
-// (the tool's own "read the version that is up first"), a failure is set, or the call is held until released.
+// The artifact tools as the mod's own calls meet them (publish from files · read one · list), and the app's own
+// tool that shows a page. A first publish of a gallery page makes a page (the first at GAL_URL); a later one must
+// name the page's live version, or it is refused with a conflict. A test can leave a failure, say the session has
+// no such tool (noTool), move a page's live version on as another session would (bump), put a page from before
+// the tool changed on the list (listed), or hold a call until released.
 const GAL_URL = 'https://claude.ai/artifact/abc-123'
+const NO_TOOL_SAID = '$.tool.call: no tool named "mcp__claude-artifacts__publish_files" in this session.'
+const isGalleryPage = (input: Record<string, unknown>) =>
+  Array.isArray(input.files) && (input.files as { as?: string; path?: string }[]).some(one => one.as === 'index.html' && /\/scv\/\.gallery\/(closed-\d+\/)?index\.html$/.test(String(one.path)))
 const artifactBy = (on: On, isUnderNow = false) => {
   const calls: Record<string, unknown>[] = []
-  const state: { readFirst: number; fail: string | null; openDeny: string | null; showDeny: string | null; held: Promise<void> | null } = { readFirst: 0, fail: null, openDeny: null, showDeny: null, held: null }
+  const state: { fail: string | null; noTool: boolean; openDeny: string | null; showDeny: string | null; held: Promise<void> | null; listed: Record<string, unknown>[] } = { fail: null, noTool: false, openDeny: null, showDeny: null, held: null, listed: [] }
+  // the pages that are up, by slug: where, under which title, and how many times each went up
+  const pages: Record<string, { url: string; title: string; seq: number }> = {}
+  const versionOf = (slug: string) => `${slug}@${pages[slug]?.seq ?? 0}`
+  // an artifact tool answers a mod with no words: its result is a list of content blocks whose text is the tool's JSON
+  // (the shape seen in the real app, 2026-12-06)
+  const blocks = (value: unknown) => ({ result: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }] })
+  const saidOf = (slug: string) => blocks({ slug, version: versionOf(slug), url: pages[slug]?.url, title: pages[slug]?.title, read: 'owner' })
   // the calls to any other tool (the one that brings the artifact pane into view is among them)
   const others: Record<string, unknown>[] = []
   const answer = async (input: Record<string, unknown>) => {
     calls.push({ ...input })
     if (state.held) await state.held
-    if (input.action === 'read') return { result: {}, text: '[Artifact read]' }
-    if (input.action === 'open') return state.openDeny ? { deny: state.openDeny } : { result: {}, text: '[Artifact open]' }
-    if (typeof input.file_path === 'string' && !input.file_path.endsWith('/scv/.gallery/index.html')) return { result: {}, text: 'Published at https://claude.ai/artifact/other-9' }
+    if (input.tool === ARTIFACT_TOOL) return state.openDeny ? { deny: state.openDeny } : { result: {}, text: '[Artifact open]' }
+    if (state.noTool) return { deny: NO_TOOL_SAID.replace(PUBLISH_TOOL, String(input.tool)) }
+    if (input.tool === ARTIFACT_LIST_TOOL) return blocks({ artifacts: state.listed })
+    const slug = typeof input.slug === 'string' ? input.slug : ''
+    if (input.tool === ARTIFACT_GET_TOOL) return pages[slug] ? saidOf(slug) : { isError: true, ...blocks(`No artifact ${slug}`) }
+    // a page Claude published itself: not the gallery's
+    if (!isGalleryPage(input)) return blocks({ slug: 'other-9', version: 'other-9@1', url: 'https://claude.ai/artifact/other-9', title: typeof input.title === 'string' ? input.title : '보고서', read: 'owner' })
     if (state.fail) return { deny: state.fail }
-    if (state.readFirst > 0) {
-      state.readFirst -= 1
+    if (slug) {
+      const page = pages[slug]
+      if (!page) return { isError: true, ...blocks(`No artifact ${slug}`) }
+      if (input.base_version !== versionOf(slug)) return { isError: true, ...blocks(`Conflict: base_version ${String(input.base_version)} is not the live version. The live version is ${versionOf(slug)}.`) }
+      pages[slug] = { ...page, seq: page.seq + 1, ...(typeof input.title === 'string' ? { title: input.title } : {}) }
 
-      return { deny: "You haven't viewed the latest version of this artifact, so nothing was published. Re-read it (read it with the Artifact tool), then publish." }
+      return saidOf(slug)
     }
+    const made = `slug-${Object.keys(pages).length + 1}`
+    pages[made] = { url: Object.keys(pages).length === 0 ? GAL_URL : `${GAL_URL}-${Object.keys(pages).length + 1}`, title: String(input.title ?? ''), seq: 1 }
 
-    return { result: { url: GAL_URL }, text: `Published /work/scv/.gallery/index.html at ${GAL_URL} (Version 2)` }
+    return saidOf(made)
+  }
+  // a page that went up with the tool from before the change: on the list, with a slug the gallery does not know yet
+  const listed = (url: string, slug = 'old-slug', title = 'SCV 갤러리') => {
+    pages[slug] = { url, title, seq: 3 }
+    // a list entry as the real tool gives it: no version — the page's live version takes a read of the page
+    state.listed = [{ slug, title, rel: 'mine', updated_at: '2026-12-01T00:00:00Z', url, kind: 'web page, not a Doc' }]
+  }
+  // another session published the page meanwhile: its live version moves on
+  const bump = (slug: string) => {
+    const page = pages[slug]
+    if (page) pages[slug] = { ...page, seq: page.seq + 1 }
   }
   // nowEngine answers tool calls itself: there the answer is handed to it, since an event takes one answer only
   // any other tool's call is kept; the one that brings the artifact pane into view is refused when the test says so
@@ -11311,13 +11358,23 @@ const artifactBy = (on: On, isUnderNow = false) => {
   if (isUnderNow) {
     ARTIFACT_ANSWER.by = answer
     ARTIFACT_ANSWER.seen = other
-  } else on('tool.call', async (_, e) => (e.tool === ARTIFACT_TOOL ? ((await answer(e as unknown as Record<string, unknown>)) as never) : ((other(e as unknown as Record<string, unknown>) ?? { result: {} }) as never)))
-  const publishes = () => calls.filter(one => one.action === 'publish' && String(one.file_path).endsWith('/scv/.gallery/index.html'))
-  const opens = () => calls.filter(one => one.action === 'open')
+  } else on('tool.call', async (_, e) => (isArtifactTool(e.tool) ? ((await answer(e as unknown as Record<string, unknown>)) as never) : ((other(e as unknown as Record<string, unknown>) ?? { result: {} }) as never)))
+  const publishes = () => calls.filter(one => one.tool === PUBLISH_TOOL && isGalleryPage(one))
+  const opens = () => calls.filter(one => one.tool === ARTIFACT_TOOL && one.action === 'open')
   const shows = () => others.filter(one => one.tool === SHOW_PANE_TOOL).map(({ tool, pane }) => ({ tool, pane }))
+  // the tools called, by their short names, in order
+  const names = () => calls.map(one => String(one.tool).replace('mcp__claude-artifacts__', ''))
 
-  return { calls, state, publishes, opens, shows }
+  return { calls, state, pages, publishes, opens, shows, names, listed, bump, versionOf }
 }
+// a call as the mod sent it: without the id the engine gives each call
+const inputOf = (call: Record<string, unknown> | undefined) => {
+  const { tool_use_id, ...sent } = call ?? {}
+
+  return sent
+}
+// the files a publish sent: served path → where the file is
+const sentFiles = (call: Record<string, unknown> | undefined) => Object.fromEntries(((call?.files ?? []) as { as: string; path: string }[]).map(one => [one.as, one.path]))
 
 // The waits the mod asked the clock for, each run as soon as it is asked — a prompt the gallery sends goes out from one.
 const aftersBy = (on: On) => {
@@ -11355,7 +11412,7 @@ test('gallery T2 보낸 파일이 종류별로 쌓인다 — 갤러리가 두지
   const kept = galleryIn(kit)
   expect(kept.items.map(one => one.kind)).toEqual(['video', 'audio', 'image'])
   expect(kept.items.map(one => one.title)).toEqual(['시험 결과 · a.mp4', '시험 결과 · b.wav', '시험 결과 · c.png'])
-  expect(kept.items.map(one => (one.kind === 'picture' ? '' : one.path))).toEqual(['/work/out/a.mp4', '/tmp/b.wav', '/work/c.png'])
+  expect(kept.items.map(one => (one.kind === 'picture' || one.kind === 'link' ? '' : one.path))).toEqual(['/work/out/a.mp4', '/tmp/b.wav', '/work/c.png'])
   // pure parts: the kind by the name's ending, the files of a send-file call alone
   expect(['a.MP4', 'x/y.webm', 'b.mp3', 'c.jpeg', 'd.svg', 'e.txt', 'mp4', '.png'].map(mediaKindOf)).toEqual(['video', 'video', 'audio', 'image', 'image', null, null, null])
   expect(sentFilesOf('Bash', { files: ['a.mp4'] })).toEqual([])
@@ -11466,7 +11523,10 @@ test('gallery T8 페이지에 시안의 요소가 모두 있다 — 개수 · �
   const publish = galleryPublishFiles(kept, { '/work/out/motion.mp4': 10, '/work/out/notice.wav': 10, '/work/out/shot.png': 10 })
   const page = galleryPage(kept, publish, GALLERY_NOW, 0)
 
-  expect(page.startsWith('<title>SCV 갤러리</title>')).toBe(true)
+  // a whole HTML document by its first line (the publishing tool takes nothing else), titled as the gallery is named
+  expect(page.startsWith('<!DOCTYPE html>\n<meta charset="utf-8">')).toBe(true)
+  expect(page).toContain('<title>SCV 갤러리</title>')
+  expect(galleryPage({ ...kept, name: 'SCV 갤러리-demo-20261202-v1' }, publish, GALLERY_NOW, 0)).toContain('<title>SCV 갤러리-demo-20261202-v1</title>')
   expect(page).toContain('자료 5개')
   for (const chip of ['>전체<', '>그림 3<', '>영상 1<', '>소리 1<']) expect(page).toContain(chip)
   expect(page).toContain('오늘 · 12월 2일')
@@ -11525,7 +11585,7 @@ test('gallery T10 · T12 /scv-gallery 가 페이지를 쓰고 스스로 올린�
   await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
   await $.tool.call({ tool: SEND_TOOL, files: ['out/a.mp4'], caption: '영상' } as never)
   await settle()
-  // with no page up nothing goes up by itself: the first publish is the person's own
+  // with no page up nothing goes up while the turn runs: a first publish waits for the turn's end, or the person's ask
   expect(tool.calls).toEqual([])
   const ran = await $.command.run({ command: 'scv-gallery', args: '' } as never)
   await settle()
@@ -11534,14 +11594,13 @@ test('gallery T10 · T12 /scv-gallery 가 페이지를 쓰고 스스로 올린�
   expect(Object.keys(writes).sort()).toEqual(['/work/scv/.gallery/.gitignore', '/work/scv/.gallery/index.html'])
   expect(writes['/work/scv/.gallery/.gitignore']).toBe('*\n')
   expect(writes['/work/scv/.gallery/index.html']).toContain('자료 2개')
-  // the mod itself called the publishing tool, once: the page, the file beside it, the icon of a first publish
+  // the mod itself called the publishing tool, once: the page, the file beside it, the name and the icon of a first publish
   expect(tool.calls).toHaveLength(1)
-  expect(tool.calls[0]?.tool).toBe(ARTIFACT_TOOL)
-  expect(tool.calls[0]?.action).toBe('publish')
-  expect(tool.calls[0]?.file_path).toBe('/work/scv/.gallery/index.html')
-  expect(tool.calls[0]?.files).toEqual({ 'media/1-a.mp4': '/work/out/a.mp4' })
+  expect(tool.calls[0]?.tool).toBe(PUBLISH_TOOL)
+  expect(sentFiles(tool.calls[0])).toEqual({ 'index.html': '/work/scv/.gallery/index.html', 'media/1-a.mp4': '/work/out/a.mp4' })
+  expect(tool.calls[0]?.title).toBe(galleryIn(kit).name)
   expect(tool.calls[0]?.icon).toBe('gallery')
-  expect(tool.calls[0]?.url).toBeUndefined()
+  expect(tool.calls[0]?.slug).toBeUndefined()
   expect(galleryIn(kit).url).toBe(GAL_URL)
   expect(galleryStale(galleryIn(kit))).toBe(false)
   // no prompt went to Claude
@@ -11557,8 +11616,8 @@ test('gallery T11 올린 주소를 기억해 다음에는 같은 주소로 올�
   const tool = artifactBy(on)
   await start($)
   await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
-  // a publish of another page — one Claude made — leaves no address
-  await $.tool.call({ tool: ARTIFACT_TOOL, file_path: '/work/report.html' } as never)
+  // a publish of another page — one Claude made — is not the gallery's page: the gallery keeps no address from it
+  await $.tool.call({ tool: PUBLISH_TOOL, files: [{ as: 'index.html', path: '/work/report.html' }], title: '보고서' } as never)
   expect(galleryIn(kit).url).toBeUndefined()
   await $.command.run({ command: 'scv-gallery', args: '' } as never)
   await settle()
@@ -11567,24 +11626,22 @@ test('gallery T11 올린 주소를 기억해 다음에는 같은 주소로 올�
   await $.session.end({ reason: 'clear', sessionId: 'local-id' } as never)
   await $.command.run({ command: 'scv-gallery', args: '' } as never)
   await settle()
+  // the same page: named by what the tool calls it and the version that is up — no second page, no icon
   expect(tool.publishes()).toHaveLength(2)
-  expect(tool.publishes()[1]?.url).toBe(GAL_URL)
+  expect({ slug: tool.publishes()[1]?.slug, base_version: tool.publishes()[1]?.base_version }).toEqual({ slug: 'slug-1', base_version: 'slug-1@1' })
   expect(tool.publishes()[1]?.icon).toBeUndefined()
+  expect(Object.keys(tool.pages)).toEqual(['slug-1'])
+  expect(galleryIn(kit).url).toBe(GAL_URL)
   expect(submitted).toEqual([])
-  // pure parts
-  expect(artifactUrlOf(ARTIFACT_TOOL, { file_path: '/work/scv/.gallery/index.html', action: 'read' }, 'https://claude.ai/artifact/x')).toBeNull()
-  expect(artifactUrlOf(ARTIFACT_TOOL, { file_path: '/work/scv/.gallery/index.html' }, '올리지 못함')).toBeNull()
-  expect(galleryPublishInput('/p/index.html', {}, null)).toEqual({ tool: ARTIFACT_TOOL, action: 'publish', file_path: '/p/index.html', icon: 'gallery' })
-  expect(galleryPublishInput('/p/index.html', { 'media/1-a.mp4': '/w/a.mp4' }, 'https://claude.ai/artifact/x')).toEqual({
-    tool: ARTIFACT_TOOL,
-    action: 'publish',
-    file_path: '/p/index.html',
-    files: { 'media/1-a.mp4': '/w/a.mp4' },
-    url: 'https://claude.ai/artifact/x',
-  })
+  // pure parts: a read, another tool's call and an answer with no address leave no address (the input's shape: review T17d)
+  const page = { files: [{ as: 'index.html', path: '/work/scv/.gallery/index.html' }] }
+  expect(galleryPublishedOf(ARTIFACT_GET_TOOL, page, 'https://claude.ai/artifact/x')).toBeNull()
+  expect(galleryPublishedOf(ARTIFACT_TOOL, page, 'https://claude.ai/artifact/x')).toBeNull()
+  expect(galleryPublishedOf(PUBLISH_TOOL, page, '올리지 못함')).toBeNull()
+  expect(galleryPublishedOf(PUBLISH_TOOL, page, 'https://claude.ai/artifact/x')?.said.url).toBe('https://claude.ai/artifact/x')
 })
 
-test('gallery T16 올린 판을 먼저 읽으라고 거절되면 읽고 다시 올린다 — 올리지 못하면 까닭을 알리고 칸에 남긴다', async ($, on) => {
+test('gallery T16 올린 판이 바뀌었다고 거절되면 지금 판을 읽고 다시 올린다 — 올리지 못하면 까닭을 알리고 칸에 남긴다', async ($, on) => {
   const kit = nowEngine(on)
   withProject(kit)
   writesBy(on)
@@ -11595,25 +11652,25 @@ test('gallery T16 올린 판을 먼저 읽으라고 거절되면 읽고 다시 �
   await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
   await $.command.run({ command: 'scv-gallery', args: '' } as never)
   await settle()
-  expect(tool.calls.map(one => one.action)).toEqual(['publish'])
+  expect(tool.names()).toEqual(['publish_files'])
 
-  // another session published meanwhile: the tool wants the version that is up read first
-  tool.state.readFirst = 1
+  // another session published meanwhile: the version this one knows is no longer the live one — read once, sent again
+  tool.bump('slug-1')
   await $.tool.call({ tool: VISUAL_TOOL, ...widget('b_chart') } as never)
   await settle()
-  expect(tool.calls.map(one => one.action)).toEqual(['publish', 'publish', 'read', 'publish'])
-  expect(tool.calls[2]?.url).toBe(GAL_URL)
+  expect(tool.names()).toEqual(['publish_files', 'publish_files', 'get_artifact', 'publish_files'])
+  expect(tool.calls[2]?.slug).toBe('slug-1')
   expect(galleryStale(galleryIn(kit))).toBe(false)
 
   // the tool refuses for another reason: tried once, not in a loop — the reason stays in the card and the command says it
-  tool.state.fail = 'Artifact publishing is not available in this session\nsecond line'
+  tool.state.fail = 'The page could not be stored right now\nsecond line'
   await $.tool.call({ tool: VISUAL_TOOL, ...widget('c_chart') } as never)
   await settle()
   expect(tool.publishes()).toHaveLength(4)
   expect(galleryStale(galleryIn(kit))).toBe(true)
-  expect(await drawnText($)).toContain('올리지 못함 — Artifact publishing is not available in this session')
+  expect(await drawnText($)).toContain('올리지 못함 — The page could not be stored right now')
   const ran = await $.command.run({ command: 'scv-gallery', args: '' } as never)
-  expect(JSON.stringify(ran)).toContain('갤러리 페이지를 올리지 못했습니다 — Artifact publishing is not available in this session')
+  expect(JSON.stringify(ran)).toContain('갤러리 페이지를 올리지 못했습니다 — The page could not be stored right now')
   expect(JSON.stringify(ran)).not.toContain('second line')
 
   // it works again: the page goes up and the line leaves the card
@@ -11710,11 +11767,13 @@ test('gallery T23 여는 주소 · 올리기의 결과 읽기 — 순수 부분'
   expect(galleryLink('http://claude.ai/artifact/x')).toBeNull()
   expect(galleryLink('https://claude.ai/artifact/x')).toBe('https://claude.ai/artifact/x')
 
-  // the tool's answer: up with its address, read first, or failed with the reason's first line
-  expect(galleryPublishOutcome({ result: {}, text: 'Published /w/scv/.gallery/index.html at https://claude.ai/artifact/abc (Version 4, version id 1-2)' })).toEqual({ kind: 'up', url: 'https://claude.ai/artifact/abc' })
-  expect(galleryPublishOutcome({ result: { url: 'https://claude.ai/artifact/abc', seq: 4 } })).toEqual({ kind: 'up', url: 'https://claude.ai/artifact/abc' })
-  expect(galleryPublishOutcome({ deny: "You haven't viewed the latest version of this artifact, so nothing was published. Re-read it" })).toEqual({ kind: 'read-first' })
-  expect(galleryPublishOutcome({ deny: 'No such tool\nmore' })).toEqual({ kind: 'failed', why: 'No such tool' })
+  // the tool's answer: up with its address (words alone, or a result that names it), the version sent no longer
+  // the live one, the tool not the mod's to call, or failed with the reason's first line (more: review T17b–T17d)
+  expect(galleryPublishOutcome({ result: {}, text: 'Published /w/scv/.gallery/index.html at https://claude.ai/artifact/abc (Version 4, version id 1-2)' })).toEqual({ kind: 'up', said: { url: 'https://claude.ai/artifact/abc' } })
+  expect(galleryPublishOutcome({ result: { url: 'https://claude.ai/artifact/abc', seq: 4 } })).toEqual({ kind: 'up', said: { url: 'https://claude.ai/artifact/abc' } })
+  expect(galleryPublishOutcome({ deny: 'Conflict: base_version a@1 is not the live version.' })).toEqual({ kind: 'conflict' })
+  expect(galleryPublishOutcome({ deny: 'No such tool\nmore' })).toEqual({ kind: 'no-tool' })
+  expect(galleryPublishOutcome({ deny: 'The file is too large\nmore' })).toEqual({ kind: 'failed', why: 'The file is too large' })
   expect(galleryPublishOutcome({ isError: true, result: {}, text: 'Could not publish to https://claude.ai/artifact/abc' })).toEqual({ kind: 'failed', why: 'Could not publish to https://claude.ai/artifact/abc' })
   expect(galleryPublishOutcome(null).kind).toBe('failed')
   expect(galleryPublishOutcome({ deny: 'x'.repeat(200) })).toEqual({ kind: 'failed', why: 'x'.repeat(80) })
@@ -11768,8 +11827,8 @@ test('gallery T24b 올린 페이지가 없으면 올린 다음 올라간 주소�
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'gallery-open' })
   await settle()
-  expect(b.tool.calls.map(one => one.action)).toEqual(['publish', 'open'])
-  expect(b.tool.calls[1]?.url).toBe(GAL_URL)
+  expect(b.tool.calls.map(one => one.tool)).toEqual([PUBLISH_TOOL, ARTIFACT_TOOL])
+  expect({ action: b.tool.calls[1]?.action, url: b.tool.calls[1]?.url }).toEqual({ action: 'open', url: GAL_URL })
   expect(b.kit.toasts.filter(one => one.includes('갤러리 페이지를 올렸습니다'))).toHaveLength(1)
   expect(b.kit.toasts.filter(one => one.includes('앱'))).toEqual([])
   await ui.unmount()
@@ -11866,6 +11925,11 @@ const NO_OPEN_TOOLS = [
   { name: 'Read', description: '', mcp: false },
   { name: 'mcp__claude-artifacts__publish_version', description: '', mcp: true },
 ]
+// A session that has the tool that opens a page inside the app, and the server's tool that publishes one.
+const OPEN_TOOLS = [
+  { name: 'Artifact', description: '', mcp: false },
+  { name: 'mcp__claude-artifacts__publish_files', description: '', mcp: true },
+]
 const NO_TOOL_DENY = 'scv-dashboard: $.tool.call: no tool named "Artifact" in this session. The MCP server \'claude-artifacts\' replaced the built-in Artifact tools here.\nsecond line'
 const toolsBy = (on: On, first: { name: string; description: string; mcp: boolean }[]) => {
   const state = { tools: first }
@@ -11961,7 +12025,7 @@ test('gallery T29 도구가 없어서 거절된 열기는 실패 글 없이 앱�
 })
 
 test('gallery T29b 도구 목록이 바뀐 뒤 턴이 끝나면 누르지 않아도 링크가 된다 — 여는 호출은 나가지 않는다', async ($, on) => {
-  const tools = toolsBy(on, [{ name: 'Artifact', description: '', mcp: false }])
+  const tools = toolsBy(on, OPEN_TOOLS)
   const k = await galleryPressKit($, on)
   await $.command.run({ command: 'scv-gallery', args: '' } as never)
   await settle()
@@ -11977,7 +12041,7 @@ test('gallery T29b 도구 목록이 바뀐 뒤 턴이 끝나면 누르지 않아
 })
 
 test('gallery T29d 목록에는 도구가 있는데 호출이 도구 없음으로 거절된 세션 — 턴이 끝나도 링크로 남는다(단추와 번갈아 바뀌지 않는다)', async ($, on) => {
-  toolsBy(on, [{ name: 'Artifact', description: '', mcp: false }])
+  toolsBy(on, OPEN_TOOLS)
   const k = await galleryPressKit($, on)
   await $.command.run({ command: 'scv-gallery', args: '' } as never)
   await settle()
@@ -12009,7 +12073,7 @@ const keptOpenFail = (on: On, kept: string) => {
 
 test('gallery T31 업데이트 전에 기억된 "도구 없음" 실패 글은 세션을 시작할 때 지운다 — 칸은 링크로 남는다', async ($, on) => {
   keptOpenFail(on, 'scv-dashboard: $.tool.call: no tool named "Artifact" in this session. The MCP se')
-  toolsBy(on, [{ name: 'Artifact', description: '', mcp: false }])
+  toolsBy(on, OPEN_TOOLS)
   const k = await galleryPressKit($, on)
   await $.command.run({ command: 'scv-gallery', args: '' } as never)
   await settle()
@@ -12093,7 +12157,7 @@ test('gallery T26c 갤러리를 말하지 않은 작업 세션(옛 버전)이나
   await ui.unmount()
 })
 
-test('gallery T26d 작업 세션은 개수와 주소만 보내고, 보는 세션의 누름으로 올린다 — 자기 컴퓨터에서 앱을 열지 않는다', async ($, on) => {
+test('gallery T26d 작업 세션은 개수 · 주소 · 갤러리 줄만 보내고, 보는 세션의 누름으로 올린다 — 자기 컴퓨터에서 앱을 열지 않는다', async ($, on) => {
   const kit = nowEngine(on)
   withProject(kit)
   writesBy(on)
@@ -12105,8 +12169,10 @@ test('gallery T26d 작업 세션은 개수와 주소만 보내고, 보는 세션
   await $.session.receive(hello())
   const sent = lastSent(kit)
   expect(sent.acts).toBe(MIRROR_ACTS)
-  expect(sent.gallery).toEqual({ count: 1, url: null })
-  expect(Object.keys(sent.gallery).sort()).toEqual(['count', 'url'])
+  // the count, the current page's address and a row for each gallery (name · state · address) — nothing of any one thing
+  const row = { name: NAME_1, kind: 'now', state: '지금 쌓이는 곳' }
+  expect(sent.gallery).toEqual({ count: 1, url: null, rows: [{ ...row, url: null }] })
+  expect(Object.keys(sent.gallery).sort()).toEqual(['count', 'rows', 'url'])
   expect(JSON.stringify(sent.gallery)).not.toContain('a_chart')
 
   const got = await actFrom($, { do: 'galleryOpen' })
@@ -12114,7 +12180,7 @@ test('gallery T26d 작업 세션은 개수와 주소만 보내고, 보는 세션
   await settle()
   expect(tool.publishes()).toHaveLength(1)
   expect(tool.opens()).toEqual([])
-  expect(lastSent(kit).gallery).toEqual({ count: 1, url: GAL_URL })
+  expect(lastSent(kit).gallery).toEqual({ count: 1, url: GAL_URL, rows: [{ ...row, url: GAL_URL }] })
 })
 
 test('gallery T26e 보내는 모양 · 받는 모양 — 순수 부분', () => {
@@ -12123,15 +12189,27 @@ test('gallery T26e 보내는 모양 · 받는 모양 — 순수 부분', () => {
   expect(parseAct('{"do":"galleryOpen","path":"/x"}')).toEqual({ do: 'galleryOpen' })
   expect(actLabel({ do: 'galleryOpen' })).toBe('갤러리 페이지 올리기')
   const item = galPicture('a_chart')
-  expect(galleryWire({ items: [item, galPicture('b_chart')] })).toEqual({ count: 2, url: null })
-  expect(galleryWire({ items: [item], url: 'https://claude.ai/artifact/x' })).toEqual({ count: 1, url: 'https://claude.ai/artifact/x' })
-  expect(galleryWire({ items: [item], url: 'http://claude.ai/artifact/x' })).toEqual({ count: 1, url: null })
-  expect(Object.keys(galleryWire({ items: [item], url: 'https://claude.ai/artifact/x' })).sort()).toEqual(['count', 'url'])
+  // what is sent of a shelf: the count of everything, the current page's https address, and a row for each gallery
+  const wireOf = (now: Gallery) => galleryWire({ now, closed: [] })
+  const rowOf = (url: string | null, name = 'SCV 갤러리') => ({ name, kind: 'now', state: '지금 쌓이는 곳', url })
+  expect(wireOf({ items: [item, galPicture('b_chart')] })).toEqual({ count: 2, url: null, rows: [rowOf(null)] })
+  expect(wireOf({ items: [item], url: 'https://claude.ai/artifact/x', name: 'n1' })).toEqual({ count: 1, url: 'https://claude.ai/artifact/x', rows: [rowOf('https://claude.ai/artifact/x', 'n1')] })
+  expect(wireOf({ items: [item], url: 'http://claude.ai/artifact/x' })).toEqual({ count: 1, url: null, rows: [rowOf(null)] })
+  expect(Object.keys(wireOf({ items: [item], url: 'https://claude.ai/artifact/x' })).sort()).toEqual(['count', 'rows', 'url'])
+  expect(galleryWire(NO_SHELF)).toEqual({ count: 0, url: null, rows: [] })
+  expect(JSON.stringify(wireOf({ items: [item], name: 'n1' }))).not.toContain('a_chart')
 
-  expect(takeGalleryWire({ count: 5, url: 'https://claude.ai/artifact/x' })).toEqual({ count: 5, url: 'https://claude.ai/artifact/x' })
-  expect(takeGalleryWire({ count: 0, url: null })).toEqual({ count: 0, url: null })
-  expect(takeGalleryWire({ count: 2, url: 'http://claude.ai/artifact/x' })).toEqual({ count: 2, url: null })
-  expect(takeGalleryWire({ count: 2, url: 'javascript:alert(1)' })).toEqual({ count: 2, url: null })
+  // what a viewer takes: a wire from before the rows has none; a wrong row is dropped, a wrong address is no address
+  expect(takeGalleryWire({ count: 5, url: 'https://claude.ai/artifact/x' })).toEqual({ count: 5, url: 'https://claude.ai/artifact/x', rows: [] })
+  expect(takeGalleryWire({ count: 0, url: null })).toEqual({ count: 0, url: null, rows: [] })
+  expect(takeGalleryWire({ count: 2, url: 'http://claude.ai/artifact/x' })).toEqual({ count: 2, url: null, rows: [] })
+  expect(takeGalleryWire({ count: 2, url: 'javascript:alert(1)' })).toEqual({ count: 2, url: null, rows: [] })
+  expect(takeGalleryWire({ count: 2, url: null, rows: [{ name: 'n2', kind: 'full', state: '아무 글', url: 'javascript:alert(1)' }, { name: '', kind: 'now', url: null }, { name: 'n3', kind: 'gone', url: null }, 7] })).toEqual({
+    count: 2,
+    url: null,
+    rows: [{ name: 'n2', kind: 'full', state: '가득 참', url: null }],
+  })
+  expect(takeGalleryWire({ count: 2, url: null, rows: 'x' })).toEqual({ count: 2, url: null, rows: [] })
   for (const wrong of [null, undefined, 'x', 7, [], { url: null }, { count: -1, url: null }, { count: 1.5, url: null }, { count: '3', url: null }, { count: 3 }, { count: 3, url: 4 }]) expect(takeGalleryWire(wrong)).toBeNull()
 })
 
@@ -12185,7 +12263,7 @@ test('gallery T17 영어 · 일본어를 고르면 갤러리 칸과 명령의 �
   expect(en('아직 모인 자료가 없습니다 — Claude 가 그림을 그리거나 영상 · 소리 · 그림 파일을 보내면 여기에 모입니다.')).toContain('Nothing gathered yet')
 })
 
-test('gallery T19 링크가 생긴 뒤에는 새 자료가 쌓이면 창이 스스로 다시 올린다 — Claude 에게 묻지 않고, 새 자료가 없으면 조용하다', async ($, on) => {
+test('gallery T19 처음에는 턴이 끝날 때, 링크가 생긴 뒤에는 새 자료가 쌓이면 창이 스스로 올린다 — Claude 에게 묻지 않고, 새 자료가 없으면 조용하다', async ($, on) => {
   const kit = engine(on, {})
   turnEngine(on)
   const submitted = submittedBy(on)
@@ -12193,28 +12271,27 @@ test('gallery T19 링크가 생긴 뒤에는 새 자료가 쌓이면 창이 스�
   const afters = aftersBy(on)
   const tool = artifactBy(on)
   await start($)
-  // no link yet: a turn that drew a picture ends, and nothing goes up by itself
+  // no link yet: nothing goes up while the turn runs — when it ends the page goes up by itself, with no press
   await $.turn.start({ text: 'go', turnId: 't1' })
   await $.tool.call({ tool: VISUAL_TOOL, ...widget('a_chart') } as never)
-  await endTurn($)
   await settle()
   expect(tool.calls).toEqual([])
   expect(Object.keys(writes)).toEqual([])
   expect(afters).toEqual([])
-
-  // the person opens the gallery once: the page is up and its link is known
-  await $.command.run({ command: 'scv-gallery', args: '' } as never)
+  await endTurn($)
   await settle()
   expect(tool.publishes()).toHaveLength(1)
+  expect(galleryIn(kit).url).toBe(GAL_URL)
   expect(galleryStale(galleryIn(kit))).toBe(false)
 
-  // another picture is drawn: a moment later the page goes up again by itself, to the same link — the turn still runs
+  // another picture is drawn: a moment later the page goes up again by itself, to the same page — the turn still runs
   await $.turn.start({ text: 'more', turnId: 't1' })
   await $.tool.call({ tool: VISUAL_TOOL, ...widget('b_chart') } as never)
   await settle()
   expect(afters).toEqual([GALLERY_SETTLE_MS])
   expect(tool.publishes()).toHaveLength(2)
-  expect(tool.publishes()[1]?.url).toBe(GAL_URL)
+  expect(tool.publishes()[1]?.slug).toBe('slug-1')
+  expect(Object.keys(tool.pages)).toEqual(['slug-1'])
   expect(writes['/work/scv/.gallery/index.html']).toContain('자료 2개')
   expect(galleryStale(galleryIn(kit))).toBe(false)
 
@@ -14280,3 +14357,1421 @@ test('fresh-plan T3 창 — 앞 계획의 신호 뒤에 새 계획을 만들면,
   await signal($, 1, 'doing', undefined, '20261204-new')
   expect(textsOf(await drawnNodes($)).filter(one => one.startsWith('1단계 · 마지막 신호'))).toHaveLength(1)
 })
+
+// ── review material (plan 20261206-wookiya1364-review-flow-replay-gallery): the setting row, and a gallery that ──
+// ── gathers pages · evidence · links, publishes itself with the new tool, and rolls over instead of dropping ──
+import {
+  GALLERY_CODE_ROOM,
+  GALLERY_LIMITS,
+  GALLERY_TITLE,
+  MIRROR_ACTS_REVIEW,
+  REVIEW_KEY,
+  evidenceFilesOf,
+  galleryCanPublish,
+  galleryDue,
+  galleryFoundIn,
+  galleryGetInput,
+  galleryListInput,
+  galleryName,
+  galleryPageFile,
+  galleryPrompt,
+  galleryRehomed,
+  galleryRoll,
+  galleryRowsShown,
+  galleryShelf,
+  publishedName,
+  reviewModeOf,
+  reviewModeRow,
+  reviewSaveArgv,
+  saysNoTool,
+  shelfCount,
+  shelfDue,
+  shelfNamed,
+  shelfPublished,
+  shelfStored,
+  toolAnswerText,
+} from './model'
+
+const REVIEW_KEYS = ['review-off', 'review-flow', 'review-replay']
+const REVIEW_NOTES = { off: '검토 자료를 만들지 않습니다.', flow: '만들기 전 흐름 그림만 꼭 만듭니다.', replay: '만들기 전 흐름 그림과 만든 뒤 재생 화면을 둘 다 꼭 만듭니다.' }
+// a project whose installed SCV has the review feature (its flow script is there)
+const reviewKit = (on: On, settings = '{"SCV_LANG":"korean"}') => {
+  const kit = engine(on, {})
+  withProject(kit, { settings })
+  kit.extra['scripts/flow.sh'] = '#!/usr/bin/env bash\n'
+
+  return kit
+}
+type Found = { props?: Record<string, unknown> } | undefined
+const pressedOf = async (ui: { find: (q: { type: 'Button'; key: string }) => Promise<unknown> }, keys: readonly string[]) =>
+  Promise.all(keys.map(async key => ((await ui.find({ type: 'Button', key })) as Found)?.props?.variant === 'primary'))
+
+test('review T15a 순수함수 — 설정 글에서 검토 자료의 값을 읽고, 세 단추와 고른 값의 한 줄을 낸다', () => {
+  // absent, unknown and unreadable are all the default: replay
+  for (const text of [null, undefined, '', '{}', 'x', '{"SCV_REVIEW_VISUAL":"always"}', '{"SCV_REVIEW_VISUAL":3}']) expect(reviewModeOf(text)).toBe('replay')
+  expect(reviewModeOf('{"SCV_REVIEW_VISUAL":"flow"}')).toBe('flow')
+  expect(reviewModeOf('{"SCV_REVIEW_VISUAL":" OFF "}')).toBe('off')
+  expect(reviewModeOf('{"SCV_REVIEW_VISUAL":"replay"}')).toBe('replay')
+  expect(REVIEW_KEY).toBe('SCV_REVIEW_VISUAL')
+
+  const row = reviewModeRow('{"SCV_REVIEW_VISUAL":"flow"}')
+  expect(row.title).toBe('검토 자료')
+  expect(row.buttons.map(one => [one.key, one.label, one.isPressed])).toEqual([['review-off', '끔', false], ['review-flow', '흐름 그림', true], ['review-replay', '흐름 그림 + 재생', false]])
+  expect(row.note).toBe(REVIEW_NOTES.flow)
+  expect(reviewModeRow(null).buttons.filter(one => one.isPressed).map(one => one.to)).toEqual(['replay'])
+  expect(reviewModeRow(null).note).toBe(REVIEW_NOTES.replay)
+  expect(reviewModeRow('{"SCV_REVIEW_VISUAL":"off"}').note).toBe(REVIEW_NOTES.off)
+  // the write is SCV's own settings command, one key
+  expect(reviewSaveArgv('/core', 'off')).toEqual(['bash', '/core/scripts/settings-set.sh', 'SCV_REVIEW_VISUAL=off'])
+  // the act a viewer sends, and what the working session writes of it
+  expect(parseAct('{"do":"reviewMode","to":"flow","x":1}')).toEqual({ do: 'reviewMode', to: 'flow' })
+  for (const bad of ['{"do":"reviewMode"}', '{"do":"reviewMode","to":"always"}', '{"do":"reviewMode","to":1}']) expect(parseAct(bad)).toBeNull()
+  expect((['off', 'flow', 'replay'] as const).map(to => actLabel({ do: 'reviewMode', to }))).toEqual(['검토 자료 → 끔', '검토 자료 → 흐름 그림', '검토 자료 → 흐름 그림 + 재생'])
+  expect(MIRROR_ACTS).toBeGreaterThanOrEqual(MIRROR_ACTS_REVIEW)
+})
+
+test('review T15b 설정 칸에 검토 자료의 세 단추가 있고 고른 값이 눌린 모양이다 — 누르면 본체의 설정 쓰기가 그 값으로 불리고 칸이 바뀐다', async ($, on) => {
+  const kit = reviewKit(on)
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // no value in the settings: 흐름 그림 + 재생 is the pressed one
+  expect(await text(ui, /^검토 자료$/)).toBe('검토 자료')
+  expect(await labelsOf(ui, REVIEW_KEYS)).toEqual(['끔', '흐름 그림', '흐름 그림 + 재생'])
+  expect(await pressedOf(ui, REVIEW_KEYS)).toEqual([false, false, true])
+  expect(await text(ui, /^만들기 전 /)).toBe(REVIEW_NOTES.replay)
+
+  await ui.press({ key: 'review-flow' })
+  expect(kit.runs.at(-1)?.argv).toEqual(['bash', `${CORE_DIR}/scripts/settings-set.sh`, 'SCV_REVIEW_VISUAL=flow'])
+  expect(kit.runs.at(-1)?.cwd).toBe('/work')
+  expect(await pressedOf(ui, REVIEW_KEYS)).toEqual([false, true, false])
+  expect(await text(ui, /^만들기 전 /)).toBe(REVIEW_NOTES.flow)
+  // a press on the value already chosen writes nothing
+  const ranBefore = kit.runs.length
+  await ui.press({ key: 'review-flow' })
+  expect(kit.runs).toHaveLength(ranBefore)
+
+  await ui.press({ key: 'review-off' })
+  expect(kit.runs.at(-1)?.argv.at(-1)).toBe('SCV_REVIEW_VISUAL=off')
+  expect(await pressedOf(ui, REVIEW_KEYS)).toEqual([true, false, false])
+  expect(await text(ui, /^검토 자료를 /)).toBe(REVIEW_NOTES.off)
+
+  // the command fails: the row stays as the file says, and one line says so
+  kit.procEnd.exitCode = 1
+  await ui.press({ key: 'review-replay' })
+  expect(await pressedOf(ui, REVIEW_KEYS)).toEqual([true, false, false])
+  expect(await text(ui, /^설정을 바꾸지 못함$/)).toBe('설정을 바꾸지 못함')
+  await ui.unmount()
+})
+
+test('review T15c 설정 글이 flow · off 면 그 값이 눌려 있고, 검토 기능이 없는 SCV 에서는 줄이 없다', async ($, on) => {
+  const kit = reviewKit(on, '{"SCV_REVIEW_VISUAL":"flow"}')
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pressedOf(ui, REVIEW_KEYS)).toEqual([false, true, false])
+  kit.extra['scv/scv_settings.json'] = '{"SCV_REVIEW_VISUAL":"off"}'
+  await start($)
+  expect(await pressedOf(ui, REVIEW_KEYS)).toEqual([true, false, false])
+  // an SCV from before the review feature: no row at all, so no button that would do nothing
+  delete kit.extra['scripts/flow.sh']
+  await start($)
+  expect(await text(ui, /^검토 자료$/)).toBeUndefined()
+  expect(await has(ui, 'review-off')).toBe(false)
+  await ui.unmount()
+})
+
+test('review T15d 보는 세션(거울)에도 같은 줄이 있고, 누르면 작업 세션으로 일이 간다 — 그 일을 받는다고 말한 작업 세션일 때만 단추가 있다', async ($, on) => {
+  const env = await startViewer($, on)
+  const shot = { hasReview: true, settingsText: '{"SCV_ASK_MODE":"all","SCV_REVIEW_VISUAL":"flow"}' }
+  await hostSends($, HOST_STATE({}, shot))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ranBefore = env.runs.length
+  expect(await text(ui, /^검토 자료$/)).toBe('검토 자료')
+  expect(await labelsOf(ui, REVIEW_KEYS)).toEqual(['끔', '흐름 그림', '흐름 그림 + 재생'])
+  expect(await pressedOf(ui, REVIEW_KEYS)).toEqual([false, true, false])
+  expect(await text(ui, /^만들기 전 /)).toBe(REVIEW_NOTES.flow)
+  await ui.press({ key: 'review-replay' })
+  expect(actsOf(env)).toEqual(['{"do":"reviewMode","to":"replay"}'])
+  expect(await text(ui, /^작업 세션에 보냄/)).toBe(WAITING)
+  // the value already chosen there sends nothing
+  await ui.press({ key: 'review-flow' })
+  expect(actsOf(env)).toHaveLength(1)
+  // no settings command ran in this session
+  expect(env.runs.slice(ranBefore).every(one => one.argv[0] === 'sh')).toBe(true)
+  // the working session's answer: its settings as they then stand
+  await hostSends($, HOST_STATE({}, { ...shot, settingsText: '{"SCV_ASK_MODE":"all","SCV_REVIEW_VISUAL":"replay"}' }))
+  expect(await pressedOf(ui, REVIEW_KEYS)).toEqual([false, false, true])
+  // a working session from before the act: the row says the value, with no button
+  await hostSends($, HOST_STATE({ acts: MIRROR_ACTS_REVIEW - 1 }, shot))
+  expect(await text(ui, /^검토 자료$/)).toBe('검토 자료')
+  expect(await has(ui, 'review-flow')).toBe(false)
+  expect(await text(ui, /^흐름 그림$/)).toBe('흐름 그림')
+  await ui.unmount()
+})
+
+test('review T15e 작업 세션은 거울의 누름을 자기 단추와 같은 길로 한다 — 설정 쓰기가 그 값으로 불리고 바뀐 설정이 거울로 간다', async ($, on) => {
+  const kit = reviewKit(on)
+  await start($)
+  await $.session.receive(hello())
+  expect(lastSent(kit).acts).toBe(MIRROR_ACTS)
+  expect(lastSent(kit).snapshot.hasReview).toBe(true)
+  const got = await actFrom($, { do: 'reviewMode', to: 'off' })
+  expect(got.consumed).toBe('scv mirror act')
+  // the settings writes among what ran (the refresh after it runs other commands of its own)
+  const saves = () => kit.runs.map(one => one.argv).filter(argv => String(argv[1]).endsWith('/scripts/settings-set.sh'))
+  expect(saves()).toEqual([['bash', `${CORE_DIR}/scripts/settings-set.sh`, 'SCV_REVIEW_VISUAL=off']])
+  expect(reviewModeOf(lastSent(kit).snapshot.settingsText)).toBe('off')
+  // the same value again writes nothing
+  await actFrom($, { do: 'reviewMode', to: 'off' })
+  expect(saves()).toHaveLength(1)
+})
+
+test('review T15f 영어 · 일본어를 고르면 검토 자료 줄에 한글이 남지 않는다', async ($, on) => {
+  reviewKit(on, '{"SCV_LANG":"english","SCV_REVIEW_VISUAL":"flow"}')
+  await start($)
+  const drawn = await drawnText($)
+  for (const said of ['Review material', 'off', 'Flow chart', 'Flow chart + replay', 'Only the flow chart before building is always made.']) expect(drawn).toContain(`"${said}"`)
+  expect(koreanLeft(drawn).filter(one => /검토|흐름|재생|끔|만들/.test(one))).toEqual([])
+  const en = toLang(PACKS.english ?? null)
+  const ja = toLang(PACKS.japanese ?? null)
+  for (const note of Object.values(REVIEW_NOTES)) {
+    expect(en(note)).not.toMatch(/[가-힣]/)
+    expect(ja(note)).not.toMatch(/[가-힣]/)
+  }
+  expect(en('검토 자료 → 흐름 그림 + 재생')).toBe('Review material → Flow chart + replay')
+  expect(ja('검토 자료 → 끔')).not.toMatch(/[가-힣]/)
+  expect(['가득 참', '지금 쌓이는 곳', '옛 주소', 'SCV 갤러리-demo-20261206-v1'].map(en)).toEqual(['full', 'filling now', 'old address', 'SCV Gallery-demo-20261206-v1'])
+  for (const said of ['가득 참', '지금 쌓이는 곳', '옛 주소', 'SCV 갤러리-demo-20261206-v1', '갤러리 페이지를 Claude 에게 올려 달라고 했습니다(자료 3개).', '이 세션에는 아티팩트를 올리는 도구가 없습니다.']) {
+    expect(en(said)).not.toMatch(/[가-힣]/)
+    expect(ja(said)).not.toMatch(/[가-힣]/)
+  }
+})
+
+// ── T16: what the gallery gathers ──
+
+const PAGE_SAID = (over: Record<string, unknown> = {}) => JSON.stringify({ slug: 'r-slug', version: '1796523513-2b58', url: 'https://claude.ai/artifact/r-1', title: '주간 보고서', read: 'owner', ...over })
+
+test('review T16a 갤러리가 모으는 것 — 보낸 html 은 페이지, 단계 신호 · 질문 카드의 증거 파일, Claude 가 올린 아티팩트의 주소', () => {
+  // (a) an html file sent to the person is a page
+  expect(['flow.html', 'x/REPLAY.HTM', 'a.pdf'].map(mediaKindOf)).toEqual(['page', 'page', null])
+  expect(galleryItemsOf(SEND_TOOL, { files: ['out/flow.html', 'a.png'], caption: '흐름' }, 5, '/demo').map(one => [one.kind, one.title, one.kind === 'picture' || one.kind === 'link' ? '' : one.path])).toEqual([
+    ['page', '흐름 · flow.html', '/demo/out/flow.html'],
+    ['image', '흐름 · a.png', '/demo/a.png'],
+  ])
+  // (b) evidence of a step signal and of a question card: pictures, videos and pages — a path is under the project,
+  // the same file named twice is one item, and a file a person does not look at is none
+  const step = galleryItemsOf(STEP_TOOL, { plan: 'p', step: 3, state: 'done', evidence: ['evidence/shot.png', 'evidence/replay.html', 'core/x.sh', 'evidence/shot.png', '/demo/run.mp4', 'report.pdf'], caption: '재생 화면을 만든다' }, 6, '/demo')
+  expect(step.map(one => [one.kind, one.key, one.title])).toEqual([
+    ['image', 'f:/demo/evidence/shot.png', '재생 화면을 만든다 · shot.png'],
+    ['page', 'f:/demo/evidence/replay.html', '재생 화면을 만든다 · replay.html'],
+    ['video', 'f:/demo/run.mp4', '재생 화면을 만든다 · run.mp4'],
+  ])
+  expect(galleryItemsOf(CARD_TOOL, { goal: '흐름을 확인받는다', evidence: ['evidence/flow.html'] }, 7, '/demo').map(one => [one.kind, one.key, one.title])).toEqual([['page', 'f:/demo/evidence/flow.html', 'flow.html']])
+  expect(evidenceFilesOf('Bash', { evidence: ['a.png'] })).toEqual([])
+  expect(galleryItemsOf(STEP_TOOL, { plan: 'p', step: 1, state: 'doing' }, 1, '/demo')).toEqual([])
+  // the same file sent and named as evidence is one thing: the same key
+  expect(galleryItemsOf(SEND_TOOL, { files: ['evidence/flow.html'] }, 8, '/demo')[0]?.key).toBe('f:/demo/evidence/flow.html')
+
+  // (c) an artifact Claude itself published: its address, titled as the answer says
+  const report = { files: [{ as: 'index.html', path: '/demo/report.html' }], title: '보고서' }
+  expect(galleryItemsOf(PUBLISH_TOOL, report, 9, '/demo', PAGE_SAID())).toEqual([{ kind: 'link', key: 'l:https://claude.ai/artifact/r-1', title: '주간 보고서', at: 9, url: 'https://claude.ai/artifact/r-1' }])
+  for (const tool of ['mcp__claude-artifacts__publish_version', 'mcp__claude-artifacts__edit_version']) expect(galleryItemsOf(tool, { slug: 'r-slug', base_version: 'v1' }, 9, '/demo', PAGE_SAID()).map(one => one.kind)).toEqual(['link'])
+  // no title in the answer: the call's own, then the address
+  expect(galleryItemsOf(PUBLISH_TOOL, report, 9, '/demo', PAGE_SAID({ title: undefined }))[0]?.title).toBe('보고서')
+  expect(galleryItemsOf(PUBLISH_TOOL, { files: report.files }, 9, '/demo', PAGE_SAID({ title: undefined }))[0]?.title).toBe('https://claude.ai/artifact/r-1')
+  // not a link: an answer with no address, a read of an artifact, any other tool — and the gallery's own page
+  expect(galleryItemsOf(PUBLISH_TOOL, report, 9, '/demo', 'Conflict: base_version is not live')).toEqual([])
+  expect(galleryItemsOf(PUBLISH_TOOL, report, 9, '/demo')).toEqual([])
+  expect(galleryItemsOf(ARTIFACT_GET_TOOL, { slug: 'r-slug' }, 9, '/demo', PAGE_SAID())).toEqual([])
+  expect(galleryItemsOf('Bash', { command: 'x' }, 9, '/demo', PAGE_SAID())).toEqual([])
+  for (const page of ['/demo/scv/.gallery/index.html', '/demo/scv/.gallery/closed-2/index.html'])
+    expect(galleryItemsOf(PUBLISH_TOOL, { files: [{ as: 'index.html', path: page }, { as: 'media/0-a.png', path: '/demo/a.png' }], title: 'SCV 갤러리-demo-20261206-v1' }, 9, '/demo', PAGE_SAID())).toEqual([])
+
+  // the answer's shapes: its JSON as it is, inside a tool result's content blocks, inside other words; else a bare address
+  const said = { slug: 'r-slug', version: '1796523513-2b58', url: 'https://claude.ai/artifact/r-1', title: '주간 보고서' }
+  expect(artifactSaid(PAGE_SAID())).toEqual(said)
+  expect(artifactSaid(JSON.stringify({ content: [{ type: 'text', text: PAGE_SAID() }], isError: false }))).toEqual(said)
+  expect(artifactSaid(JSON.stringify([{ type: 'text', text: PAGE_SAID() }]))).toEqual(said)
+  expect(artifactSaid(`Published. ${PAGE_SAID()} Done.`)).toEqual(said)
+  expect(artifactSaid('Published at https://claude.ai/artifact/abc (Version 4)')).toEqual({ url: 'https://claude.ai/artifact/abc' })
+  expect(artifactSaid('nothing here')).toEqual({})
+  expect(artifactSaid(JSON.stringify({ url: 'http://claude.ai/artifact/x', slug: 's' }))).toEqual({ slug: 's' })
+
+  // the same link published again is one item, the newest; a link that is one of the shelf's own pages is no item
+  const where = { project: 'demo', offsetMinutes: 0 }
+  const link = (at: number) => galleryItemsOf(PUBLISH_TOOL, report, at, '/demo', PAGE_SAID())
+  const twice = galleryRoll(galleryRoll(NO_SHELF, link(10), 10, where), link(20), 20, where)
+  expect(twice.now.items.map(one => [one.kind, one.at])).toEqual([['link', 20]])
+  const own = galleryRoll({ now: { items: [], url: 'https://claude.ai/artifact/r-1' }, closed: [] }, link(30), 30, where)
+  expect(own.now.items).toEqual([])
+  // a stored link is read back; one with an address that is not https is dropped
+  expect(parseGallery({ items: [...link(10), { kind: 'link', key: 'l:x', title: 't', at: 1, url: 'javascript:alert(1)' }, ...step] }).items.map(one => one.kind)).toEqual(['link', 'image', 'page', 'video'])
+})
+
+test('review T16b 갤러리 페이지 — 페이지 카드는 틀 안에 그 파일을 열고, 주소 카드는 그 주소로 가는 링크다. 있던 종류는 전과 같다', () => {
+  const flow = sentFile('out/flow.html', GALLERY_NOW - GAL_HOUR, '흐름 그림')
+  const film = sentFile('out/motion.mp4', GALLERY_NOW - 2 * GAL_HOUR, '창 움직임')
+  const sound = sentFile('out/notice.wav', GALLERY_NOW - 3 * GAL_HOUR, '알림 소리')
+  const shot = sentFile('out/shot.png', GALLERY_NOW - 4 * GAL_HOUR)
+  const link = galleryItemsOf(PUBLISH_TOOL, { title: '보고서' }, GALLERY_NOW - 5 * GAL_HOUR, '/work', PAGE_SAID())[0] as GalleryItem
+  const kept: Gallery = { ...galleryOf(link, shot, sound, film, flow, galPicture('step_pick', GALLERY_NOW)), name: 'SCV 갤러리-demo-20261202-v1' }
+  const publish = galleryPublishFiles(kept, { '/work/out/flow.html': 10, '/work/out/motion.mp4': 10, '/work/out/notice.wav': 10, '/work/out/shot.png': 10 })
+  const page = galleryPage(kept, publish, GALLERY_NOW, 0)
+
+  // a whole document under the gallery's own name
+  expect(page.startsWith('<!DOCTYPE html>\n')).toBe(true)
+  expect(page).toContain('<title>SCV 갤러리-demo-20261202-v1</title>')
+  expect(page).toContain('<h1>SCV 갤러리-demo-20261202-v1</h1>')
+  expect(page).toContain('자료 6개')
+  for (const chip of ['>전체<', '>그림 2<', '>영상 1<', '>소리 1<', '>페이지 1<', '>링크 1<']) expect(page).toContain(chip)
+  expect(page.indexOf('>소리 1<')).toBeLessThan(page.indexOf('>페이지 1<'))
+  expect(page.indexOf('>페이지 1<')).toBeLessThan(page.indexOf('>링크 1<'))
+  expect(page.match(/class="card"/g)).toHaveLength(6)
+  // a page goes up beside the gallery's page and is opened from its own file, in a frame that runs scripts only
+  expect(publish.files).toMatchObject({ 'media/4-flow.html': '/work/out/flow.html' })
+  expect(page).toContain('"k":"page","t":"흐름 그림","m":"페이지 · 09:02","s":"media/4-flow.html"')
+  expect(page).toContain('<button type="button" class="card" data-group="page" data-i="1">')
+  expect(page).toContain('el=document.createElement("iframe");el.className="page";el.setAttribute("sandbox","allow-scripts")')
+  expect(page).toContain('el.src=it.s')
+  // a link is a plain link to the address: nothing of it goes up as a file, and a press on it opens no viewer
+  expect(page).toContain('<a class="card" data-group="link" href="https://claude.ai/artifact/r-1" rel="noopener noreferrer">')
+  expect(page).toContain('<span class="meta">링크 · 05:02</span>')
+  expect(Object.keys(publish.files).some(name => name.includes('artifact'))).toBe(false)
+  expect(Object.keys(publish.skipped)).toEqual([])
+  expect(page).toContain('if(card.hasAttribute("href"))return;')
+  // each kind has its own colour, in both looks
+  for (const token of ['--page:#1f6fb8', '--link:#a93a72', '--page:#7fb8ee', '--link:#ef9cc4', '.thumb.page{', '.thumb.link{']) expect(page).toContain(token)
+  // the kinds from before are as they were
+  expect(page).toContain('"s":"media/3-motion.mp4"')
+  expect(page).toContain('<img src="media/1-shot.png"')
+  expect(page).toContain('<span class="meta">영상 · 08:02</span>')
+  expect(page).not.toContain('/work/')
+  expect(page.slice(0, page.indexOf('<script'))).not.toMatch(/<\/?(html|head|body)[ >]/)
+  // a page file that is gone says so on its card's view
+  expect(galleryPage(galleryOf(flow), galleryPublishFiles(galleryOf(flow), {}), GALLERY_NOW, 0)).toContain('"k":"page","t":"흐름 그림","m":"페이지 · 09:02","x":"파일 없음')
+})
+
+test('review T16c 창 — 단계 신호 · 질문 카드의 증거와 Claude 가 올린 아티팩트의 주소가 갤러리에 쌓인다. 같은 파일은 한 번만 남는다', async ($, on) => {
+  const kit = engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: MIXED }) })
+  evidenceFiles(on, {
+    '/work/shot.png': { base64: 'iVBORw0KGgo=', mtimeMs: 1_200_000 },
+    '/work/evidence/replay.html': { text: '<h1>재생</h1>', mtimeMs: 1_200_000 },
+    '/work/evidence/flow.html': { text: '<h1>흐름</h1>', mtimeMs: 1_200_000 },
+    '/work/src/a.ts': { text: 'export {}', mtimeMs: 1_200_000 },
+  })
+  artifactBy(on)
+  await start($)
+  await doingWith($, 2)
+  kit.clock.at = 1_300_000
+  // a signal that is refused gathers nothing
+  expect((await doneWith($, 2, { evidence: ['shot.png', 'src/a.ts'] })).deny).toBeDefined()
+  expect(galleryIn(kit).items).toEqual([])
+  expect((await doneWith($, 2, { evidence: ['shot.png', 'evidence/replay.html'], output: '통과 21 · 실패 0' })).deny).toBeUndefined()
+  expect(galleryIn(kit).items.map(one => [one.kind, one.title, one.at])).toEqual([['image', '화면 그리기 · shot.png', 1_300_000], ['page', '화면 그리기 · replay.html', 1_300_000]])
+  // the card tool: the files it took, not the one it left out
+  kit.clock.at = 1_400_000
+  await $.tool.call({ tool: CARD_TOOL, goal: '흐름을 확인받는다', evidence: ['evidence/flow.html', 'src/a.ts', 'shot.png'] } as never)
+  expect(galleryIn(kit).items.map(one => [one.kind, one.title, one.at])).toEqual([
+    ['page', '화면 그리기 · replay.html', 1_300_000],
+    ['page', '흐름을 확인받는다 · flow.html', 1_400_000],
+    ['image', '흐름을 확인받는다 · shot.png', 1_400_000],
+  ])
+  // an artifact Claude published: its address is kept, once — published again it is the newest
+  kit.clock.at = 1_500_000
+  await $.tool.call({ tool: PUBLISH_TOOL, files: [{ as: 'index.html', path: '/work/report.html' }], title: '주간 보고서' } as never)
+  kit.clock.at = 1_600_000
+  await $.tool.call({ tool: 'mcp__claude-artifacts__edit_version', slug: 'other-9', base_version: 'other-9@1', edits: [] } as never)
+  const kept = galleryIn(kit)
+  expect(kept.items.map(one => one.kind)).toEqual(['page', 'page', 'image', 'link'])
+  expect(kept.items.at(-1)).toEqual({ kind: 'link', key: 'l:https://claude.ai/artifact/other-9', title: '보고서', at: 1_600_000, url: 'https://claude.ai/artifact/other-9' })
+  expect(kept.url).toBeUndefined()
+  expect(await drawnText($)).toContain('갤러리 · 4')
+})
+
+// ── T17: the mod publishes by itself with the new tool ──
+
+const NAME_1 = 'SCV 갤러리-work-19700101-v1'
+const publishKit = async ($: Engine, on: On) => {
+  const kit = nowEngine(on)
+  withProject(kit)
+  const submitted = submittedBy(on)
+  const writes = writesBy(on)
+  const afters = aftersBy(on)
+  const tool = artifactBy(on, true)
+
+  return { kit, submitted, writes, afters, tool }
+}
+// one turn in which Claude draws a picture
+const drawTurn = async ($: Engine, title: string, isEnded = true) => {
+  await spoken($, '그려 줘')
+  await $.tool.call({ tool: VISUAL_TOOL, ...widget(title) } as never)
+  await settle()
+  if (isEnded) await turnEnd($, 'answer', 1_000)
+  await settle()
+}
+
+test('review T17a 올린 적 없는 갤러리 — 턴이 끝나면 사람이 누르지 않아도 창이 새 도구로 올린다(이름과 아이콘으로). 다음부터는 같은 주소에 판 번호를 붙여 올린다', async ($, on) => {
+  const { kit, submitted, writes, tool } = await publishKit($, on)
+  await start($)
+  await drawTurn($, 'a_chart', false)
+  // the turn still runs: a first publish waits for its end
+  expect(tool.calls).toEqual([])
+  await turnEnd($, 'answer', 1_000)
+  await settle()
+  expect(tool.names()).toEqual(['publish_files'])
+  const first = tool.calls[0] ?? {}
+  expect({ tool: first.tool, title: first.title, icon: first.icon }).toEqual({ tool: PUBLISH_TOOL, title: NAME_1, icon: 'gallery' })
+  for (const none of ['slug', 'base_version', 'mode']) expect(first[none]).toBeUndefined()
+  expect(sentFiles(first)).toEqual({ 'index.html': '/work/scv/.gallery/index.html' })
+  expect(writes['/work/scv/.gallery/index.html']).toContain(`<title>${NAME_1}</title>`)
+  expect(writes['/work/scv/.gallery/.gitignore']).toBe('*\n')
+  const up = galleryIn(kit)
+  expect({ url: up.url, slug: up.slug, version: up.version, name: up.name, upName: up.upName }).toEqual({ url: GAL_URL, slug: 'slug-1', version: 'slug-1@1', name: NAME_1, upName: NAME_1 })
+  expect(galleryDue(up)).toBe(false)
+  expect(await drawnText($)).not.toContain('올리지 못함')
+
+  // something new while a turn runs: a moment later it goes up to the same page — slug and the live version, no title, no icon
+  kit.outputs['/work/out/a.mp4'] = { text: 'x', size: 1000, mtimeMs: 1 }
+  await spoken($, '영상도')
+  await $.tool.call({ tool: SEND_TOOL, files: ['out/a.mp4'], caption: '영상' } as never)
+  await settle()
+  expect(tool.names()).toEqual(['publish_files', 'publish_files'])
+  const second = tool.calls[1] ?? {}
+  expect({ slug: second.slug, base_version: second.base_version, mode: second.mode }).toEqual({ slug: 'slug-1', base_version: 'slug-1@1', mode: 'replace' })
+  for (const none of ['title', 'icon']) expect(second[none]).toBeUndefined()
+  expect(sentFiles(second)).toEqual({ 'index.html': '/work/scv/.gallery/index.html', 'media/1-a.mp4': '/work/out/a.mp4' })
+  expect(galleryIn(kit).version).toBe('slug-1@2')
+  expect(galleryIn(kit).items.at(-1)).toMatchObject({ kind: 'video', size: 1000 })
+  // the turn ends with nothing new: nothing more goes up, and Claude was asked nothing
+  await turnEnd($, 'answer', 1_000)
+  await settle()
+  expect(tool.calls).toHaveLength(2)
+  expect(submitted).toEqual([])
+})
+
+test('review T17b 판 번호가 어긋났다는 답이면 지금 판을 한 번 읽고 다시 올린다 — 그래도 어긋나면 한 줄로 알리고 다음 턴에 다시 해 본다', async ($, on) => {
+  const { kit, submitted, tool } = await publishKit($, on)
+  await start($)
+  await drawTurn($, 'a_chart')
+  expect(galleryIn(kit).version).toBe('slug-1@1')
+  // another session published the page meanwhile
+  tool.bump('slug-1')
+  await drawTurn($, 'b_chart')
+  expect(tool.names()).toEqual(['publish_files', 'publish_files', 'get_artifact', 'publish_files'])
+  expect(tool.calls[1]?.base_version).toBe('slug-1@1')
+  expect(inputOf(tool.calls[2])).toEqual({ tool: ARTIFACT_GET_TOOL, slug: 'slug-1' })
+  expect(tool.calls[3]?.base_version).toBe('slug-1@2')
+  expect(galleryIn(kit).version).toBe('slug-1@3')
+  expect(galleryDue(galleryIn(kit))).toBe(false)
+  expect(await drawnText($)).not.toContain('올리지 못함')
+  expect(submitted).toEqual([])
+  // pure: the answers
+  expect(galleryPublishOutcome({ isError: true, result: {}, text: 'Conflict: base_version slug-1@1 is not the live version. The live version is slug-1@2.' })).toEqual({ kind: 'conflict' })
+  expect(galleryPublishOutcome({ deny: 'conflict: the artifact changed since 1796523513-2b58' })).toEqual({ kind: 'conflict' })
+  expect(galleryGetInput('slug-1')).toEqual({ tool: ARTIFACT_GET_TOOL, slug: 'slug-1' })
+})
+
+test('review T17c 도구가 없다는 답이면 실패 글 없이 Claude 에게 맡기는 글을 한 번 보낸다 — Claude 가 올리면 그 주소를 읽어 기억한다', async ($, on) => {
+  const { kit, submitted, writes, tool } = await publishKit($, on)
+  await start($)
+  tool.state.noTool = true
+  await drawTurn($, 'a_chart')
+  // one try of the mod's own, then one prompt to Claude with the tool's input — the page file is written
+  expect(tool.names()).toEqual(['publish_files'])
+  expect(submitted).toHaveLength(1)
+  expect(submitted[0]).toContain(PUBLISH_TOOL)
+  expect(submitted[0]).toContain(`input: ${JSON.stringify({ files: [{ as: 'index.html', path: '/work/scv/.gallery/index.html' }], title: NAME_1, icon: 'gallery' })}`)
+  expect(submitted[0]).toContain('처음 올리는 페이지입니다.')
+  expect(writes['/work/scv/.gallery/index.html']).toContain('자료 1개')
+  const drawn = await drawnText($)
+  expect(drawn).not.toContain('올리지 못함')
+  expect(drawn).toContain('갤러리 · 1')
+  // a turn that ends with nothing new asks nothing again, and the mod does not try by itself again
+  await spoken($, '고마워')
+  await turnEnd($, 'answer', 1_000)
+  await settle()
+  expect(submitted).toHaveLength(1)
+  expect(tool.names()).toEqual(['publish_files'])
+
+  // Claude publishes it (the engine lets Claude's own call through): the address, slug and version are read from that call
+  tool.state.noTool = false
+  await spoken($, submitted[0] ?? '')
+  await $.tool.call({ tool: PUBLISH_TOOL, files: [{ as: 'index.html', path: '/work/scv/.gallery/index.html' }], title: NAME_1, icon: 'gallery' } as never)
+  await turnEnd($, 'answer', 1_000)
+  await settle()
+  const up = galleryIn(kit)
+  expect({ url: up.url, slug: up.slug, version: up.version, upName: up.upName }).toEqual({ url: GAL_URL, slug: 'slug-1', version: 'slug-1@1', upName: NAME_1 })
+  expect(galleryDue(up)).toBe(false)
+  // the gallery's own page is no item of the gallery
+  expect(up.items.map(one => one.kind)).toEqual(['picture'])
+  expect(submitted).toHaveLength(1)
+
+  // something new: when the turn ends Claude is asked once more — this time to replace the page, by slug and version
+  tool.state.noTool = true
+  await drawTurn($, 'b_chart')
+  expect(submitted).toHaveLength(2)
+  expect(submitted[1]).toContain(`"slug":"slug-1","base_version":"slug-1@1"`)
+  expect(submitted[1]).toContain(ARTIFACT_GET_TOOL)
+  // the mod made no call of its own this time: it knows the tool is not its to call
+  expect(tool.names()).toEqual(['publish_files', 'publish_files'])
+  expect(await drawnText($)).not.toContain('올리지 못함')
+  // pure: which answers mean "the mod cannot call this tool"
+  for (const said of [NO_TOOL_SAID, 'No such tool: mcp__claude-artifacts__publish_files', 'This tool is not available to a mod', 'tool not found', 'Calls from plugins are not allowed']) expect(galleryPublishOutcome({ deny: said })).toEqual({ kind: 'no-tool' })
+  expect(galleryPublishOutcome({ isError: true, text: 'no tool named "x"' })).toEqual({ kind: 'no-tool' })
+  expect(galleryPublishOutcome({ deny: 'The file is too large\nmore' })).toEqual({ kind: 'failed', why: 'The file is too large' })
+  expect(galleryPrompt({ tool: PUBLISH_TOOL, files: [], title: 't', icon: 'gallery' })).toContain('input: {"files":[],"title":"t","icon":"gallery"}')
+})
+
+test('review T17d 올리기의 입력과 답 읽기 — 순수 부분', () => {
+  // the input: a first publish by name and icon, a later one by slug and version (the title only to rename)
+  expect(galleryPublishInput('/p/index.html', {}, { name: 'SCV 갤러리-demo-20261206-v1' })).toEqual({ tool: PUBLISH_TOOL, files: [{ as: 'index.html', path: '/p/index.html' }], title: 'SCV 갤러리-demo-20261206-v1', icon: 'gallery' })
+  expect(galleryPublishInput('/p/index.html', { 'media/1-a.mp4': '/w/a.mp4' }, { name: 'n', slug: 's', version: 'v', upName: 'n' })).toEqual({
+    tool: PUBLISH_TOOL,
+    slug: 's',
+    base_version: 'v',
+    files: [{ as: 'index.html', path: '/p/index.html' }, { as: 'media/1-a.mp4', path: '/w/a.mp4' }],
+    mode: 'replace',
+  })
+  expect(galleryPublishInput('/p/index.html', {}, { name: 'n', slug: 's', version: 'v', upName: 'SCV 갤러리' }).title).toBe('n')
+  expect(galleryPublishInput('/p/index.html', {}, {}).title).toBe(GALLERY_TITLE)
+  // a slug with no version known is a first publish's input: the caller reads the version first
+  expect(galleryPublishInput('/p/index.html', {}, { name: 'n', slug: 's' }).icon).toBe('gallery')
+
+  // the answer: up with what it names
+  const said = { slug: 'r-slug', version: '1796523513-2b58', url: 'https://claude.ai/artifact/r-1', title: '주간 보고서' }
+  expect(galleryPublishOutcome({ result: {}, text: PAGE_SAID() })).toEqual({ kind: 'up', said })
+  expect(galleryPublishOutcome({ result: JSON.parse(PAGE_SAID()) })).toEqual({ kind: 'up', said })
+  expect(galleryPublishOutcome({ result: { content: [{ type: 'text', text: PAGE_SAID() }] } })).toEqual({ kind: 'up', said })
+  expect(galleryPublishOutcome({ isError: true, result: {}, text: 'Could not publish to https://claude.ai/artifact/abc' })).toEqual({ kind: 'failed', why: 'Could not publish to https://claude.ai/artifact/abc' })
+  expect(galleryPublishOutcome(null)).toEqual({ kind: 'failed', why: '답이 없음' })
+  expect(galleryPublishOutcome({ result: {} })).toEqual({ kind: 'failed', why: '답이 없음' })
+  expect(galleryPublishOutcome({ deny: 'x'.repeat(200) })).toEqual({ kind: 'failed', why: 'x'.repeat(80) })
+
+  // a seen publish of a gallery page: which gallery, by the page file it sent — and by slug or title before that
+  const pageFile = (path: string) => ({ files: [{ as: 'index.html', path }, { as: 'media/0-a.png', path: '/demo/a.png' }] })
+  expect(galleryPublishedOf(PUBLISH_TOOL, { ...pageFile('/demo/scv/.gallery/index.html'), title: 'n1' }, PAGE_SAID())).toEqual({ place: 'now', said, title: 'n1' })
+  expect(galleryPublishedOf(PUBLISH_TOOL, { ...pageFile('/demo/scv/.gallery/closed-2/index.html'), slug: 's2' }, PAGE_SAID())).toEqual({ place: 2, said, slug: 's2' })
+  expect(galleryPublishedOf(PUBLISH_TOOL, pageFile('/demo/report/index.html'), PAGE_SAID())).toBeNull()
+  expect(galleryPublishedOf(PUBLISH_TOOL, pageFile('/demo/scv/.gallery/index.html'), 'refused')).toBeNull()
+  expect(galleryPublishedOf('Artifact', pageFile('/demo/scv/.gallery/index.html'), PAGE_SAID())).toBeNull()
+  expect([galleryPageFile('now'), galleryPageFile(2)]).toEqual(['scv/.gallery/index.html', 'scv/.gallery/closed-2/index.html'])
+  const shelf: GalleryShelf = { now: { items: [], name: 'n3' }, closed: [{ items: [], name: 'n1', closed: 'full' }, { items: [], name: 'n2', slug: 's2', closed: 'full' }] }
+  expect(publishedName(shelf, { place: 'now', said: { url: 'https://x' }, slug: 's2' })).toBe('n2')
+  expect(publishedName(shelf, { place: 'now', said: { url: 'https://x' }, title: 'n1' })).toBe('n1')
+  expect(publishedName(shelf, { place: 'now', said: { url: 'https://x' } })).toBe('n3')
+  expect(publishedName(shelf, { place: 1, said: { url: 'https://x' } })).toBe('n2')
+  expect(publishedName(shelf, { place: 7, said: { url: 'https://x' } })).toBeNull()
+  // what a publish that went up leaves on its gallery: the address, slug, version, the title it is up under, the mark
+  const asked: GalleryShelf = { now: { items: [galPicture('a', 5)], name: 'n3', asked: 'm-asked' }, closed: [] }
+  expect(shelfPublished(asked, 'n3', { url: 'https://claude.ai/artifact/r-1', slug: 's', version: 'v' }, { title: 'n3' }).now).toEqual({ items: asked.now.items, name: 'n3', url: 'https://claude.ai/artifact/r-1', slug: 's', version: 'v', up: 'm-asked', upName: 'n3' })
+  expect(shelfPublished(asked, 'n3', { url: 'https://claude.ai/artifact/r-1' }, { mark: 'm-sent' }).now.up).toBe('m-sent')
+  expect(shelfPublished(asked, 'nobody', { url: 'https://claude.ai/artifact/r-1' }, {})).toEqual(asked)
+
+  // a page from before the tool changed, found on the list by its address
+  const list = JSON.stringify({ artifacts: [{ slug: 'a', title: 'SCV 갤러리', version: 'a@2', url: 'https://claude.ai/artifact/one' }, { slug: 'b', title: 'SCV 갤러리', version: 'b@7', url: 'https://claude.ai/artifact/two/' }] })
+  expect(galleryFoundIn(list, 'https://claude.ai/artifact/two')).toEqual({ slug: 'b', title: 'SCV 갤러리', version: 'b@7', url: 'https://claude.ai/artifact/two/' })
+  expect(galleryFoundIn(list, 'https://claude.ai/artifact/three')).toBeNull()
+  expect(galleryFoundIn('not a list', 'https://claude.ai/artifact/two')).toBeNull()
+  expect(galleryListInput()).toEqual({ tool: ARTIFACT_LIST_TOOL, query: 'SCV 갤러리', limit: 50 })
+
+  // the two shapes an artifact tool's answer came in when a mod called it in the real app (2026-12-06): the tool
+  // called by name answers { result: [blocks] } with no words, the server called directly { content: [blocks] } —
+  // the text of the blocks is the tool's JSON either way, and a list entry carries no version
+  const realList = JSON.stringify({ artifacts: [{ slug: 'a', title: 'SCV 갤러리', rel: 'mine', updated_at: '2026-12-01T00:00:00Z', url: 'https://claude.ai/artifact/one', kind: 'web page, not a Doc' }] })
+  const byName = { result: [{ type: 'text', text: realList }] }
+  const byServer = { content: [{ type: 'text', text: realList }] }
+  expect(toolAnswerText(byName)).toBe(realList)
+  expect(toolAnswerText(byServer)).toBe(realList)
+  expect(toolAnswerText({ result: { content: [{ type: 'text', text: realList }] } })).toBe(realList)
+  // words, when an answer has them, come first; several blocks are a line each; anything else is read as JSON
+  expect(toolAnswerText({ text: 'said', result: [{ type: 'text', text: realList }] })).toBe('said')
+  expect(toolAnswerText({ result: [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }] })).toBe('a\nb')
+  expect(toolAnswerText({ result: { slug: 'a' } })).toBe('{"slug":"a"}')
+  expect(toolAnswerText(null)).toBe('""')
+  for (const answer of [byName, byServer]) {
+    expect(galleryFoundIn(toolAnswerText(answer), 'https://claude.ai/artifact/one')).toEqual({ slug: 'a', title: 'SCV 갤러리', url: 'https://claude.ai/artifact/one' })
+    expect(galleryFoundIn(toolAnswerText(answer), 'https://claude.ai/artifact/two')).toBeNull()
+  }
+  // a publish and a read of one page in the same two shapes: up with slug · version · address, and the live version
+  for (const answer of [{ result: [{ type: 'text', text: PAGE_SAID() }] }, { content: [{ type: 'text', text: PAGE_SAID() }] }]) {
+    expect(galleryPublishOutcome(answer)).toEqual({ kind: 'up', said })
+    expect(artifactSaid(toolAnswerText(answer)).version).toBe('1796523513-2b58')
+    // an answer that says it is an error is never "up", whatever address its words carry
+    expect(galleryPublishOutcome({ isError: true, ...answer }).kind).toBe('failed')
+  }
+  // the version under another of its names, or as a number
+  expect(artifactSaid(PAGE_SAID({ version: undefined, version_id: 'v-7' })).version).toBe('v-7')
+  expect(artifactSaid(PAGE_SAID({ version: undefined, versionId: 12 })).version).toBe('12')
+  expect(artifactSaid(PAGE_SAID({ version: '' })).version).toBeUndefined()
+  expect(galleryPublishOutcome({ isError: true, result: [{ type: 'text', text: 'Conflict: base_version a@1 is not the live version.' }] })).toEqual({ kind: 'conflict' })
+  expect(saysNoTool({ isError: true, content: [{ type: 'text', text: 'no tool named "x"' }] })).toBe(true)
+  expect(saysNoTool(byName)).toBe(false)
+  // whether the session can publish at all: a tool of the artifacts server is listed (an unread list says nothing)
+  expect(galleryCanPublish([])).toBe(true)
+  expect(galleryCanPublish(['Read', 'mcp__claude-artifacts__read_artifact'])).toBe(true)
+  expect(galleryCanPublish(['Read', 'Bash'])).toBe(false)
+})
+
+test('review T17e 옛 도구로 올라가 있던 갤러리(주소만 있음) — 목록에서 찾으면 같은 주소에 이름을 붙여 다시 올린다', async ($, on) => {
+  const { kit, tool } = await publishKit($, on)
+  const legacy = 'https://claude.ai/artifact/legacy-1'
+  kit.store.set('scv-dashboard:gallery:/work', { items: [galPicture('old_chart', 500_000)], url: legacy, up: 'old-mark' })
+  tool.listed(legacy)
+  await start($)
+  await spoken($, '안녕')
+  await turnEnd($, 'answer', 1_000)
+  await settle()
+  // the list names the page but not its live version: one read of the page gives it
+  expect(tool.names()).toEqual(['list_artifacts', 'get_artifact', 'publish_files'])
+  expect(inputOf(tool.calls[0])).toEqual({ tool: ARTIFACT_LIST_TOOL, query: 'SCV 갤러리', limit: 50 })
+  expect(inputOf(tool.calls[1])).toEqual({ tool: ARTIFACT_GET_TOOL, slug: 'old-slug' })
+  const sent = tool.calls[2] ?? {}
+  // the page keeps its address and is renamed to the gallery's new name
+  expect({ slug: sent.slug, base_version: sent.base_version, title: sent.title, mode: sent.mode }).toEqual({ slug: 'old-slug', base_version: 'old-slug@3', title: NAME_1, mode: 'replace' })
+  const shelf = shelfIn(kit)
+  expect({ url: shelf.now.url, slug: shelf.now.slug, version: shelf.now.version, name: shelf.now.name, upName: shelf.now.upName }).toEqual({ url: legacy, slug: 'old-slug', version: 'old-slug@4', name: NAME_1, upName: NAME_1 })
+  expect(shelf.closed).toEqual([])
+  expect(shelf.now.items).toHaveLength(1)
+  // the next publish asks the list nothing
+  await drawTurn($, 'b_chart')
+  expect(tool.names()).toEqual(['list_artifacts', 'get_artifact', 'publish_files', 'publish_files'])
+  expect(tool.calls[3]?.title).toBeUndefined()
+})
+
+test('review T17f 옛 갤러리를 목록에서 찾지 못하면 새로 올리고, 옛 주소는 갤러리 줄로 남는다', async ($, on) => {
+  const { kit, tool } = await publishKit($, on)
+  const legacy = 'https://claude.ai/artifact/legacy-1'
+  kit.store.set('scv-dashboard:gallery:/work', { items: [galPicture('old_chart', 500_000)], url: legacy, up: 'old-mark' })
+  await start($)
+  await spoken($, '안녕')
+  await turnEnd($, 'answer', 1_000)
+  await settle()
+  expect(tool.names()).toEqual(['list_artifacts', 'publish_files'])
+  expect({ title: tool.calls[1]?.title, icon: tool.calls[1]?.icon, slug: tool.calls[1]?.slug }).toEqual({ title: NAME_1, icon: 'gallery', slug: undefined })
+  const shelf = shelfIn(kit)
+  expect(shelf.now.url).toBe(GAL_URL)
+  expect(shelf.now.items).toHaveLength(1)
+  expect(shelf.closed).toEqual([{ items: [], url: legacy, name: 'SCV 갤러리', closed: 'moved' }])
+  const ui = await $.ui.mount({ ...PANE, surface: 'mobile' })
+  // two rows: the gallery that went up anew, and the old address under the name it was up with
+  expect((await ui.find({ type: 'Link', text: NAME_1 }))?.props.href).toBe(GAL_URL)
+  expect((await ui.find({ type: 'Link', text: /^SCV 갤러리$/ } as never))?.props.href).toBe(legacy)
+  expect(await text(ui, /^옛 주소$/)).toBe('옛 주소')
+  expect(await text(ui, /^갤러리 · 1$/)).toBe('갤러리 · 1')
+  await ui.unmount()
+  // pure: the address left behind stays as a closed row, and everything gathered stays in the current gallery
+  const before: GalleryShelf = { now: { items: [galPicture('a', 5)], url: legacy, up: 'm', name: 'n1' }, closed: [] }
+  expect(galleryRehomed(before)).toEqual({ now: { items: before.now.items, name: 'n1' }, closed: [{ items: [], url: legacy, name: 'SCV 갤러리', closed: 'moved' }] })
+  expect(galleryRehomed(NO_SHELF)).toEqual(NO_SHELF)
+})
+
+test('review T17g 아티팩트 서버가 없는 세션(터미널 등)에서는 스스로 올리지도, Claude 에게 맡기지도 않는다 — 누르면 한 줄로 알린다', async ($, on) => {
+  const { kit, submitted, tool } = await publishKit($, on)
+  toolsBy(on, [{ name: 'Read', description: '', mcp: false }, { name: 'Bash', description: '', mcp: false }])
+  await start($)
+  await drawTurn($, 'a_chart')
+  expect(tool.calls).toEqual([])
+  expect(submitted).toEqual([])
+  expect(await drawnText($)).not.toContain('올리지 못함')
+  const ran = await $.command.run({ command: 'scv-gallery', args: '' } as never)
+  expect(JSON.stringify(ran)).toContain('이 세션에는 아티팩트를 올리는 도구가 없습니다.')
+  expect(tool.calls).toEqual([])
+  expect(galleryIn(kit).items).toHaveLength(1)
+})
+
+// ── T18: a full gallery is closed as it is and a new one opens ──
+
+const DEMO = { project: 'demo', offsetMinutes: 0 }
+const DEC6 = Date.UTC(2026, 11, 6, 3)
+const DEC9 = Date.UTC(2026, 11, 9, 3)
+const filesAt = (prefix: string, count: number, at: number) => Array.from({ length: count }, (_, i) => sentFile(`${prefix}${i}.png`, at + i))
+const keysOf = (shelf: GalleryShelf) => [...shelf.closed, shelf.now].flatMap(one => one.items.map(item => item.key))
+
+test('review T18a 가득 차면 새 갤러리 — 첫 갤러리는 하나도 빠지지 않은 채 닫히고, 이름은 프로젝트 · 날 · 번호다', () => {
+  expect(galleryName('demo', '20261206', 1)).toBe('SCV 갤러리-demo-20261206-v1')
+  expect(galleryName('', '20261206', 2)).toBe('SCV 갤러리-20261206-v2')
+  // a gallery at its limit, named for the day it opened
+  const first = filesAt('f', GALLERY_ROOM, DEC6)
+  const full = galleryRoll(NO_SHELF, first, DEC6, DEMO)
+  expect(full.closed).toEqual([])
+  expect(full.now.name).toBe('SCV 갤러리-demo-20261206-v1')
+  expect(full.now.items).toHaveLength(GALLERY_ROOM)
+
+  // one more: the first gallery is closed with everything in it, and v2 of the day opens
+  const two = galleryRoll(full, [sentFile('next.png', DEC6 + 100)], DEC6 + 100, DEMO)
+  expect(two.closed).toHaveLength(1)
+  expect(two.closed[0]).toEqual({ ...full.now, closed: 'full' })
+  expect(two.now).toEqual({ items: [sentFile('next.png', DEC6 + 100)], name: 'SCV 갤러리-demo-20261206-v2' })
+  // the same day once more
+  const three = galleryRoll(two, filesAt('g', GALLERY_ROOM, DEC6 + 200), DEC6 + 300, DEMO)
+  expect([...three.closed.map(one => one.name), three.now.name]).toEqual(['SCV 갤러리-demo-20261206-v1', 'SCV 갤러리-demo-20261206-v2', 'SCV 갤러리-demo-20261206-v3'])
+  // the day changed: the next one is the first of its day
+  const later = galleryRoll(three, filesAt('h', GALLERY_ROOM, DEC9), DEC9, DEMO)
+  expect(later.now.name).toBe('SCV 갤러리-demo-20261209-v1')
+  expect(later.closed.map(one => [one.name, one.items.length, one.closed])).toEqual([
+    ['SCV 갤러리-demo-20261206-v1', GALLERY_ROOM, 'full'],
+    ['SCV 갤러리-demo-20261206-v2', GALLERY_ROOM, 'full'],
+    ['SCV 갤러리-demo-20261206-v3', GALLERY_ROOM, 'full'],
+  ])
+  // nothing was dropped: every thing gathered is in one gallery, once
+  const all = [...first, sentFile('next.png', DEC6 + 100), ...filesAt('g', GALLERY_ROOM, DEC6 + 200), ...filesAt('h', GALLERY_ROOM, DEC9)].map(one => one.key)
+  expect(shelfCount(later)).toBe(3 * GALLERY_ROOM + 1)
+  expect(keysOf(later).sort()).toEqual([...all].sort())
+  expect(all.filter(key => !keysOf(later).includes(key))).toEqual([])
+
+  // the rows of the card, newest first: the current one and the closed ones
+  expect(galleryShelf(later).map(row => [row.name, row.state, row.url])).toEqual([
+    ['SCV 갤러리-demo-20261209-v1', '지금 쌓이는 곳', null],
+    ['SCV 갤러리-demo-20261206-v3', '가득 참', null],
+    ['SCV 갤러리-demo-20261206-v2', '가득 참', null],
+    ['SCV 갤러리-demo-20261206-v1', '가득 참', null],
+  ])
+  expect(galleryShelf(NO_SHELF)).toEqual([])
+  expect(galleryRowsShown(galleryShelf(later), 3)).toEqual({ rows: galleryShelf(later).slice(0, 3), more: 1 })
+
+  // the store's value goes there and back with nothing lost
+  expect(parseShelf(JSON.parse(JSON.stringify(shelfStored(later))))).toEqual(later)
+  // and the current gallery is what a version from before the shelf reads
+  expect(parseGallery(shelfStored(later)).items).toEqual(later.now.items)
+})
+
+test('review T18b 넘기는 한도는 개수 · 그림 코드 글자 수 · 파일 크기 합이다 — 같은 것은 지금 갤러리에 한 번만 남고, 혼자서 한도를 넘는 것도 버리지 않는다', () => {
+  const limits = { room: 3, codeRoom: 100, totalLimit: 1000 }
+  const sized = (name: string, at: number, size: number): GalleryItem => ({ ...sentFile(name, at), size } as GalleryItem)
+  // picture code: the picture that would pass the room opens a new gallery
+  const code = galleryRoll(NO_SHELF, [galPicture('one', DEC6, 'x'.repeat(60)), galPicture('two', DEC6 + 1, 'y'.repeat(60))], DEC6 + 1, DEMO, limits)
+  expect([code.closed.map(one => one.items.map(item => item.title)), code.now.items.map(item => item.title)]).toEqual([[['one']], ['two']])
+  // file bytes, as measured when each was gathered
+  const bytes = galleryRoll(NO_SHELF, [sized('a.mp4', DEC6, 600), sized('b.mp4', DEC6 + 1, 300), sized('c.mp4', DEC6 + 2, 200)], DEC6 + 2, DEMO, limits)
+  expect([bytes.closed.map(one => one.items.map(item => item.title)), bytes.now.items.map(item => item.title)]).toEqual([[['a.mp4', 'b.mp4']], ['c.mp4']])
+  // one thing larger than a whole gallery's room is kept all the same, in a gallery of its own
+  const huge = galleryRoll(NO_SHELF, [galPicture('huge', DEC6, 'z'.repeat(500)), galPicture('small', DEC6 + 1, 'q')], DEC6 + 1, DEMO, limits)
+  expect([huge.closed.map(one => one.items.map(item => item.title)), huge.now.items.map(item => item.title)]).toEqual([[['huge']], ['small']])
+  // the same thing again is kept once, as its newest, and takes no new room
+  const same = galleryRoll(galleryRoll(NO_SHELF, filesAt('f', 3, DEC6), DEC6, DEMO, limits), [sentFile('f1.png', DEC6 + 50)], DEC6 + 50, DEMO, limits)
+  expect(same.closed).toEqual([])
+  expect(same.now.items.map(item => [item.title, item.at])).toEqual([['f0.png', DEC6], ['f2.png', DEC6 + 2], ['f1.png', DEC6 + 50]])
+  // nothing gathered: the shelf as it is
+  expect(galleryRoll(same, [], DEC9, DEMO, limits)).toBe(same)
+  expect(GALLERY_LIMITS).toEqual({ room: GALLERY_ROOM, codeRoom: GALLERY_CODE_ROOM, totalLimit: 60 * 1024 * 1024 })
+})
+
+test('review T18c 이름 없이 올라가 있던 옛 갤러리는 가장 오래된 자료의 날로 이름이 붙는다 — 저장된 옛 값은 하나도 잃지 않고 읽힌다', () => {
+  const old = { items: [galPicture('b', DEC9), galPicture('a', DEC6)], url: 'https://claude.ai/artifact/x', up: 'mark-1' }
+  const read = parseShelf(JSON.parse(JSON.stringify(old)))
+  expect(read).toEqual({ now: old, closed: [] })
+  const named = shelfNamed(read, DEC9 + 5, DEMO)
+  expect(named.now).toEqual({ ...old, name: 'SCV 갤러리-demo-20261206-v1' })
+  // the person's own clock decides the day
+  expect(shelfNamed(read, DEC9, { project: 'demo', offsetMinutes: -9 * 60 }).now.name).toBe('SCV 갤러리-demo-20261205-v1')
+  // nothing in it yet: today
+  expect(shelfNamed(NO_SHELF, DEC9, DEMO).now.name).toBe('SCV 갤러리-demo-20261209-v1')
+  // a name is given once
+  expect(shelfNamed(named, DEC9 + 99, { project: 'other', offsetMinutes: 0 })).toBe(named)
+  // adding to it names it too, and keeps the address and the mark
+  const grown = galleryRoll(read, [galPicture('c', DEC9 + 1)], DEC9 + 1, DEMO)
+  expect({ name: grown.now.name, url: grown.now.url, up: grown.now.up, count: grown.now.items.length }).toEqual({ name: 'SCV 갤러리-demo-20261206-v1', url: old.url, up: 'mark-1', count: 3 })
+  // values of another shape
+  expect(parseShelf(null)).toEqual(NO_SHELF)
+  expect(parseShelf('갤러리')).toEqual(NO_SHELF)
+  expect(parseShelf({ items: [], closed: 'x' })).toEqual(NO_SHELF)
+  expect(parseShelf({ items: [], closed: [{ items: [galPicture('a')], name: 'n', url: 3 }, 7] })).toEqual({ now: { items: [] }, closed: [{ items: [galPicture('a')], name: 'n', closed: 'full' }, { items: [], closed: 'full' }] })
+})
+
+// the shelf of a project with two full galleries whose pages are up, and a current one
+const upGallery = (name: string, items: GalleryItem[], n: number): Gallery => galleryMarked({ items, name, url: `https://claude.ai/artifact/up-${n}`, slug: `up-${n}`, version: `up-${n}@1`, upName: name })
+const threeShelf = (): GalleryShelf => ({
+  closed: [{ ...upGallery('SCV 갤러리-work-20261206-v1', filesAt('f', 2, DEC6), 1), closed: 'full' }, { ...upGallery('SCV 갤러리-work-20261206-v2', filesAt('g', 2, DEC6 + 10), 2), closed: 'full' }],
+  now: upGallery('SCV 갤러리-work-20261209-v1', filesAt('h', 1, DEC9), 3),
+})
+
+test('review T18d 갤러리 칸에 갤러리 이름이 줄로 보인다 — 닫힌 것은 "가득 참", 지금 것은 "지금 쌓이는 곳"이고 누르면 그 갤러리가 열린다. 닫힌 갤러리는 다시 올리지 않는다', async ($, on) => {
+  const { kit, tool } = await publishKit($, on)
+  kit.store.set('scv-dashboard:gallery:/work', shelfStored(threeShelf()))
+  for (const n of [1, 2, 3]) tool.pages[`up-${n}`] = { url: `https://claude.ai/artifact/up-${n}`, title: '', seq: 1 }
+  await start($)
+  // a remote surface: each name is a link to its own page
+  const remote = await $.ui.mount({ ...PANE, surface: 'mobile' })
+  expect(await text(remote, /^갤러리 · 5$/)).toBe('갤러리 · 5')
+  for (const [name, n] of [['SCV 갤러리-work-20261209-v1', 3], ['SCV 갤러리-work-20261206-v2', 2], ['SCV 갤러리-work-20261206-v1', 1]] as const)
+    expect((await remote.find({ type: 'Link', text: name }))?.props.href).toBe(`https://claude.ai/artifact/up-${n}`)
+  expect((await remote.find({ type: 'Link', text: '크게 보기' }))?.props.href).toBe('https://claude.ai/artifact/up-3')
+  await remote.unmount()
+  // the rows as drawn, newest first, each with its state
+  const texts = textsOf(await drawnNodes($))
+  const rowTexts = texts.filter(one => one === '가득 참' || one === '지금 쌓이는 곳')
+  expect(rowTexts).toEqual(['지금 쌓이는 곳', '가득 참', '가득 참'])
+  // on the desktop a name is a button that opens that gallery inside the app, as "크게 보기" does the current one
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await labelsOf(ui, ['gallery-row-0', 'gallery-row-1', 'gallery-row-2'])).toEqual(['SCV 갤러리-work-20261209-v1', 'SCV 갤러리-work-20261206-v2', 'SCV 갤러리-work-20261206-v1'])
+  await ui.press({ key: 'gallery-row-2' })
+  await settle()
+  expect(tool.opens().map(({ url }) => url)).toEqual(['https://claude.ai/artifact/up-1'])
+  await ui.unmount()
+
+  // something new, and the turn ends: only the current gallery goes up — a closed one never again
+  await drawTurn($, 'a_chart')
+  expect(tool.publishes().map(one => one.slug)).toEqual(['up-3'])
+  expect(shelfIn(kit).closed).toEqual(threeShelf().closed)
+  expect(shelfDue(shelfIn(kit), true)).toEqual([])
+})
+
+test('review T18e 줄은 새것부터 다섯까지 보이고 나머지는 "외 N개"다 — 창에서 한도를 넘기면 새 갤러리가 열리고 둘 다 올라간다', async ($, on) => {
+  const { kit, tool } = await publishKit($, on)
+  const many: GalleryShelf = { closed: Array.from({ length: 6 }, (_, i) => ({ ...upGallery(`SCV 갤러리-work-20261201-v${i + 1}`, filesAt(`c${i}-`, 1, DEC6 + i), i + 1), closed: 'full' as const })), now: upGallery('SCV 갤러리-work-20261202-v1', filesAt('n', 1, DEC9), 9) }
+  kit.store.set('scv-dashboard:gallery:/work', shelfStored(many))
+  await start($)
+  const texts = textsOf(await drawnNodes($))
+  expect(texts.filter(one => one === '가득 참')).toHaveLength(4)
+  expect(texts).toContain('외 2개')
+  expect(texts).toContain('갤러리 · 7')
+
+  // the current gallery is at its limit: the next thing closes it — with what it holds going up once more — and opens a new one
+  const atLimit: GalleryShelf = { closed: [], now: upGallery('SCV 갤러리-work-19700101-v1', filesAt('f', GALLERY_ROOM, 500), 1) }
+  kit.store.set('scv-dashboard:gallery:/work', shelfStored({ ...atLimit, now: { ...atLimit.now, up: 'an-older-mark' } }))
+  tool.pages['up-1'] = { url: 'https://claude.ai/artifact/up-1', title: 'SCV 갤러리-work-19700101-v1', seq: 1 }
+  await start($)
+  await drawTurn($, 'one_more')
+  const shelf = shelfIn(kit)
+  expect([shelf.closed.map(one => [one.name, one.items.length, one.closed]), [shelf.now.name, shelf.now.items.length]]).toEqual([[['SCV 갤러리-work-19700101-v1', GALLERY_ROOM, 'full']], ['SCV 갤러리-work-19700101-v2', 1]])
+  // the closed one's last things went up to its own page (its own page file), then the new one as a first publish
+  const sent = tool.publishes()
+  expect(sent.map(one => [one.slug ?? one.title, sentFiles(one)['index.html']])).toEqual([
+    ['up-1', '/work/scv/.gallery/closed-0/index.html'],
+    ['SCV 갤러리-work-19700101-v2', '/work/scv/.gallery/index.html'],
+  ])
+  expect(shelfDue(shelf, true)).toEqual([])
+  // the next turn end sends nothing: the closed gallery does not go up again
+  await spoken($, '고마워')
+  await turnEnd($, 'answer', 1_000)
+  await settle()
+  expect(tool.publishes()).toHaveLength(2)
+})
+
+test('review T18f 거울 — 작업 세션은 갤러리의 줄(이름 · 상태 · 주소)을 보내고, 보는 세션은 그 줄을 그린다', async ($, on) => {
+  const wire = galleryWire(threeShelf())
+  expect(wire).toEqual({
+    count: 5,
+    url: 'https://claude.ai/artifact/up-3',
+    rows: [
+      { name: 'SCV 갤러리-work-20261209-v1', kind: 'now', state: '지금 쌓이는 곳', url: 'https://claude.ai/artifact/up-3' },
+      { name: 'SCV 갤러리-work-20261206-v2', kind: 'full', state: '가득 참', url: 'https://claude.ai/artifact/up-2' },
+      { name: 'SCV 갤러리-work-20261206-v1', kind: 'full', state: '가득 참', url: 'https://claude.ai/artifact/up-1' },
+    ],
+  })
+  // no item, no file path, no slug goes on the wire
+  expect(JSON.stringify(wire)).not.toMatch(/f0\.png|\/work\/|up-1@1|"slug"/)
+  expect(takeGalleryWire(JSON.parse(JSON.stringify(wire)))).toEqual(wire)
+  // a row of another shape is dropped; an address that is not https is no address; an older host sends no rows
+  expect(takeGalleryWire({ count: 2, url: null, rows: [{ name: 'n', kind: 'full', url: 'javascript:alert(1)' }, { name: '', kind: 'now', url: null }, { name: 'x', kind: 'gone', url: null }, 7] })).toEqual({ count: 2, url: null, rows: [{ name: 'n', kind: 'full', state: '가득 참', url: null }] })
+  expect(takeGalleryWire({ count: 2, url: null })).toEqual({ count: 2, url: null, rows: [] })
+
+  await startViewer($, on)
+  await hostSends($, galleryHost(wire))
+  const remote = await $.ui.mount({ ...PANE, surface: 'mobile' })
+  expect(await text(remote, /^갤러리 · 5$/)).toBe('갤러리 · 5')
+  expect((await remote.find({ type: 'Link', text: 'SCV 갤러리-work-20261206-v1' }))?.props.href).toBe('https://claude.ai/artifact/up-1')
+  expect(textsOf(await drawnNodes($)).filter(one => one === '가득 참' || one === '지금 쌓이는 곳')).toEqual(['지금 쌓이는 곳', '가득 참', '가득 참'])
+  await remote.unmount()
+})
+
+// ── after pane 0.23.0: the review card over the plan (the core's flow picture, the real log replayed on it), ──
+// ── and every card folds — a title line that is one button, a summary that stays, kept per project ──
+import {
+  DEFAULT_FOLDS,
+  FOLD_IDS,
+  REVIEW_PLAY_MS,
+  REVIEW_SVG_LIMIT,
+  foldOf,
+  foldSummary,
+  foldToggled,
+  reviewCountLine,
+  reviewDataOf,
+  reviewIdsOf,
+  reviewLabelsOf,
+  reviewLogCard,
+  reviewMove,
+  reviewPaint,
+  reviewRunsOf,
+  reviewSummary,
+  reviewSvgOf,
+  reviewView,
+  reviewWire,
+  reviewWireMark,
+  takeReviewWire,
+} from './model'
+
+// A flow picture as the core draws one: an arrow is a group 'e-<from>--<to>' with a line and a head, a box a group
+// 'n-<id>' with a shape and its words. Four boxes; box d is on a branch no recorded run goes through.
+const flowEdge = (from: string, to: string, label = '') => `<g class="edge" id="e-${from}--${to}"><polyline class="ln" points="10,10 10,40"/><polygon class="hd" points="6,33 14,33 10,40"/>${label ? `<text x="18" y="24" text-anchor="start">${label}</text>` : ''}</g>`
+const flowNode = (id: string, kind: string, words: string) => `<g class="node k-${kind}" id="n-${id}"><rect class="shape" x="28" y="38" width="148" height="48" rx="6"/><text x="102" y="66">${words}</text></g>`
+const FLOW_SVG = `<svg viewBox="0 0 200 320" role="img" aria-label="demo 흐름">\n${[flowEdge('a', 'b'), flowEdge('b', 'c', '예'), flowEdge('b', 'd', '아니오'), flowNode('a', 'start', '시작'), flowNode('b', 'decision', '가르기'), flowNode('c', 'step', '만들기'), flowNode('d', 'step', '거절')].join('\n')}\n</svg>`
+const FLOW_HTML = `<!DOCTYPE html>\n<html lang="ko"><head><title>흐름 그림</title><style>.node .shape{fill:var(--panel)}</style></head>\n<body><main><div class="fig">${FLOW_SVG}</div></main><script>var at = 0</script></body></html>`
+const FLOW_BOXES = JSON.stringify({
+  title: 'demo 흐름',
+  nodes: [{ id: 'a', label: '시작', kind: 'start' }, { id: 'b', label: '가르기', kind: 'decision' }, { id: 'c', label: '만들기', kind: 'step' }, { id: 'd', label: '거절', kind: 'step' }],
+  edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'c', label: '예' }, { from: 'b', to: 'd', label: '아니오' }],
+})
+// Three recorded runs, with a line that is no JSON and one that names no boxes between them.
+const FLOW_TRACE = [
+  JSON.stringify({ at: '2026-12-06T11:59:26+0900', label: 'S1 첫 걸음', cmd: 'bash tests/one.sh', exit: 0, nodes: ['a', 'b'], ok: true, out: 'ok S1 첫 걸음', cut: false }),
+  '{ not json',
+  JSON.stringify({ label: 'S2 갈래', cmd: 'bash tests/two.sh', exit: 1, nodes: ['b', 'c'], ok: false, out: 'bad S2 갈래\n둘째 줄' }),
+  JSON.stringify({ label: '칸이 없는 줄', cmd: 'true' }),
+  '',
+  JSON.stringify({ label: 'S3 끝', cmd: 'bash tests/three.sh', exit: 0, nodes: ['c'], out: '' }),
+].join('\n')
+const FLOW_IDS = { nodes: ['a', 'b', 'c', 'd'], edges: ['a--b', 'b--c', 'b--d'] }
+
+// A project whose plan 'a' has the review files (trace: none before anything was run).
+const reviewPlanKit = (on: On, opts: { trace?: string; settings?: string; hasBoxes?: boolean; isClockMocked?: boolean } = {}) => {
+  const kit = engine(on, { a: plan({ title: '검토 자료 계획', status: 'in_progress', steps: ['[x] a', 'b', 'c'] }) }, { at: 1_000_000 }, {}, opts.isClockMocked ?? false)
+  withProject(kit, { settings: opts.settings ?? '{"SCV_LANG":"korean"}' })
+  if (opts.hasBoxes !== false) kit.extra['scv/promote/a/FLOW.json'] = FLOW_BOXES
+  kit.extra['scv/promote/a/evidence/flow.html'] = FLOW_HTML
+  if (opts.trace) kit.extra['scv/promote/a/TRACE.jsonl'] = opts.trace
+
+  return kit
+}
+const reviewPicture = (nodes: readonly Drawn[]) => nodes.find(node => node.type === 'Svg' && String(node.props?.alt).startsWith('흐름 그림'))
+const stepCount = (ui: Parameters<typeof text>[0]) => text(ui, /^\d+ \/ \d+$/)
+
+test('pane-review R1 순수함수 — 본체의 페이지에서 그림을 꺼내고, 기록을 읽고(깨진 줄은 건너뜀), 칸의 글을 읽는다', () => {
+  // the picture: the page's one svg element, as written
+  expect(reviewSvgOf(FLOW_HTML)).toBe(FLOW_SVG)
+  expect(reviewSvgOf('<html><body>그림 없음</body></html>')).toBeNull()
+  expect(reviewSvgOf(null)).toBeNull()
+  expect(reviewSvgOf('<svg viewBox="0 0 1 1"><rect/>')).toBeNull()
+  // the recorded runs: a line that is no JSON, or names no boxes, is skipped — the rest still replay
+  const runs = reviewRunsOf(FLOW_TRACE)
+  expect(runs).toEqual([
+    { label: 'S1 첫 걸음', ok: true, cmd: 'bash tests/one.sh', nodes: ['a', 'b'], out: 'ok S1 첫 걸음' },
+    { label: 'S2 갈래', ok: false, cmd: 'bash tests/two.sh', nodes: ['b', 'c'], out: 'bad S2 갈래\n둘째 줄' },
+    // no word of its own on passing: the command's exit code says it
+    { label: 'S3 끝', ok: true, cmd: 'bash tests/three.sh', nodes: ['c'], out: '' },
+  ])
+  expect(reviewRunsOf('')).toEqual([])
+  expect(reviewRunsOf(null)).toEqual([])
+  expect(reviewRunsOf('[1,2]\n"글"\n{"nodes":"a"}')).toEqual([])
+  // the boxes' words, and the names the picture itself draws
+  expect(reviewLabelsOf(FLOW_BOXES)).toEqual({ a: '시작', b: '가르기', c: '만들기', d: '거절' })
+  expect(reviewLabelsOf('{ not json')).toBeNull()
+  expect(reviewLabelsOf('{"title":"x"}')).toBeNull()
+  expect(reviewIdsOf(FLOW_SVG)).toEqual(FLOW_IDS)
+  expect(reviewIdsOf('<svg><g class="node k-step" id="n-x{}"></g><g class="node k-step" id="n-ok_1"></g></svg>').nodes).toEqual(['ok_1'])
+  // what the card is drawn from: nothing without the boxes file, nothing without a picture
+  expect(reviewDataOf(FLOW_HTML, FLOW_TRACE, FLOW_BOXES)).toEqual({ svg: FLOW_SVG, steps: runs, labels: { a: '시작', b: '가르기', c: '만들기', d: '거절' } })
+  expect(reviewDataOf(FLOW_HTML, null, FLOW_BOXES)?.steps).toEqual([])
+  expect(reviewDataOf(FLOW_HTML, FLOW_TRACE, null)).toBeNull()
+  expect(reviewDataOf('<p>그림 없음</p>', FLOW_TRACE, FLOW_BOXES)).toBeNull()
+})
+
+test('pane-review R2 순수함수 — 한 단계가 칠하는 것과 색 넣기: 지금 · 지난 칸과 화살표의 규칙이 style 에 있고, 본체의 그림은 그대로다', () => {
+  const runs = reviewRunsOf(FLOW_TRACE)
+  // the second step: its boxes and the arrow between them are now; what the first step painted and this one does not is seen
+  const second = reviewView(runs, 1, FLOW_IDS)
+  expect(second).toEqual({ at: 1, count: 3, now: ['n-b', 'n-c', 'e-b--c'], seen: ['n-a', 'e-a--b'], visited: 3, total: 4, isLast: false, untried: 1 })
+  expect(reviewView(runs, 0, FLOW_IDS)).toMatchObject({ now: ['n-a', 'n-b', 'e-a--b'], seen: [], visited: 2 })
+  expect(reviewView(runs, 2, FLOW_IDS)).toMatchObject({ now: ['n-c'], seen: ['n-a', 'n-b', 'e-a--b', 'e-b--c'], visited: 3, isLast: true, untried: 1 })
+  // a step past either end is the nearest one; a box or an arrow the picture does not draw is left out
+  expect(reviewView(runs, 9, FLOW_IDS).at).toBe(2)
+  expect(reviewView(runs, -3, FLOW_IDS).at).toBe(0)
+  expect(reviewView([{ label: 'x', ok: true, cmd: '', nodes: ['c', 'a', 'zz'], out: '' }], 0, FLOW_IDS).now).toEqual(['n-c', 'n-a'])
+  expect(reviewView([], 0, FLOW_IDS)).toEqual({ at: 0, count: 0, now: [], seen: [], visited: 0, total: 4, isLast: false, untried: 4 })
+
+  const painted = reviewPaint(FLOW_SVG, second.now, second.seen, 'dark')
+  const style = painted.match(/<style>(.*?)<\/style>/)?.[1] ?? ''
+  // the step in view: blue boxes with dark bold words, a thicker blue arrow
+  expect(style).toContain('#n-b .shape,#n-c .shape{fill:#4f8cff;stroke:#4f8cff}')
+  expect(style).toContain('#n-b text,#n-c text{fill:#06121f;font-weight:600}')
+  expect(style).toContain('#e-b--c .ln{stroke:#4f8cff;stroke-width:2.5}')
+  expect(style).toContain('#e-b--c .hd{fill:#4f8cff}')
+  // what a step before went through: green
+  expect(style).toContain('#n-a .shape{fill:#153326;stroke:#3fb950}')
+  expect(style).toContain('#e-a--b .ln{stroke:#3fb950}')
+  // the colours as drawn, and — while the log replays — what no step went through yet is dimmed
+  expect(style).toContain('.node .shape{fill:#161b22;stroke:#6e7681;stroke-width:1.5}')
+  expect(style).toContain('.node .shape{stroke:#3d444d}.node text{fill:#8b949e}')
+  expect(style).not.toContain('#n-d')
+  // the core's picture is as written: one style element after the opening tag, which gets the svg namespace and a size
+  expect(painted.match(/<style>/g)).toHaveLength(1)
+  expect(painted.startsWith('<svg viewBox="0 0 200 320" role="img" aria-label="demo 흐름" xmlns="http://www.w3.org/2000/svg" width="200" height="320"><style>')).toBe(true)
+  expect(painted.endsWith(FLOW_SVG.slice(FLOW_SVG.indexOf('>') + 1))).toBe(true)
+  expect(painted.replace(/<style>.*?<\/style>/, '').replace(' xmlns="http://www.w3.org/2000/svg" width="200" height="320"', '')).toBe(FLOW_SVG)
+  // a wider picture is drawn 300 wide, its height in step; a size the picture has is kept
+  expect(reviewPaint('<svg viewBox="0 0 380 892"><g/></svg>', [], [], 'dark')).toContain('width="300" height="704"')
+  expect(reviewPaint('<svg xmlns="http://www.w3.org/2000/svg" width="90" height="40" viewBox="0 0 380 892"><g/></svg>', [], [], 'dark').startsWith('<svg xmlns="http://www.w3.org/2000/svg" width="90" height="40" viewBox="0 0 380 892"><style>')).toBe(true)
+  // before anything was run: the colours as drawn only — no step colour, nothing dimmed
+  const before = reviewPaint(FLOW_SVG, [], [], 'dark', false)
+  expect(before).not.toContain('#3d444d')
+  expect(before).not.toContain('#n-')
+  // both looks: the light values alone, or (auto) the dark ones with the light ones under the surface's own choice
+  expect(reviewPaint(FLOW_SVG, second.now, second.seen, 'light')).toContain('#n-b .shape,#n-c .shape{fill:#0b6bcb;stroke:#0b6bcb}')
+  expect(reviewPaint(FLOW_SVG, second.now, second.seen, 'light')).not.toContain('#4f8cff')
+  const auto = reviewPaint(FLOW_SVG, second.now, second.seen)
+  expect(auto).toContain('#n-b .shape,#n-c .shape{fill:#4f8cff;stroke:#4f8cff}')
+  expect(auto).toContain('@media (prefers-color-scheme:light){')
+  expect(auto.slice(auto.indexOf('@media'))).toContain('#n-b .shape,#n-c .shape{fill:#0b6bcb;stroke:#0b6bcb}')
+  // a name a style rule cannot carry safely makes no rule; a text that is no svg comes back as it is
+  expect(reviewPaint(FLOW_SVG, ['n-a}*{display:none', 'n-b'], [], 'dark')).not.toContain('display:none')
+  expect(reviewPaint('<p>그림 아님</p>', ['n-a'], [])).toBe('<p>그림 아님</p>')
+})
+
+test('pane-review R3 순수함수 — 단계 넘김은 양 끝에서 멈추고, 로그 한 장과 지난 칸의 줄을 만든다', () => {
+  expect([reviewMove(0, 'prev', 3), reviewMove(0, 'next', 3), reviewMove(1, 'next', 3), reviewMove(2, 'next', 3), reviewMove(2, 'prev', 3), reviewMove(2, 'first', 3)]).toEqual([0, 1, 2, 2, 1, 0])
+  expect([reviewMove(0, 'next', 0), reviewMove(0, 'prev', 0), reviewMove(5, 'next', 1), reviewMove(Number.NaN, 'next', 3)]).toEqual([0, 0, 0, 1])
+
+  const runs = reviewRunsOf(FLOW_TRACE)
+  const labels = reviewLabelsOf(FLOW_BOXES) ?? {}
+  expect(reviewLogCard(runs[1] as never, 1, labels)).toEqual({ title: '2. S2 갈래', isOk: false, result: '실패', last: '→ 만들기', cmd: '$ bash tests/two.sh', out: 'bad S2 갈래\n둘째 줄' })
+  expect(reviewLogCard(runs[0] as never, 0, labels)).toMatchObject({ title: '1. S1 첫 걸음', isOk: true, result: '통과', last: '→ 가르기' })
+  // nothing written, no command, a last box the boxes file does not name: those lines are left out
+  expect(reviewLogCard({ label: '', ok: true, cmd: '', nodes: ['zz'], out: ' \n' }, 4, labels)).toEqual({ title: '5. 이름 없는 단계', isOk: true, result: '통과', last: null, cmd: null, out: null })
+  // a long output: its end only
+  const long = reviewLogCard({ label: 'x', ok: true, cmd: 'c', nodes: [], out: `${'앞'.repeat(900)}끝` }, 0, labels).out ?? ''
+  expect(long).toHaveLength(601)
+  expect(long.startsWith('…')).toBe(true)
+  expect(long.endsWith('끝')).toBe(true)
+
+  // how many boxes were gone through; at the last step, how many no run went through
+  expect(reviewCountLine(reviewView(runs, 1, FLOW_IDS))).toBe('칸 4개 중 3개를 지남')
+  expect(reviewCountLine(reviewView(runs, 2, FLOW_IDS))).toBe('칸 4개 중 3개를 지남 · 돌려 보지 않은 갈래 1개')
+  expect(reviewCountLine(reviewView(runs, 2, { nodes: ['a', 'b', 'c'], edges: [] }))).toBe('칸 3개 중 3개를 지남 · 돌려 보지 않은 갈래 없음')
+  // the folded card's one line
+  expect(reviewSummary(reviewView(runs, 1, FLOW_IDS))).toBe('2 / 3 단계 · 칸 4개 중 3개 지남')
+  expect(reviewSummary(reviewView([], 0, FLOW_IDS))).toBe('만들기 전 — 흐름 그림')
+})
+
+test('pane-review R4 창 — 기록이 없는 계획: 검토 칸이 위 카드 아래 · 계획 위에 있고, 색 없는 그림과 칸 · 화살표 수, 안내 줄이 보인다', async ($, on) => {
+  reviewPlanKit(on)
+  await start($)
+  const nodes = await drawnNodes($)
+  const texts = textsOf(nodes)
+  for (const said of ['검토', '만들기 전 — 흐름 그림', '칸 4 · 화살표 3', '아직 돌린 기록이 없습니다. 만든 뒤에는 이 그림 위에서 실제 로그가 재생됩니다.']) expect(texts).toContain(said)
+  const picture = reviewPicture(nodes)
+  expect(picture?.props?.alt).toBe('흐름 그림')
+  const source = String(picture?.props?.source)
+  expect(source).toContain('<style>.node .shape{fill:#161b22')
+  expect(source).not.toContain('#n-')
+  expect(source).not.toContain('#3d444d')
+  expect(source.endsWith(FLOW_SVG.slice(FLOW_SVG.indexOf('>') + 1))).toBe(true)
+  // the picture takes its own width (up to the pane's): no width is forced on the element
+  expect(picture?.props?.width).toBeUndefined()
+  // nothing to step through, and no page up to open: no button but the card's own title line
+  expect(keyed(nodes, 'Button', 'review-')).toEqual([])
+  for (const none of ['지금 단계', '실제 로그 재생']) expect(texts).not.toContain(none)
+  // the place: under the top cards, over the plan
+  const drawn = await drawnText($)
+  const at = (part: string) => {
+    expect(drawn).toContain(part)
+
+    return drawn.indexOf(part)
+  }
+  expect(at('저장해 둔 일(기어)')).toBeLessThan(at('만들기 전 — 흐름 그림'))
+  expect(at('만들기 전 — 흐름 그림')).toBeLessThan(at('"key":"fold-plan"'))
+  expect(at('"key":"fold-plan"')).toBeLessThan(at('단계 흐름'))
+})
+
+test('pane-review R5 창 — 기록이 있는 계획: 이전 · 다음으로 단계를 넘기면 그림의 색 · 로그 한 장 · 지난 칸의 줄이 그 단계의 것이 되고, 양 끝에서 멈춘다', async ($, on) => {
+  // the replay's beat waits on the clock: the test's own clock holds it
+  mock.clock(on, { now: 1_000_000 })
+  reviewPlanKit(on, { trace: FLOW_TRACE, isClockMocked: true })
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await stepCount(ui)).toBe('1 / 3')
+  expect(await labelsOf(ui, ['review-prev', 'review-next', 'review-play'])).toEqual(['이전', '다음', '재생'])
+  // no gallery page is up: no button for the large screen
+  expect(await has(ui, 'review-big')).toBe(false)
+  const first = textsOf(await drawnNodes($))
+  for (const said of ['실제 로그 재생', '1. S1 첫 걸음', '통과', '→ 가르기', '$ bash tests/one.sh', 'ok S1 첫 걸음', '칸 4개 중 2개를 지남', '지금 단계', '앞에서 지난 칸', '아직 안 지난 칸', '끝까지 넘겨도 색이 없는 칸 = 돌려 보지 않은 갈래']) expect(first).toContain(said)
+
+  await ui.press({ key: 'review-next' })
+  expect(await stepCount(ui)).toBe('2 / 3')
+  const nodes = await drawnNodes($)
+  const picture = reviewPicture(nodes)
+  expect(picture?.props?.alt).toBe('흐름 그림 2 / 3')
+  const source = String(picture?.props?.source)
+  expect(source).toContain('#n-b .shape,#n-c .shape{fill:#4f8cff;stroke:#4f8cff}')
+  expect(source).toContain('#n-a .shape{fill:#153326;stroke:#3fb950}')
+  expect(source.length).toBeLessThanOrEqual(REVIEW_SVG_LIMIT)
+  const second = textsOf(nodes)
+  for (const said of ['2. S2 갈래', '실패', '→ 만들기', '$ bash tests/two.sh', 'bad S2 갈래\n둘째 줄', '칸 4개 중 3개를 지남']) expect(second).toContain(said)
+  expect(second).not.toContain('1. S1 첫 걸음')
+
+  // the last step says how many boxes no run went through, and a press past it stays there
+  await ui.press({ key: 'review-next' })
+  await ui.press({ key: 'review-next' })
+  expect(await stepCount(ui)).toBe('3 / 3')
+  expect(textsOf(await drawnNodes($))).toContain('칸 4개 중 3개를 지남 · 돌려 보지 않은 갈래 1개')
+  for (let press = 0; press < 4; press += 1) await ui.press({ key: 'review-prev' })
+  expect(await stepCount(ui)).toBe('1 / 3')
+
+  // 재생: the button says 멈춤 while the replay runs — from the first step here — and a press stops it
+  await ui.press({ key: 'review-play' })
+  expect(await labelOf(ui, 'review-play')).toBe('멈춤')
+  await ui.press({ key: 'review-play' })
+  expect(await labelOf(ui, 'review-play')).toBe('재생')
+  // a press on 이전 · 다음 stops a replay too
+  await ui.press({ key: 'review-play' })
+  await ui.press({ key: 'review-next' })
+  expect(await labelOf(ui, 'review-play')).toBe('재생')
+  expect(await stepCount(ui)).toBe('2 / 3')
+  await ui.unmount()
+})
+
+test('pane-review R5b 창 — 재생은 박자마다 다음 단계로 넘어가 끝에서 멈추고, 끝에서 누르면 처음부터 다시 돈다', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_000_000 })
+  reviewPlanKit(on, { trace: FLOW_TRACE, isClockMocked: true })
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'review-play' })
+  expect(await stepCount(ui)).toBe('1 / 3')
+  expect(await labelOf(ui, 'review-play')).toBe('멈춤')
+  // short of a beat nothing moves; each beat is one step on
+  await clock.advance(REVIEW_PLAY_MS - 100)
+  expect(await stepCount(ui)).toBe('1 / 3')
+  await clock.advance(100)
+  expect(await stepCount(ui)).toBe('2 / 3')
+  expect(await labelOf(ui, 'review-play')).toBe('멈춤')
+  // the second beat is the last of the three steps: the replay stops by itself, and no later beat moves anything
+  await clock.advance(REVIEW_PLAY_MS)
+  expect(await stepCount(ui)).toBe('3 / 3')
+  expect(await labelOf(ui, 'review-play')).toBe('재생')
+  await clock.advance(REVIEW_PLAY_MS * 3)
+  expect(await stepCount(ui)).toBe('3 / 3')
+  // pressed at the end: from the first step again
+  await ui.press({ key: 'review-play' })
+  expect(await stepCount(ui)).toBe('1 / 3')
+  expect(await labelOf(ui, 'review-play')).toBe('멈춤')
+  await ui.press({ key: 'review-play' })
+  expect(await labelOf(ui, 'review-play')).toBe('재생')
+  await clock.advance(REVIEW_PLAY_MS * 2)
+  expect(await stepCount(ui)).toBe('1 / 3')
+  await ui.unmount()
+})
+
+test('pane-review R5c 창 — 갤러리 페이지가 올라가 있으면 "큰 화면"이 그 페이지를 앱 안에서 열고(크게 보기와 같은 길), 그림이 한도를 넘으면 그림 대신 한 줄이다', async ($, on) => {
+  const a = await galleryPressKit($, on)
+  await $.command.run({ command: 'scv-gallery', args: '' } as never)
+  await settle()
+  expect(a.tool.publishes()).toHaveLength(1)
+  // the plan's review files: read with the project at the next start
+  a.kit.extra['scv/promote/a/FLOW.json'] = FLOW_BOXES
+  a.kit.extra['scv/promote/a/evidence/flow.html'] = FLOW_HTML
+  a.kit.extra['scv/promote/a/TRACE.jsonl'] = FLOW_TRACE
+  await start($)
+  await settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await labelOf(ui, 'review-big')).toBe('큰 화면')
+  await ui.press({ key: 'review-big' })
+  await settle()
+  expect(a.tool.opens().map(({ tool, action, url }) => ({ tool, action, url }))).toEqual([{ tool: 'Artifact', action: 'open', url: GAL_URL }])
+  await ui.unmount()
+  // before anything was run the same control reads 큰 화면으로 보기
+  delete a.kit.extra['scv/promote/a/TRACE.jsonl']
+  await start($)
+  await settle()
+  expect(keyed(await drawnNodes($), 'Button', 'review-big').map(button => button.props?.label)).toEqual(['큰 화면으로 보기'])
+  // a picture over what the pane can carry: one line in its place, the rest of the card as it is
+  a.kit.extra['scv/promote/a/evidence/flow.html'] = FLOW_HTML.replace('</svg>', `<!--${'x'.repeat(REVIEW_SVG_LIMIT)}--></svg>`)
+  await start($)
+  await settle()
+  const big = await drawnNodes($)
+  expect(reviewPicture(big)).toBeUndefined()
+  expect(textsOf(big)).toContain('그림이 너무 커서 창에 싣지 못합니다 — 큰 화면에서 보세요.')
+  expect(textsOf(big)).toContain('칸 4 · 화살표 3')
+})
+
+test('pane-review R6 창 — 검토 자료가 끔이거나, 흐름 자료가 없는 계획이거나, 계획이 없으면 검토 칸이 없다', async ($, on) => {
+  const kit = reviewPlanKit(on, { trace: FLOW_TRACE, settings: '{"SCV_REVIEW_VISUAL":"off"}' })
+  await start($)
+  const off = await drawnNodes($)
+  expect(textsOf(off)).not.toContain('검토')
+  expect(reviewPicture(off)).toBeUndefined()
+  // switched on again: the card is there at the next refresh
+  kit.extra['scv/scv_settings.json'] = '{"SCV_REVIEW_VISUAL":"flow"}'
+  await start($)
+  expect(textsOf(await drawnNodes($))).toContain('검토')
+  // the boxes file is gone: no card, whatever else the folder holds
+  delete kit.extra['scv/promote/a/FLOW.json']
+  await start($)
+  const bare = await drawnNodes($)
+  expect(textsOf(bare)).not.toContain('검토')
+  expect(reviewPicture(bare)).toBeUndefined()
+})
+
+test('pane-review R6b 창 — 계획이 없는 화면에는 검토 칸을 두지 않는다', async ($, on) => {
+  const kit = engine(on, {})
+  withProject(kit)
+  kit.extra['scv/promote/a/FLOW.json'] = FLOW_BOXES
+  kit.extra['scv/promote/a/evidence/flow.html'] = FLOW_HTML
+  await start($)
+  const nodes = await drawnNodes($)
+  expect(textsOf(nodes)).not.toContain('검토')
+  expect(reviewPicture(nodes)).toBeUndefined()
+})
+
+test('pane-review R7 원격 창 — 작업 세션이 보낸 그림과 기록으로 같은 칸을 그리고, 단계 번호는 보는 쪽 것이다. 옛 판 작업 세션이면 칸이 없다', async ($, on) => {
+  const data = reviewDataOf(FLOW_HTML, FLOW_TRACE, FLOW_BOXES)
+  if (!data) throw new Error('fixture')
+  const wire = reviewWire(data)
+  if (!wire) throw new Error('fixture')
+  // pure: what is sent — the picture, the runs with each output's end, the boxes' words, under a mark of the whole
+  expect(Object.keys(wire).sort()).toEqual(['labels', 'mark', 'steps', 'svg'])
+  expect({ svg: wire.svg, steps: wire.steps, labels: wire.labels }).toEqual(data)
+  expect(reviewWire(null)).toBeNull()
+  expect(reviewWireMark(wire)).toEqual({ mark: wire.mark })
+  expect(reviewWireMark(null)).toBeNull()
+  const long = { ...data, steps: data.steps.map(step => ({ ...step, out: `${'x'.repeat(1000)}끝` })) }
+  expect(reviewWire(long)?.steps.map(step => step.out.length)).toEqual([300, 300, 300])
+  expect(reviewWire(long)?.steps[0]?.out.endsWith('끝')).toBe(true)
+  expect(reviewWire(long)?.mark).not.toBe(wire.mark)
+  // over the room: the outputs are left out; still over it: nothing is sent
+  const bare = JSON.stringify({ svg: data.svg, steps: data.steps.map(step => ({ ...step, out: '' })), labels: data.labels }).length
+  expect(reviewWire(long, bare + 20)?.steps.map(step => step.out)).toEqual(['', '', ''])
+  expect(reviewWire(long, bare - 1)).toBeNull()
+  // pure: what a viewer takes — the whole, or (a mark alone) what it holds under that mark; anything else is no card
+  expect(takeReviewWire(JSON.parse(JSON.stringify(wire)), null)).toEqual(wire)
+  expect(takeReviewWire({ mark: wire.mark }, wire)).toEqual(wire)
+  expect(takeReviewWire({ mark: wire.mark }, null)).toBeNull()
+  expect(takeReviewWire({ mark: 'another' }, wire)).toBeNull()
+  for (const wrong of [undefined, null, 'x', {}, { svg: FLOW_SVG }, { mark: 'm', svg: FLOW_SVG, steps: 'x', labels: {} }, { mark: 'm', svg: 'x'.repeat(REVIEW_SVG_LIMIT + 1), steps: [], labels: {} }]) expect(takeReviewWire(wrong, wire)).toBeNull()
+  expect(takeReviewWire({ mark: 'm', svg: FLOW_SVG, steps: [{ label: 'ok', ok: true, cmd: 'c', nodes: ['a'], out: 'o' }, { label: 'no nodes' }, 7], labels: { a: '시작', b: 3 } }, null)).toEqual({
+    mark: 'm',
+    svg: FLOW_SVG,
+    steps: [{ label: 'ok', ok: true, cmd: 'c', nodes: ['a'], out: 'o' }],
+    labels: { a: '시작' },
+  })
+
+  const env = await startViewer($, on)
+  await hostSends($, HOST_STATE({ review: wire, inView: 'p' }))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await stepCount(ui)).toBe('1 / 3')
+  expect(reviewPicture(await drawnNodes($))?.props?.alt).toBe('흐름 그림 1 / 3')
+  // a press moves this pane's own step, and sends the working session nothing
+  await ui.press({ key: 'review-next' })
+  expect(await stepCount(ui)).toBe('2 / 3')
+  expect(actsOf(env)).toEqual([])
+  // a later state carries the mark alone: the card stays, at the step this viewer left it
+  await hostSends($, HOST_STATE({ review: { mark: wire.mark }, inView: 'p' }))
+  expect(await stepCount(ui)).toBe('2 / 3')
+  expect(textsOf(await drawnNodes($))).toContain('2. S2 갈래')
+  // the working session looks at another plan than this pane: its picture is not drawn over this one
+  await hostSends($, HOST_STATE({ review: { mark: wire.mark }, inView: 'another-plan' }))
+  expect(await stepCount(ui)).toBeUndefined()
+  // a working session of a version before the card sends none: no card
+  await hostSends($, HOST_STATE({ inView: 'p' }))
+  expect(textsOf(await drawnNodes($))).not.toContain('검토')
+  expect(reviewPicture(await drawnNodes($))).toBeUndefined()
+  await ui.unmount()
+})
+
+test('pane-review R8 작업 세션 — 그림과 기록을 한 번 보내고, 같은 것이면 다음부터는 표시만 보낸다', async ($, on) => {
+  const kit = reviewPlanKit(on, { trace: FLOW_TRACE })
+  await start($)
+  await $.session.receive(hello())
+  const first = lastSent(kit).review as { mark: string; svg?: string; steps?: unknown[]; labels?: unknown }
+  expect(first.svg).toBe(FLOW_SVG)
+  expect(first.steps).toHaveLength(3)
+  expect(first.labels).toEqual({ a: '시작', b: '가르기', c: '만들기', d: '거절' })
+  // the state goes again (the answer to a press): the picture and the log are the same — the mark alone
+  await actFrom($, { do: 'galleryOpen' })
+  await settle()
+  expect(lastSent(kit).review).toEqual({ mark: first.mark })
+  // a viewer that asks anew is sent the whole again
+  await $.session.receive(hello())
+  expect((lastSent(kit).review as { svg?: string }).svg).toBe(FLOW_SVG)
+  // the log grew: the whole goes again, under another mark
+  kit.extra['scv/promote/a/TRACE.jsonl'] = `${FLOW_TRACE}\n${JSON.stringify({ label: 'S4 더', cmd: 'bash tests/four.sh', exit: 0, nodes: ['b', 'd'], ok: true, out: '' })}`
+  await start($)
+  await $.session.receive(hello())
+  const grown = lastSent(kit).review as { mark: string; steps?: unknown[] }
+  expect(grown.steps).toHaveLength(4)
+  expect(grown.mark).not.toBe(first.mark)
+})
+
+test('fold F1 순수함수 — 접은 칸의 기억을 읽고(옛 더 보기 값을 이어받음), 뒤집고, 접은 줄의 요약을 만든다', () => {
+  // as the pane was before cards folded: all open — but 더 보기 and the word dictionary, folded at first
+  expect(foldOf(undefined)).toEqual(DEFAULT_FOLDS)
+  expect(FOLD_IDS.filter(id => DEFAULT_FOLDS[id])).toEqual(['words', 'more'])
+  // nothing kept yet: 더 보기 takes over what the older key said of it
+  expect(foldOf(undefined, true).more).toBe(false)
+  expect(foldOf(undefined, false).more).toBe(true)
+  expect(foldOf(null, true)).toEqual({ ...DEFAULT_FOLDS, more: false })
+  // a kept value wins over the older key; a card it does not name, or names wrongly, keeps its default
+  expect(foldOf({ plan: true, more: true }, true)).toEqual({ ...DEFAULT_FOLDS, plan: true, more: true })
+  expect(foldOf({ plan: 'yes', limits: true, other: true })).toEqual({ ...DEFAULT_FOLDS, limits: true })
+  expect(foldOf('x')).toEqual(DEFAULT_FOLDS)
+  // a press on a title line
+  const once = foldToggled(DEFAULT_FOLDS, 'plan')
+  expect(once).toEqual({ ...DEFAULT_FOLDS, plan: true })
+  expect(foldToggled(once, 'plan')).toEqual(DEFAULT_FOLDS)
+  expect(DEFAULT_FOLDS.plan).toBe(false)
+
+  // the one line a folded card keeps
+  expect(foldSummary('limits', { version: '0.24.0', contextPercent: 41.4 })).toBe('버전 0.24.0 · 컨텍스트 41%')
+  expect(foldSummary('limits', { version: null, contextPercent: 12 })).toBe('컨텍스트 12%')
+  expect(foldSummary('limits', {})).toBe('')
+  expect(foldSummary('switch', { isAskAll: false, review: '흐름 + 재생' })).toBe('끝에서만 물음 · 검토: 흐름 + 재생')
+  expect(foldSummary('switch', { isAskAll: true, review: null })).toBe('결정마다 물음')
+  expect(foldSummary('gears', { gears: 3 })).toBe('3')
+  expect(foldSummary('review', { reviewLine: '6 / 10 단계 · 칸 11개 중 7개 지남' })).toBe('6 / 10 단계 · 칸 11개 중 7개 지남')
+  expect(foldSummary('plan', { planTitle: '검토 자료 — 만들기 전 흐름 그림, 만든 뒤 재생 화면', stepsDone: 11, stepsTotal: 18 })).toBe('검토 자료 — 만들기 전 흐름 … · 11/18')
+  expect(foldSummary('plan', { planTitle: '짧은 계획', stepsDone: 0, stepsTotal: 3 })).toBe('짧은 계획 · 0/3')
+  expect(foldSummary('agents', { agentsWorking: 1 })).toBe('1 일하는 중')
+  expect(foldSummary('agents', { agentsWorking: 0 })).toBe('')
+  expect(foldSummary('gallery', { gallery: 12 })).toBe('12')
+  expect(foldSummary('words', { words: 3 })).toBe('3')
+  expect(foldSummary('more', {})).toBe('요약 · 진행률 · 시험 결과')
+})
+
+const FOLD_STORE = 'scv-dashboard:folds:/work'
+const foldLine = async ($: Engine, key: string) => rowText(keyed(await drawnNodes($), 'Button', key)[0])
+
+test('fold F2 창 — 칸마다 제목 줄이 단추다: 누르면 접히고 요약이 남으며, 접은 상태를 프로젝트마다 기억해 새 세션에서도 그대로다', async ($, on) => {
+  const kit = reviewPlanKit(on, { trace: FLOW_TRACE })
+  kit.extra['scv/words/WORDS.tsv'] = WORDS_TSV
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // at first every card is open, as the pane was (더 보기 as the older key says: open in this kit)
+  expect(await foldLine($, 'fold-switch')).toBe('[▾ 설정]')
+  expect(await foldLine($, 'fold-review')).toBe('[▾ 검토 실제 로그 재생]')
+  expect(await foldLine($, 'fold-plan')).toBe('[▾ 계획]')
+  expect(await foldLine($, 'more-toggle')).toBe('[▾ 더 보기]')
+  expect(textsOf(await drawnNodes($))).toContain('진행률')
+  expect(kit.store.get(FOLD_STORE)).toBeUndefined()
+
+  // the plan card folded: its band, picker, status and step flow are gone — one line with the title and the steps done
+  await ui.press({ key: 'fold-plan' })
+  expect(await foldLine($, 'fold-plan')).toBe('[▸ 계획 검토 자료 계획 · 1/3]')
+  const folded = await drawnText($)
+  for (const gone of ['단계 흐름', '상태: ']) expect(folded).not.toContain(gone)
+  expect(kit.store.get(FOLD_STORE)).toMatchObject({ plan: true, review: false, more: false })
+  // the review card and the settings card, each with its own line
+  await ui.press({ key: 'fold-review' })
+  expect(await foldLine($, 'fold-review')).toBe('[▸ 검토 1 / 3 단계 · 칸 4개 중 2개 지남]')
+  expect(reviewPicture(await drawnNodes($))).toBeUndefined()
+  await ui.press({ key: 'fold-switch' })
+  expect(await foldLine($, 'fold-switch')).toBe('[▸ 설정 결정마다 물음]')
+  expect(await drawnText($)).not.toContain('결정마다 물어보기')
+  // 더 보기 folds like every card, and the older key follows it
+  await ui.press({ key: 'more-toggle' })
+  expect(await foldLine($, 'more-toggle')).toBe('[▸ 더 보기 요약 · 진행률 · 시험 결과]')
+  expect(textsOf(await drawnNodes($))).not.toContain('진행률')
+  expect(kit.store.get('scv-dashboard:more')).toBe(false)
+  expect(kit.store.get(FOLD_STORE)).toEqual({ ...DEFAULT_FOLDS, plan: true, review: true, switch: true, more: true })
+  await ui.unmount()
+
+  // a new session of the project: the cards are as they were left
+  await start($)
+  expect(await foldLine($, 'fold-plan')).toBe('[▸ 계획 검토 자료 계획 · 1/3]')
+  expect(await foldLine($, 'fold-review')).toBe('[▸ 검토 1 / 3 단계 · 칸 4개 중 2개 지남]')
+  expect(await foldLine($, 'more-toggle')).toBe('[▸ 더 보기 요약 · 진행률 · 시험 결과]')
+  // … and a press opens one again
+  const again = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await again.press({ key: 'fold-plan' })
+  expect(await foldLine($, 'fold-plan')).toBe('[▾ 계획]')
+  expect(await drawnText($)).toContain('단계 흐름')
+  expect(kit.store.get(FOLD_STORE)).toMatchObject({ plan: false, review: true })
+  await again.unmount()
+})
+
+test('fold F2b 창 — 접은 상태 · 에이전트 · 갤러리 칸의 줄: 창의 버전과 컨텍스트 채움, 일하는 에이전트 수, 모은 것의 수', async ($, on) => {
+  const kit = versionKit(on)
+  agentEngine(on)
+  on('session.usage', () => ({ value: { rateLimits: LIMITS, context: { percent: 41.2 } } }) as never)
+  kit.store.set('scv-dashboard:gallery:/work', shelfStored(threeShelf()))
+  await start($)
+  await settle()
+  await spawnMore($, '테스트 조사')
+  const open = await drawnText($)
+  for (const shown of ['"폴더"', '[Explore] [haiku] [뒤에서]', '가득 참']) expect(open).toContain(shown)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  for (const key of ['fold-limits', 'fold-agents', 'fold-gallery']) await ui.press({ key })
+  expect([await foldLine($, 'fold-limits'), await foldLine($, 'fold-agents'), await foldLine($, 'fold-gallery')]).toEqual(['[▸ 상태 버전 0.12.0 · 컨텍스트 41%]', '[▸ 에이전트 1 일하는 중]', '[▸ 갤러리 5]'])
+  const folded = await drawnText($)
+  for (const gone of ['"폴더"', '[Explore] [haiku] [뒤에서]', '가득 참']) expect(folded).not.toContain(gone)
+  await ui.unmount()
+})
+
+test('fold F3 창 — 기어 칸과 낱말 사전은 제 제목 줄로 접히고(단추가 두 겹이 아니다), 그 상태도 같은 곳에 기억된다', async ($, on) => {
+  const kit = reviewPlanKit(on)
+  kit.extra['scv/words/WORDS.tsv'] = WORDS_TSV
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // one title line each, their own: no second one from the folds
+  for (const none of ['fold-gears', 'fold-words']) expect(await has(ui, none)).toBe(false)
+  for (const own of ['gears-toggle', 'words-toggle']) expect(await has(ui, own)).toBe(true)
+  await ui.press({ key: 'gears-toggle' })
+  await ui.press({ key: 'words-toggle' })
+  expect(kit.store.get(FOLD_STORE)).toMatchObject({ gears: true, words: false })
+  await ui.unmount()
+  // a new session: the gears card folded, the dictionary open — as left
+  await start($)
+  const nodes = await drawnNodes($)
+  expect(keyed(nodes, 'Button', 'gears-fold').map(button => button.props?.label)).toEqual(['펼치기'])
+  expect(await drawnText($)).toContain('▾ 낱말 사전 3')
+})
+
+test('fold F4 창 — 계획 칸을 접어도 막힌 작업 카드와 답을 기다리는 질문 카드는 보인다', async ($, on) => {
+  const kit = engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: FIVE }) })
+  kit.store.set(FOLD_STORE, { plan: true })
+  const held = dialog(on)
+  await start($)
+  await signal($, 1, 'done')
+  await signal($, 2, 'blocked', '시험 실패 — T3')
+  const blocked = await drawnNodes($)
+  expect(textsOf(blocked)).toContain('막힌 작업 1')
+  expect(textsOf(blocked)).toContain('b — 시험 실패 — T3')
+  expect(textsOf(blocked)).not.toContain('단계 흐름')
+  // the blocked-work card has no title line of the folds: it is never folded away (its own details fold as before)
+  expect(keyed(blocked, 'Button', 'blocks-toggle')).toHaveLength(1)
+  expect(keyed(blocked, 'Button', 'fold-blocks')).toEqual([])
+  // open, the plan card holds it where it always was: once, not twice
+  const asked = $.tool.call(ASK3) as Asked
+  await settle()
+  const nodes = await drawnNodes($)
+  expect(textsOf(nodes)).toContain(CARD_TITLE)
+  expect(textsOf(nodes)).toContain(Q3)
+  expect(nodes.find(node => node.props?.borderStyle !== undefined)?.props?.key).toBe('turn-card')
+  held.end?.({ result: { answers: {} } })
+  await asked
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'fold-plan' })
+  expect(textsOf(await drawnNodes($)).filter(one => one === '막힌 작업 1')).toHaveLength(1)
+  expect(await drawnText($)).toContain('단계 흐름')
+  await ui.unmount()
+})
+
+test('fold F5 영어 · 일본어를 고르면 제목 줄 · 접은 줄 · 검토 칸에 한글이 남지 않는다', async ($, on) => {
+  const kit = reviewPlanKit(on, { trace: FLOW_TRACE, settings: EN })
+  kit.store.set(FOLD_STORE, { switch: true, more: true })
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'review-next' })
+  await ui.press({ key: 'review-next' })
+  const drawn = await drawnText($)
+  for (const said of ['Review', 'Replay of the real log', 'Back', 'Next', 'Play', '3 / 3', 'this step', 'passed before', 'not passed yet', '3 of 4 boxes passed · 1 branches never run', 'asks at every decision', 'summary · progress · test results', 'Settings', 'More'])
+    expect(drawn).toContain(`"${said}"`)
+  // what the project itself wrote (the plan's title, a run's name and output, a box's words, a gear's own line)
+  // stays as written
+  expect(koreanLeft(drawn).filter(one => !/검토 자료 계획|S\d|만들기|가르기|시작|거절|흐름|묶음|만듦|돌림/.test(one))).toEqual([])
+  await ui.unmount()
+  const ja = toLang(PACKS.japanese ?? null)
+  expect(['상태', '검토', '에이전트', '만들기 전 — 흐름 그림', '6 / 10 단계 · 칸 11개 중 7개 지남', '1 일하는 중', '큰 화면으로 보기'].map(ja)).toEqual(['状態', 'レビュー', 'エージェント', '作る前 — フロー図', 'ステップ 6 / 10 · 11 個中 7 個通過', '1 作業中', '大きな画面で見る'])
+})
+
+// The pane's rows as one text each: a button in [ ] (● before a pressed one), a link with its address, a picture by
+// what it says and how long its source is.
+function rowText(node: unknown): string {
+  if (typeof node === 'string') return node
+  if (Array.isArray(node)) return node.map(rowText).filter(one => one !== '').join(' ')
+  if (!node || typeof node !== 'object') return ''
+  const one = node as Drawn
+  const kids = rowText(one.children ?? [])
+  const label = typeof one.props?.label === 'string' && kids === '' ? one.props.label : kids
+  if (one.type === 'Button') return `[${one.props?.variant === 'primary' ? '●' : ''}${label.replace(/\s+/g, ' ').trim()}]`
+  if (one.type === 'Link') return `<${label} → ${String(one.props?.href)}>`
+  if (one.type === 'Svg') return `(그림: ${String(one.props?.alt ?? '')})`
+
+  return kids
+}
