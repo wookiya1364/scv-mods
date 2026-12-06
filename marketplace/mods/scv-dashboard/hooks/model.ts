@@ -6043,6 +6043,17 @@ export const reviewCountLine = (view: ReviewView): string =>
   `칸 ${view.total}개 중 ${view.visited}개를 지남${view.isLast ? (view.untried > 0 ? ` · 돌려 보지 않은 갈래 ${view.untried}개` : ' · 돌려 보지 않은 갈래 없음') : ''}`
 export const reviewSummary = (view: ReviewView): string => (view.count === 0 ? '만들기 전 — 흐름 그림' : `${view.at + 1} / ${view.count} 단계 · 칸 ${view.total}개 중 ${view.visited}개 지남`)
 
+// A plan made without a flow picture is not passed over in silence: where the review card would be, one line says
+// so. A plan written without SCV's plan action carries no picture (a real session, 2026-12-06: every plan of a
+// project had none, and the pane said nothing).
+// reviewNoneOf: the plan this session may say it about — the one it read and found without a picture — when review
+// material is switched on and the installed SCV makes it (null: say nothing).
+// reviewMissingLine: the line for the plan in view (null: that plan has a picture, or nothing is known of it).
+export const REVIEW_NONE_LINE = '검토 자료 없음 — 이 계획은 흐름 그림 없이 만들어졌음'
+export const reviewNoneOf = (mode: ReviewMode, hasScript: boolean, found: string | null): string | null => (mode !== 'off' && hasScript ? found : null)
+export const reviewMissingLine = (none: string | null, inView: string | null, hasFlow: boolean): string | null =>
+  none !== null && none === inView && !hasFlow ? REVIEW_NONE_LINE : null
+
 // What the working session tells a viewer of the review card: the picture, the runs (each output's end only) and
 // the boxes' words, under a mark of the whole — a viewer that holds the mark is sent the mark alone. Over the
 // room, the outputs are left out; still over it, nothing is sent (null) and the viewer draws no card.

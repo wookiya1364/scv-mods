@@ -327,6 +327,9 @@ declare module 'claude-code' {
       review: { plan: string; svg: string; steps: { label: string; ok: boolean; cmd: string; nodes: string[]; out: string }[]; labels: Record<string, string> } | null
       reviewAt: Record<string, number>
       reviewPlaying: boolean
+      // the plan in view that was made without a flow picture, as read here and as a working session said of its own
+      reviewNone: string | null
+      hostReviewNone: string | null
       hostReview: { mark: string; svg: string; steps: { label: string; ok: boolean; cmd: string; nodes: string[]; out: string }[]; labels: Record<string, string> } | null
       folds: { limits: boolean; switch: boolean; gears: boolean; review: boolean; plan: boolean; agents: boolean; gallery: boolean; words: boolean; more: boolean }
       galleryFail: string | null
