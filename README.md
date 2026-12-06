@@ -90,6 +90,10 @@ Sections you do not need now fold under "more"; a blocked card never folds.
 
 **Gallery.** What Claude drew and the picture, video and audio files it sent are gathered per project and stay after a clear. The gallery card shows how many there are and one control that opens the gallery page. `/scv-gallery` (or the card's button) publishes that page as a private link — the pane calls the publishing tool itself, with no turn of Claude's. Once the page is up, the control in the desktop app opens it inside the app, beside the pane; on a phone it is a link that opens on that device. New things go up to the same link by themselves. A viewer session (`/scv-mirror`) shows the card too. See [0.16.0](docs/releases/scv-dashboard/0.16.0.md), [0.16.4](docs/releases/scv-dashboard/0.16.4.md) and [0.18.0](docs/releases/scv-dashboard/0.18.0.md).
 
+**Review.** For a plan that has a flow picture (SCV 0.120.0+), a review card sits above the plan card. It shows the flow picture made before the work, and after the work it replays the real log on it: Previous, Next and Play move through the steps, the boxes a step went through are coloured, and one log card shows that step's command and output. The setting row "검토 자료" chooses off, flow picture only, or flow picture and replay (`SCV_REVIEW_VISUAL`).
+
+**Folding.** Every card has a title line that is a button: press it to fold or open the card. A folded card keeps one summary line. The pane remembers the folded cards per project. The question card and the blocked-work card do not fold.
+
 **State as text.** `/scv-now` answers the versions, the plan, the step, the context and the folder as text in the conversation — for where the pane is not drawn. It answers while Claude is working too.
 
 **Not drawn everywhere.** The pane is drawn only in a session opened in the desktop app. The terminal has no pane, and a Remote Control viewer (the desktop app on another computer, claude.ai, the phone) cannot draw it. To see it on another computer, mirror it — see [Mirror: the pane on another computer](#mirror-the-pane-on-another-computer).
