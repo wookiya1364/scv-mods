@@ -15589,6 +15589,102 @@ test('pane-review R8 작업 세션 — 그림과 기록을 한 번 보내고, �
   expect(grown.mark).not.toBe(first.mark)
 })
 
+// ── after pane 0.24.0: a plan made without a flow picture is said so, where the review card would be ──
+// (a plan written without SCV's plan action has no picture; the pane used to pass it over in silence)
+import { REVIEW_NONE_LINE, reviewMissingLine, reviewNoneOf } from './model'
+
+test('pane-review R9 순수함수 — 흐름 그림 없는 계획의 한 줄: 검토 자료가 켜져 있고 본체가 만들 줄 알 때, 읽어서 없음을 확인한 계획에만', () => {
+  // which plan may be said so: the one found without a picture — not when switched off, not without the script
+  expect(reviewNoneOf('replay', true, 'a')).toBe('a')
+  expect(reviewNoneOf('flow', true, 'a')).toBe('a')
+  expect(reviewNoneOf('off', true, 'a')).toBeNull()
+  expect(reviewNoneOf('replay', false, 'a')).toBeNull()
+  expect(reviewNoneOf('replay', true, null)).toBeNull()
+  // the line: for the plan in view alone, and never beside a picture
+  expect(reviewMissingLine('a', 'a', false)).toBe(REVIEW_NONE_LINE)
+  expect(reviewMissingLine('a', 'a', true)).toBeNull()
+  expect(reviewMissingLine('a', 'b', false)).toBeNull()
+  expect(reviewMissingLine(null, 'a', false)).toBeNull()
+  expect(reviewMissingLine('a', null, false)).toBeNull()
+  expect(REVIEW_NONE_LINE).toBe('검토 자료 없음 — 이 계획은 흐름 그림 없이 만들어졌음')
+})
+
+test('pane-review R10 창 — 흐름 자료가 없는 계획은 검토 칸 자리에 한 줄이 보이고, 그림이 있거나 검토 자료가 끔이거나 계획이 없으면 줄이 없다', async ($, on) => {
+  const kit = reviewPlanKit(on, { hasBoxes: false })
+  // the SCV installed here makes no review material (an older one): nothing is said
+  await start($)
+  expect(textsOf(await drawnNodes($))).not.toContain(REVIEW_NONE_LINE)
+  kit.extra['scripts/flow.sh'] = '#!/usr/bin/env bash\n'
+  await start($)
+  const bare = await drawnNodes($)
+  expect(textsOf(bare)).toContain(REVIEW_NONE_LINE)
+  expect(textsOf(bare)).not.toContain('검토')
+  expect(reviewPicture(bare)).toBeUndefined()
+  // the place: where the card would be — under the top cards, over the plan
+  const drawn = await drawnText($)
+  expect(drawn.indexOf('저장해 둔 일(기어)')).toBeLessThan(drawn.indexOf(REVIEW_NONE_LINE))
+  expect(drawn.indexOf(REVIEW_NONE_LINE)).toBeLessThan(drawn.indexOf('"key":"fold-plan"'))
+  // the picture is made: the card is there, and the line is gone
+  kit.extra['scv/promote/a/FLOW.json'] = FLOW_BOXES
+  await start($)
+  const made = await drawnNodes($)
+  expect(textsOf(made)).toContain('검토')
+  expect(textsOf(made)).not.toContain(REVIEW_NONE_LINE)
+  // the picture is gone again, and review material is switched off: neither card nor line
+  delete kit.extra['scv/promote/a/FLOW.json']
+  kit.extra['scv/scv_settings.json'] = '{"SCV_REVIEW_VISUAL":"off"}'
+  await start($)
+  const off = await drawnNodes($)
+  expect(textsOf(off)).not.toContain(REVIEW_NONE_LINE)
+  expect(textsOf(off)).not.toContain('검토')
+})
+
+test('pane-review R10b 창 — 계획이 없는 화면에는 그 줄도 없다', async ($, on) => {
+  const kit = engine(on, {})
+  withProject(kit)
+  await start($)
+  expect(textsOf(await drawnNodes($))).not.toContain(REVIEW_NONE_LINE)
+})
+
+test('pane-review R11 원격 창 — 작업 세션이 흐름 그림 없는 계획이라고 알리면 같은 줄이 보이고, 다른 계획을 보거나 옛 판 작업 세션이면 줄이 없다', async ($, on) => {
+  await startViewer($, on)
+  await hostSends($, HOST_STATE({ inView: 'p', reviewNone: 'p' }))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(textsOf(await drawnNodes($))).toContain(REVIEW_NONE_LINE)
+  // the working session looks at another plan than this pane: nothing is said of this one
+  await hostSends($, HOST_STATE({ inView: 'another-plan', reviewNone: 'another-plan' }))
+  expect(textsOf(await drawnNodes($))).not.toContain(REVIEW_NONE_LINE)
+  // a working session of a version before the line sends none; anything but a name is none
+  await hostSends($, HOST_STATE({ inView: 'p' }))
+  expect(textsOf(await drawnNodes($))).not.toContain(REVIEW_NONE_LINE)
+  await hostSends($, HOST_STATE({ inView: 'p', reviewNone: 7 }))
+  expect(textsOf(await drawnNodes($))).not.toContain(REVIEW_NONE_LINE)
+  await ui.unmount()
+})
+
+test('pane-review R12 작업 세션 — 흐름 그림 없는 계획의 이름을 보내고, 그림이 있거나 검토 자료가 끔이면 보내지 않는다', async ($, on) => {
+  const kit = reviewPlanKit(on, { hasBoxes: false })
+  kit.extra['scripts/flow.sh'] = '#!/usr/bin/env bash\n'
+  await start($)
+  await $.session.receive(hello())
+  expect(lastSent(kit).reviewNone).toBe('a')
+  expect(lastSent(kit).review).toBeNull()
+  kit.extra['scv/promote/a/FLOW.json'] = FLOW_BOXES
+  await start($)
+  await $.session.receive(hello())
+  expect(lastSent(kit).reviewNone).toBeNull()
+  delete kit.extra['scv/promote/a/FLOW.json']
+  kit.extra['scv/scv_settings.json'] = '{"SCV_REVIEW_VISUAL":"off"}'
+  await start($)
+  await $.session.receive(hello())
+  expect(lastSent(kit).reviewNone).toBeNull()
+})
+
+test('pane-review R13 영어 · 일본어를 고르면 그 줄에 한글이 남지 않는다', () => {
+  expect(toLang(PACKS.english ?? null)(REVIEW_NONE_LINE)).toBe('No review material — this plan was made without a flow chart')
+  expect(toLang(PACKS.japanese ?? null)(REVIEW_NONE_LINE)).toBe('レビュー資料なし — この計画はフロー図なしで作られました')
+})
+
 test('fold F1 순수함수 — 접은 칸의 기억을 읽고(옛 더 보기 값을 이어받음), 뒤집고, 접은 줄의 요약을 만든다', () => {
   // as the pane was before cards folded: all open — but 더 보기 and the word dictionary, folded at first
   expect(foldOf(undefined)).toEqual(DEFAULT_FOLDS)

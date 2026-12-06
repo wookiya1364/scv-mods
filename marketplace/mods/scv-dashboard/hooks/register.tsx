@@ -352,7 +352,9 @@ import {
   reviewDataOf,
   reviewIdsOf,
   reviewLogCard,
+  reviewMissingLine,
   reviewMove,
+  reviewNoneOf,
   reviewPaint,
   reviewSummary,
   reviewView,
@@ -547,6 +549,10 @@ const flowReview = atom({ plugin: 'scv-dashboard', key: 'review' } as const, nul
 const reviewAt = atom({ plugin: 'scv-dashboard', key: 'reviewAt' } as const, {} as Record<string, number>)
 const reviewPlaying = atom({ plugin: 'scv-dashboard', key: 'reviewPlaying' } as const, false as boolean)
 const hostReview = atom({ plugin: 'scv-dashboard', key: 'hostReview' } as const, null as ReviewWire | null)
+// reviewNone: the plan in view that was read and found without a flow picture (null: it has one, or no plan).
+// hostReviewNone: the plan the working session says that about, in a session that mirrors it.
+const reviewNone = atom({ plugin: 'scv-dashboard', key: 'reviewNone' } as const, null as string | null)
+const hostReviewNone = atom({ plugin: 'scv-dashboard', key: 'hostReviewNone' } as const, null as string | null)
 // folds: which cards are folded — kept per project in the store, and this session's own (a viewer folds its own).
 const folds = atom({ plugin: 'scv-dashboard', key: 'folds' } as const, DEFAULT_FOLDS as Folds)
 const foldsKey = (project: string) => `scv-dashboard:folds:${project}`
@@ -1762,10 +1768,15 @@ const nowAnswer = async ($: Api) => {
 const reviewFiles = { stamp: '', said: '' }
 const readReview = async ($: Api, project: string) => {
   const plan = await planInView($)
-  const drop = async () => {
+  // none: the plan found without a picture (written only when it differs, so the pane is not drawn again for nothing)
+  const sayNone = async (none: string | null) => {
+    if ((await read($, reviewNone)) !== none) await update($, reviewNone, () => none)
+  }
+  const drop = async (none: string | null = null) => {
     reviewFiles.stamp = ''
     reviewFiles.said = ''
     if ((await read($, flowReview)) !== null) await update($, flowReview, () => null)
+    await sayNone(none)
   }
   if (!plan) return drop()
   const dir = `${project ? `${project}/` : ''}scv/${plan.isArchived ? 'archive' : 'promote'}/${plan.slug}`
@@ -1774,9 +1785,10 @@ const readReview = async ($: Api, project: string) => {
   const stamp = times[0] !== null && times[1] !== null ? `${dir}|${times.join('|')}` : ''
   if (stamp !== '' && stamp === reviewFiles.stamp) return
   const boxes = await readText($, paths[0] as string)
-  if (boxes === null) return drop()
+  if (boxes === null) return drop(plan.slug)
   const data = reviewDataOf(await readText($, paths[1] as string), await readText($, paths[2] as string), boxes)
-  if (!data) return drop()
+  if (!data) return drop(plan.slug)
+  await sayNone(null)
   const said = JSON.stringify([plan.slug, data])
   reviewFiles.stamp = stamp
   if (said === reviewFiles.said && (await read($, flowReview)) !== null) return
@@ -2468,6 +2480,9 @@ const mirrorState = async ($: Api) => ({
   // After 0.23.0: the review card of the plan in view here — the flow picture, the recorded runs, the boxes' words —
   // under a mark of the whole; a viewer that was sent this mark gets the mark alone (pushPass).
   review: reviewWire(await read($, flowReview)),
+  // After 0.24.0: the plan in view here that was made without a flow picture (null: none, or review material is off
+  // or not made by the SCV installed here) — a viewer says so where the card would be.
+  reviewNone: await read($, snapshot).then(async shot => reviewNoneOf(reviewModeOf(shot?.settingsText), shot?.hasReview === true, await read($, reviewNone))),
   // After 0.20.2: the version row as it stands here — a viewer draws it and its buttons act on this session.
   version: versionWire(await read($, versions), await read($, updateRun)),
   gearRuns: await read($, gearRuns).then(all => Object.fromEntries(Object.entries(all).map(([name, run]) => [name, { ...run, tail: wireTail(run.tail) }]))),
@@ -2495,6 +2510,7 @@ const takeControls = async ($: Api, state: Partial<MirrorState>) => {
   await update($, hostGallery, () => takeGalleryWire(state.gallery))
   // the review card as the working session has it; a mark alone means "what you hold" (an older one sends none)
   await update($, hostReview, held => takeReviewWire(state.review, held))
+  await update($, hostReviewNone, () => textOrNull(state.reviewNone))
   await update($, hostVersion, () => (acts >= MIRROR_ACTS_SWITCHES ? takeVersionWire(state.version) : null))
   if (acts < MIRROR_ACTS_MIN) return
   await update($, light, () => parseLight(state.light))
@@ -2527,6 +2543,7 @@ const dropControls = async ($: Api, isOwnAgain: boolean) => {
   await update($, hostActs, () => 0)
   await update($, hostGallery, () => null)
   await update($, hostReview, () => null)
+  await update($, hostReviewNone, () => null)
   await update($, hostVersion, () => null)
   await update($, hostLive, () => [])
   await update($, viewPicks, () => ({}))
@@ -5115,6 +5132,14 @@ export const register: Register = on => {
     // plan without the files.
     const reviewKept = mirrored ? ((await read($, hostInView)) === plan?.slug ? await read($, hostReview) : null) : await read($, flowReview).then(one => (one && one.plan === plan?.slug ? one : null))
     const reviewData: ReviewData | null = plan && reviewModeOf(shot.settingsText) !== 'off' ? reviewKept : null
+    // No picture for the plan in view: one line where the card would be. Here: the plan this session read and found
+    // without one; a viewer: the plan the working session said it about, while both look at the same plan.
+    const reviewNoneSlug = mirrored
+      ? (await read($, hostInView)) === plan?.slug
+        ? await read($, hostReviewNone)
+        : null
+      : reviewNoneOf(reviewModeOf(shot.settingsText), shot.hasReview === true, await read($, reviewNone))
+    const reviewNoneLine = reviewMissingLine(reviewNoneSlug, plan?.slug ?? null, reviewData !== null)
     const reviewIds = reviewData ? reviewIdsOf(reviewData.svg) : { nodes: [], edges: [] }
     const reviewNow = reviewData && plan ? reviewView(reviewData.steps, (await read($, reviewAt))[plan.slug] ?? 0, reviewIds) : null
     // read every time (not behind the other checks): the pane draws again when a value it read changes
@@ -5855,6 +5880,7 @@ export const register: Register = on => {
         {topCards(sections)}
         {agentCardEl}
         {reviewCard()}
+        {reviewNoneLine ? <Text key="review-none" dimColor>{reviewNoneLine}</Text> : null}
         {foldsNow.plan ? blocksEl : null}
         {foldCard(
           'plan',

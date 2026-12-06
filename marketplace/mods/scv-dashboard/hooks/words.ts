@@ -702,6 +702,7 @@ export const WORDS: Readonly<Record<string, readonly [english: string, japanese:
   '요약 · 진행률 · 시험 결과': ['summary · progress · test results', '要約 · 進捗 · テスト結果'],
   // the review card (after 0.23.0): the plan's flow picture over the plan, and the real log replayed on it
   '만들기 전 — 흐름 그림': ['Before building — flow chart', '作る前 — フロー図'],
+  '검토 자료 없음 — 이 계획은 흐름 그림 없이 만들어졌음': ['No review material — this plan was made without a flow chart', 'レビュー資料なし — この計画はフロー図なしで作られました'],
   '실제 로그 재생': ['Replay of the real log', '実際のログの再生'],
   '{#0} / {#1} 단계 · 칸 {#2}개 중 {#3}개 지남': ['step {0} / {1} · {3} of {2} boxes passed', 'ステップ {0} / {1} · {2} 個中 {3} 個通過'],
   이전: ['Back', '前へ'],
