@@ -589,6 +589,19 @@ export const doneFunctions = (
   }
 }
 
+// What a step did as lines of text, the two lists kept apart: the title, then '새로 만듦 N' with the functions the
+// step made under it (there was no such function before), then '가져다 씀 N' with the functions it used (they were
+// there already). A list with nothing says so, so no function reads as belonging to the other list. No line when the
+// step made and used nothing. say: the pane's translation.
+export const stepDidLines = (done: { made: readonly DoneFunction[]; used: readonly DoneFunction[] }, say: (text: string) => string = text => text): string[] => {
+  const list = (title: string, found: readonly DoneFunction[]) => [
+    `  ${say(`${title} ${found.length}`)}`,
+    ...(found.length === 0 ? [`    ${say('없음')}`] : found.map(one => `    ${functionBullet(one.name)}${one.detail ? ` — ${one.detail}` : ''}`)),
+  ]
+
+  return done.made.length + done.used.length === 0 ? [] : [say('이 단계에서 한 일'), ...list('새로 만듦', done.made), ...list('가져다 씀', done.used)]
+}
+
 export type StepFunctionView = { builds: FunctionLine[]; did: StepFunctions | undefined; done: { made: DoneFunction[]; used: DoneFunction[] } }
 
 // One step's functions as the pane shows them in the step's detail: what it builds (하는 일), and what it made and
@@ -6142,3 +6155,396 @@ export const foldSummary = (id: FoldId, facts: FoldFacts): string => {
 }
 // The short word for a review mode in the settings card's folded line.
 export const REVIEW_SHORT: Record<ReviewMode, string> = { off: '끔', flow: '흐름 그림', replay: '흐름 + 재생' }
+
+// ── the wheel box: a long list drawn as one picture of a fixed height that scrolls inside itself ──
+//
+// The desktop app draws a picture that can be touched (Svg isInteractive) in a small document of its own. A style
+// inside the picture makes that document as tall as the list, so the document scrolls by itself — wheel, trackpad,
+// its scrollbar — and the pane does not move. The same picture text keeps the same document (its place, its open
+// row); a changed text opens a new one. So nothing that changes by itself (a clock time, a light that runs once)
+// goes into the text.
+
+// The longest picture text the app takes.
+export const WHEEL_SOURCE_LIMIT = 131072
+const WHEEL_LINE_PX = 20
+const WHEEL_MIN_LINES = 6
+const WHEEL_ROW_PX = 44
+
+// The box's height: half of the lines the pane shows (a line is 20 px), six lines at least.
+export const wheelRoomOf = (bodyRows: number): number => Math.max(WHEEL_MIN_LINES, Math.floor((Number.isFinite(bodyRows) ? bodyRows : 0) / 2)) * WHEEL_LINE_PX
+
+// One word cut into pieces that fit a width, a letter at least on each.
+const cutToCells = (word: string, cells: number): string[] => {
+  const parts: string[] = []
+  let line = ''
+  let used = 0
+  for (const letter of word) {
+    const wide = isWideLetter(letter) ? 2 : 1
+    if (line !== '' && used + wide > cells) {
+      parts.push(line)
+      line = ''
+      used = 0
+    }
+    line += letter
+    used += wide
+  }
+
+  return line === '' ? parts : [...parts, line]
+}
+
+// A text cut into lines that fit a width in cells (a wide letter — Hangul, kana — is two): between words first,
+// inside a word only when the word alone is too long. A picture's text does not wrap by itself.
+export const wrapToCells = (text: string, cells: number): string[] => {
+  const room = Math.max(1, Math.floor(cells))
+  const lines: string[] = []
+  let line = ''
+  for (const word of text.split(/\s+/).filter(one => one !== '')) {
+    const joined = line === '' ? word : `${line} ${word}`
+    if (columnsOf(joined) <= room) {
+      line = joined
+      continue
+    }
+    if (line !== '') lines.push(line)
+    const parts = cutToCells(word, room)
+    lines.push(...parts.slice(0, -1))
+    line = parts[parts.length - 1] ?? ''
+  }
+
+  return line === '' ? (lines.length === 0 ? [''] : lines) : [...lines, line]
+}
+
+// A step as the box draws it. word: the state line as the flow says it. look: what a person is to look at ('' for
+// none). does · state · note · proofs: the detail a press opens. step: its number when it is not its place in the list.
+// doesMore · proofMore · did: more lines of the detail, as the step's card says them — under what it does (what each
+// function is for), under the proof (what the proof says), and last (what the step made and used). A line's leading
+// spaces are its indent and stay.
+export type StepBoxStep = {
+  name: string
+  shown: StageState
+  word: string
+  look: string
+  does: string
+  state: string
+  note: string
+  proofs: readonly string[]
+  step?: number
+  doesMore?: readonly string[]
+  proofMore?: readonly string[]
+  did?: readonly string[]
+  pictures?: readonly ProofPicture[]
+}
+
+// A line cut to a width with its indent (leading spaces) kept on every piece.
+const wrapIndented = (line: string, cells: number): string[] => {
+  const indent = line.match(/^ */)?.[0] ?? ''
+
+  return wrapToCells(line.slice(indent.length), Math.max(1, cells - indent.length)).map(piece => `${indent}${piece}`)
+}
+// A proof picture as the box draws it: an SVG file's own shapes, nested in the box's picture. head: the attributes of
+// its outer tag but for place and size. ratio: height over width.
+export type ProofPicture = { head: string; inner: string; ratio: number }
+// detail: the detail's lines. pictures: the proof pictures drawn after the first picturesAt lines, each with the size
+// it is drawn at. detailPx: how tall the open detail is.
+export type StepBoxRow = {
+  step: number
+  lines: string[]
+  tone: StageState
+  word: string
+  look: string[]
+  detail: string[]
+  pictures: (ProofPicture & { width: number; height: number })[]
+  picturesAt: number
+  detailPx: number
+  prev: StageState | null
+  next: StageState | null
+  height: number
+}
+export type StepBoxHeads = { does: string; state: string; note: string; proof: string }
+export const STEP_BOX_HEADS: StepBoxHeads = { does: '하는 일', state: '상태', note: '메모', proof: '증거' }
+
+// The steps as the rows of the box: the number and the name cut into lines, the state line, and the detail's lines.
+// A row with one name line is as tall as a row of the flow today (44 px); every line more adds a line's height.
+export const stepBoxRows = (steps: readonly StepBoxStep[], cells: number, heads: StepBoxHeads = STEP_BOX_HEADS): StepBoxRow[] =>
+  steps.map((step, i) => {
+    const number = step.step ?? i + 1
+    const lines = wrapToCells(`${number}. ${step.name}`, cells)
+    const look = step.look === '' ? [] : wrapToCells(step.look, cells)
+    const cut = (list: readonly string[]) => list.flatMap(line => wrapIndented(line, Math.max(1, cells - 2)))
+    const before = cut([
+      `${heads.does} — ${step.does}`,
+      ...(step.doesMore ?? []),
+      `${heads.state} — ${step.state}`,
+      ...(step.note === '' ? [] : [`${heads.note} — ${step.note}`]),
+      ...(step.proofs.length === 0 ? [] : [`${heads.proof} — ${step.proofs.join(' · ')}`, ...(step.proofMore ?? [])]),
+    ])
+    const detail = [...before, ...cut(step.did ?? [])]
+    // A picture is as wide as the detail's lines and as tall as its own shape asks, up to a cap: past the cap it
+    // is drawn narrower, whole.
+    const room = Math.max(80, pxOfCells(cells) - 24)
+    const pictures = (step.proofs.length === 0 ? [] : (step.pictures ?? [])).map(one => {
+      const height = Math.max(24, Math.min(PROOF_PICTURE_PX, Math.round(room * one.ratio)))
+
+      return { ...one, width: Math.min(room, Math.max(1, Math.round(height / one.ratio))), height }
+    })
+
+    return {
+      step: number,
+      lines,
+      tone: step.shown,
+      word: step.word,
+      look,
+      detail,
+      pictures,
+      picturesAt: before.length,
+      detailPx: wheelDetailPx(detail.length) + pictures.reduce((sum, one) => sum + one.height + PROOF_GAP_PX, 0),
+      prev: steps[i - 1]?.shown ?? null,
+      next: steps[i + 1]?.shown ?? null,
+      height: Math.max(WHEEL_ROW_PX, WHEEL_LINE_PX * (lines.length + 1 + look.length) + 4),
+    }
+  })
+
+// A step without the lines its card adds: what the box draws when the picture text with those lines is over the
+// app's limit — the box stays, the detail is shorter.
+export const stepBoxLean = (step: StepBoxStep): StepBoxStep => ({ ...step, doesMore: [], proofMore: [], did: [], pictures: [] })
+
+// A step without its proof pictures: what the box tries first when the picture text is over the limit.
+export const stepBoxPlain = (step: StepBoxStep): StepBoxStep => ({ ...step, pictures: [] })
+
+// A proof picture the box holds: one SVG file no larger than this, and all of a box's pictures together no larger
+// than the room — the rest of the picture text's limit is for the rows.
+export const PROOF_PICTURE_BYTES = 24 * 1024
+export const PROOF_PICTURES_ROOM = 72 * 1024
+const PROOF_PICTURE_PX = 220
+const PROOF_GAP_PX = 8
+
+// Whether a proof file can be a picture inside the box: an SVG file, and a small one.
+export const isBoxPicture = (file: { path: string; size: number }): boolean => /\.svg$/i.test(file.path) && file.size <= PROOF_PICTURE_BYTES
+
+// The pictures the box holds, by step: in the order given, each one while the text of all of them fits the room. One
+// that does not fit is left out (it stays in the card under the box) and the ones after it still get their turn.
+export const proofPicturesWithin = (found: readonly { step: number; picture: ProofPicture }[], room: number = PROOF_PICTURES_ROOM): Map<number, ProofPicture[]> =>
+  found.reduce(
+    (kept, one) => {
+      const size = one.picture.head.length + one.picture.inner.length
+      if (size > kept.left) return kept
+
+      return { left: kept.left - size, bySteps: new Map([...kept.bySteps, [one.step, [...(kept.bySteps.get(one.step) ?? []), one.picture]]]) }
+    },
+    { left: room, bySteps: new Map<number, ProofPicture[]>() },
+  ).bySteps
+
+const isBalanced = (css: string): boolean => [...css].reduce((depth, letter) => (depth < 0 ? depth : letter === '{' ? depth + 1 : letter === '}' ? depth - 1 : depth), 0) === 0
+// Whether every <tag> in the markup closes, in order: no close before its open, none left open.
+const closesWell = (markup: string, tag: string): boolean =>
+  [...markup.matchAll(new RegExp(`<${tag}\\b(?:[^>"']|"[^"]*"|'[^']*')*?(/?)>|</${tag}\\s*>`, 'gi'))].reduce(
+    (depth, found) => (depth < 0 ? depth : found[0].startsWith('</') ? depth - 1 : found[1] === '/' ? depth : depth + 1),
+    0,
+  ) === 0
+
+// An SVG file as a picture nested in the box's own picture, or null when it cannot be: not one whole SVG, no size
+// to read, a photo or a page inside it (the app takes those out, so it would be drawn empty), or marks that do not
+// close. What the file brings is kept to itself: every name (id) and every use of one gets the mark in front, and
+// its style rules are put inside the mark's own class, so they reach nothing of the box. mark: a class name no
+// other picture of the box has.
+export const proofPictureOf = (text: string, mark: string): ProofPicture | null => {
+  const clean = text
+    .replace(/^\uFEFF/, '')
+    .replace(/<\?xml[\s\S]*?\?>/g, '')
+    .replace(/<!DOCTYPE[^>[]*(\[[\s\S]*?\])?[^>]*>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .trim()
+  const root = clean.match(/^<svg\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*)<\/svg>$/i)
+  if (!root) return null
+  const [, attrText = '', body = ''] = root
+  if (/<(image|foreignObject)\b/i.test(body)) return null
+  if (!closesWell(body, 'svg') || !closesWell(body, 'g')) return null
+  const attrs = [...attrText.matchAll(/([:\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)].map(found => [found[1] ?? '', found[2] ?? found[3] ?? ''] as const)
+  const valueOf = (name: string) => attrs.find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1] ?? ''
+  const lengthOf = (name: string) => Number(valueOf(name).match(/^\s*(\d+(?:\.\d+)?)(?:px)?\s*$/)?.[1] ?? Number.NaN)
+  const [minX = 0, minY = 0, boxWidth = Number.NaN, boxHeight = Number.NaN] = valueOf('viewBox').trim() === '' ? [0, 0, lengthOf('width'), lengthOf('height')] : valueOf('viewBox').trim().split(/[\s,]+/).map(Number)
+  if (![minX, minY, boxWidth, boxHeight].every(Number.isFinite) || boxWidth <= 0 || boxHeight <= 0) return null
+  const sheets = [...body.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map(found => found[1] ?? '')
+  if (sheets.some(css => !isBalanced(css.replace(/<!\[CDATA\[|\]\]>/g, '')) || /<(?!!\[CDATA\[)/.test(css))) return null
+  const ids = [...clean.matchAll(/\sid\s*=\s*(?:"([^"]+)"|'([^']+)')/g)].map(found => found[1] ?? found[2] ?? '')
+  // a name that reads as a colour (#abc) is left alone in the style rules: there it may be the colour
+  const ruleIds = ids.filter(id => !/^[0-9a-f]{3,8}$/i.test(id))
+  const renamed = (markup: string) =>
+    markup
+      .replace(/(\sid\s*=\s*["'])([^"']+)(["'])/g, `$1${mark}-$2$3`)
+      .replace(/url\(\s*["']?#([^)"'\s]+)["']?\s*\)/g, `url(#${mark}-$1)`)
+      .replace(/((?:xlink:)?href\s*=\s*["'])#([^"']+)(["'])/g, `$1#${mark}-$2$3`)
+  const scoped = (css: string) =>
+    `.${mark}{${ruleIds.reduce((rules, id) => rules.replace(new RegExp(`(?<!url\\(\\s*["']?)#${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'g'), `#${mark}-${id}`), css.replace(/<!\[CDATA\[|\]\]>/g, ''))}}`
+  const inner = renamed(body.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '\u0000')).split('\u0000').reduce((whole, part, i) => (i === 0 ? part : `${whole}<style>${renamed(scoped(sheets[i - 1] ?? ''))}</style>${part}`), '')
+  const gone = new Set(['width', 'height', 'x', 'y', 'viewbox', 'preserveaspectratio', 'class', 'id', 'version', 'baseprofile'])
+  const kept = attrs.filter(([key]) => !gone.has(key.toLowerCase()) && !key.toLowerCase().startsWith('xmlns')).map(([key, value]) => `${key}="${value.replace(/"/g, '&quot;')}"`)
+  const head = [`class="${['proof', mark, valueOf('class')].filter(Boolean).join(' ')}"`, `viewBox="${minX} ${minY} ${boxWidth} ${boxHeight}"`, 'preserveAspectRatio="xMinYMin meet"', ...kept].join(' ')
+
+  return { head: renamed(` ${head}`).trim(), inner, ratio: boxHeight / boxWidth }
+}
+
+// How tall the list is with every row closed.
+export const stepBoxHeight = (rows: readonly StepBoxRow[]): number => rows.reduce((sum, row) => sum + row.height, 0)
+
+// The rules that make the picture's own document scroll: the document is as tall as its content, not the frame.
+const WHEEL_FRAME = 'html{height:auto!important;overflow-x:hidden!important;overflow-y:auto!important;scrollbar-width:thin}body{height:auto!important;overflow:visible!important;position:relative!important}'
+// Where the document stands when it opens: a mark of the box's height at that place.
+const wheelStart = (top: string, height: string) => `body::before{content:"";position:absolute;left:0;top:${top};width:1px;height:${height};scroll-initial-target:nearest}`
+
+const WHEEL_NODE_X = 16
+const WHEEL_NODE_Y = 14
+const WHEEL_TEXT_X = 40
+const WHEEL_BASELINE = 18
+const WHEEL_LIGHT: Record<StageState, string> = { done: '#1a7f37', doing: '#9a6700', blocked: '#cf222e', waiting: '#6e7781', yourTurn: '#8250df', unsure: '#6e7781', review: '#0969da' }
+const WHEEL_STATES: readonly StageState[] = ['done', 'doing', 'blocked', 'waiting', 'yourTurn', 'unsure', 'review']
+const wheelDetailPx = (lines: number) => lines * WHEEL_LINE_PX + 12
+// The class that says how far an open row pushes the rows after it: by its lines, and by its pictures when it has any.
+const wheelDepthName = (row: StepBoxRow) => `d${row.detail.length}${row.pictures.length > 0 ? `p${row.detailPx - wheelDetailPx(row.detail.length)}` : ''}`
+
+// One row of the box: the line from the step before, the node, the line to the next step, the name, the state line
+// and — hidden until the row is pressed — the detail. The press rule: a press on the row puts 'open' on it, a press
+// anywhere in the list takes it off (so a press on another row closes this one, and a second press closes it).
+const stepBoxRow = (row: StepBoxRow, top: number, isMoving: boolean): string => {
+  const color = NODE_COLOR[row.tone]
+  const y = top + WHEEL_NODE_Y
+  const piece = (from: number, to: number, tone: StageState) => `<line x1="${WHEEL_NODE_X}" y1="${from}" x2="${WHEEL_NODE_X}" y2="${to}" stroke="${lineColorOf(tone)}" stroke-width="${RAIL_STROKE}"/>`
+  const hasRing = row.tone === 'doing' || row.tone === 'blocked' || row.tone === 'yourTurn'
+  const ring = !hasRing
+    ? ''
+    : isMoving && row.tone === 'doing'
+      ? `<circle class="spread" cx="${WHEEL_NODE_X}" cy="${y}" r="7" fill="none" stroke="${color}" stroke-width="2"/>`
+      : `<circle cx="${WHEEL_NODE_X}" cy="${y}" r="10" fill="none" stroke="${color}" stroke-width="1.5" opacity=".5"/>`
+  const bottom = top + row.height
+  const depth = row.detailPx
+  const picturesPx = depth - wheelDetailPx(row.detail.length)
+  const pictureTops = row.pictures.reduce<number[]>((list, _, k) => [...list, k === 0 ? bottom + 6 + WHEEL_LINE_PX * row.picturesAt : (list[k - 1] ?? 0) + (row.pictures[k - 1]?.height ?? 0) + PROOF_GAP_PX], [])
+  const words = [
+    ...row.lines.map((line, i) => `<text class="nm" x="${WHEEL_TEXT_X}" y="${top + WHEEL_BASELINE + WHEEL_LINE_PX * i}">${xmlText(line)}</text>`),
+    `<text class="st s-${row.tone}" x="${WHEEL_TEXT_X}" y="${top + WHEEL_BASELINE + WHEEL_LINE_PX * row.lines.length}">${xmlText(row.word)}</text>`,
+    ...row.look.map((line, i) => `<text class="lk" x="${WHEEL_TEXT_X}" y="${top + WHEEL_BASELINE + WHEEL_LINE_PX * (row.lines.length + 1 + i)}">${xmlText(line)}</text>`),
+  ]
+  const detail = [
+    row.next === null ? '' : piece(bottom, bottom + depth, row.tone),
+    `<rect class="panel" x="${WHEEL_TEXT_X - 6}" y="${bottom}" width="80%" height="${depth - 6}" rx="6"/>`,
+    ...row.detail.map((line, i) => `<text class="dl" x="${WHEEL_TEXT_X + 4}" y="${bottom + 17 + WHEEL_LINE_PX * i + (i >= row.picturesAt ? picturesPx : 0)}">${xmlText(line)}</text>`),
+    ...row.pictures.map((one, k) => `<svg ${one.head} x="${WHEEL_TEXT_X + 4}" y="${pictureTops[k] ?? 0}" width="${one.width}" height="${one.height}">${one.inner}</svg>`),
+  ]
+
+  return [
+    `<g class="row ${wheelDepthName(row)}" id="r${row.step}">`,
+    `<rect class="hit" x="0" y="${top}" width="100%" height="${row.height}"/>`,
+    row.prev === null ? '' : piece(top, y - 9, row.prev),
+    row.next === null ? '' : piece(y + 9, bottom, row.tone),
+    ring,
+    `<circle cx="${WHEEL_NODE_X}" cy="${y}" r="7" fill="${row.tone === 'waiting' ? 'none' : color}" stroke="${color}" stroke-width="2"/>`,
+    ...words,
+    `<g class="detail">${detail.join('')}</g>`,
+    `<set attributeName="class" to="row ${wheelDepthName(row)} open" begin="r${row.step}.click" end="all.click"/>`,
+    '</g>',
+  ].join('')
+}
+
+// The rows as one picture text. startAt: the step (its number) the document shows first — one row of what came
+// before stays in view; null: the top. room: the box's height. isMoving: whether the step in progress moves.
+// The text holds nothing the app takes out of a picture (no script, no link, no image) and nothing that changes
+// by itself, so the same rows give the same text, letter for letter.
+export const stepBoxSource = (rows: readonly StepBoxRow[], opts: { startAt: number | null; room: number; isMoving: boolean }): string => {
+  const tops = rows.reduce<number[]>((list, row, i) => [...list, i === 0 ? 0 : (list[i - 1] ?? 0) + (rows[i - 1]?.height ?? 0)], [])
+  const total = Math.max(1, stepBoxHeight(rows))
+  const startRow = opts.startAt === null ? -1 : rows.findIndex(row => row.step === opts.startAt)
+  const startTop = startRow < 0 ? null : (tops[Math.max(0, startRow - 1)] ?? 0)
+  const depths = [...new Map(rows.map(row => [wheelDepthName(row), row.detailPx] as const)).entries()].sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : 1))
+  const moves = opts.isMoving && rows.some(row => row.tone === 'doing')
+  const ROW = '#all>.row'
+  const style = [
+    WHEEL_FRAME,
+    `body>svg{width:100%!important;height:${total}px!important}`,
+    startTop === null ? '' : wheelStart(`${startTop}px`, `${Math.max(1, Math.min(opts.room, total - startTop))}px`),
+    // every rule names the box's own rows from the list down (#all>.row>…): a proof picture nested in a detail keeps
+    // its own letters and colours
+    `${ROW}>text,${ROW}>.detail>text{font:13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;fill:#c9d1d9}`,
+    `${ROW}{cursor:pointer}${ROW}>.hit{fill:#8b949e;fill-opacity:0}${ROW}:hover>.hit{fill-opacity:.1}#all>.open>.hit{fill-opacity:.18}`,
+    WHEEL_STATES.map(state => `${ROW}>.s-${state}{fill:${NODE_COLOR[state] === NODE_COLOR.waiting ? '#8b949e' : NODE_COLOR[state]}}`).join(''),
+    `${ROW}>.lk{fill:#8b949e}${ROW}>.detail{display:none}#all>.open>.detail{display:inline}`,
+    `${ROW}>.detail>.panel{fill:#21262d;stroke:#8b949e;stroke-opacity:.4;width:calc(100% - 44px)}${ROW}>.detail>.dl{font-size:12px;white-space:pre}`,
+    ...depths.map(([name, px]) => `#all>.open.${name}~.row{transform:translateY(${px}px)}body>svg:has(#all>.open.${name}){height:${total + px}px!important}`),
+    moves
+      ? `@keyframes spread{from{transform:scale(1);opacity:.8}to{transform:scale(2);opacity:0}}${ROW}>.spread{transform-box:fill-box;transform-origin:center;animation:spread 1.6s ease-out infinite}@media (prefers-reduced-motion:reduce){${ROW}>.spread{animation:none;transform:scale(1.4);opacity:.5}}`
+      : '',
+    `@media (prefers-color-scheme:light){${ROW}>text,${ROW}>.detail>text{fill:#24292f}${ROW}>.lk{fill:#57606a}${ROW}>.detail>.panel{fill:#f6f8fa}${WHEEL_STATES.map(state => `${ROW}>.s-${state}{fill:${WHEEL_LIGHT[state]}}`).join('')}}`,
+  ].join('')
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="${total}"><style>${style}</style><g id="all">${rows.map((row, i) => stepBoxRow(row, tops[i] ?? 0, opts.isMoving)).join('')}</g></svg>`
+}
+
+// Whether a list is drawn as a wheel box: only in the desktop app (the terminal has no picture part, the editor
+// and the phone draw a picture as an image), only when the content is taller than the box, and only while the
+// picture text is one the app takes.
+export const wheelBoxFit = (one: { surface: string; hasSvg: boolean; contentPx: number; roomPx: number; sourceLength: number }): boolean =>
+  one.surface === 'desktop' && one.hasSvg && one.contentPx > one.roomPx && one.sourceLength <= WHEEL_SOURCE_LIMIT
+
+// The step whose card stands under the box: the one a person went to, else the step work stands at, else the first
+// step not done yet, else the last. Counted from 0; null for a plan without steps.
+export const proofStepOf = (picked: number | null, stages: readonly Stage[]): number | null => {
+  if (stages.length === 0) return null
+  if (picked !== null && Number.isInteger(picked) && picked >= 0 && picked < stages.length) return picked
+  const here = stages.findIndex(stage => stage.state === 'doing' || stage.state === 'blocked' || stage.state === 'yourTurn')
+  if (here >= 0) return here
+  const open = stages.findIndex(stage => stage.state !== 'done')
+
+  return open >= 0 ? open : stages.length - 1
+}
+
+// One step back or on: it stops at the first and at the last.
+export const shiftStep = (at: number, by: number, count: number): number => Math.min(Math.max(0, count - 1), Math.max(0, at + by))
+
+// Where a box of the review picture stands: the top of the first named box the picture holds (a rectangle's y, the
+// highest point of a diamond), in the picture's own units. An arrow's name is never where the picture starts.
+export const reviewNodeTop = (svg: string, names: readonly string[]): number | null => {
+  for (const name of names) {
+    if (!name.startsWith('n-') || !REVIEW_NAME.test(name)) continue
+    const at = svg.indexOf(`id="${name}"`)
+    if (at < 0) continue
+    const end = svg.indexOf('</g>', at)
+    const shape = svg.slice(at, end < 0 ? undefined : end).match(/<(rect|polygon)\b[^>]*class="shape"[^>]*>/)
+    if (!shape) continue
+    const y = shape[0].match(/\sy="([-\d.]+)"/)
+    if (shape[1] === 'rect' && y) return Number(y[1])
+    const points = (shape[0].match(/\spoints="([^"]*)"/)?.[1] ?? '').trim().split(/\s+/).map(pair => Number(pair.split(',')[1])).filter(value => Number.isFinite(value))
+    if (points.length > 0) return Math.min(...points)
+  }
+
+  return null
+}
+
+// How tall the pane draws a painted review picture: the height reviewPaint wrote (null when it could not size it).
+export const reviewHeightOf = (painted: string): number | null => {
+  const height = painted.match(/^<svg\b[^>]*>/)?.[0].match(/\sheight="([\d.]+)"/)?.[1]
+
+  return height === undefined ? null : Number(height)
+}
+
+// A width in cells as pixels, rounded down: how wide the pane's room is for a picture.
+export const pxOfCells = (cells: number): number => Math.floor(cells * CELL_PX)
+
+// How far above the box in view the document starts, in the picture's own units.
+const REVIEW_LEAD = 48
+
+// A painted review picture as a wheel box: its own document scrolls, the picture is drawn as wide as the pane lets
+// it (never wider than it was drawn for), and the document starts a little above the box in view (top: from
+// reviewNodeTop; null: the top). The colours the pane put in stay. null for a picture without a size.
+export const reviewBoxSource = (painted: string, opts: { top: number | null; width: number; room: number }): { source: string; height: number } | null => {
+  const open = painted.match(/^<svg\b[^>]*>/)?.[0]
+  const box = open?.match(/viewBox="\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)\s*"/)
+  if (!open || !box || !(Number(box[1]) > 0) || !(Number(box[2]) > 0)) return null
+  const drawn = Math.max(1, Math.min(Math.floor(opts.width), Math.round(Number(box[1]))))
+  const from = opts.top === null ? null : (Math.max(0, opts.top - REVIEW_LEAD) / Number(box[2])) * 100
+  const rules = [
+    WHEEL_FRAME,
+    `body>svg{width:${drawn}px!important;max-width:100%!important;height:auto!important;display:block;margin:0 auto!important}`,
+    from === null ? '' : wheelStart(`${from.toFixed(2)}%`, `min(${opts.room}px,${(100 - from).toFixed(2)}%)`),
+  ].join('')
+  const source = painted.includes('<style>') ? painted.replace('<style>', `<style>${rules}`) : `${open}<style>${rules}</style>${painted.slice(open.length)}`
+
+  return { source, height: opts.room }
+}

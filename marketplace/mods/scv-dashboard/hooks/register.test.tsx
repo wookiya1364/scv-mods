@@ -7268,12 +7268,14 @@ test('motion T10 (창) 단계 서른 개인 창을 움직임을 켜고 그려도
   engine(on, { a: plan({ title: 'p', status: 'in_progress', steps }) })
   await start($)
   await signal($, 1, 'done')
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // a pane tall enough to draw the thirty steps as rows of their own (a shorter one draws them as one wheel box)
+  const TALL = { ...PANE, surface: 'desktop', props: { ...PANE.props, scroll: { offset: 0, bodyRows: 200 } } } as const
+  const ui = await $.ui.mount(TALL)
   const median = async () => {
     const took: number[] = []
     for (let i = 0; i < 30; i += 1) {
       const from = performance.now()
-      await drawnText($)
+      await $.ui.render(TALL as never)
       took.push(performance.now() - from)
     }
 
@@ -15854,6 +15856,300 @@ test('fold F5 영어 · 일본어를 고르면 제목 줄 · 접은 줄 · 검�
   await ui.unmount()
   const ja = toLang(PACKS.japanese ?? null)
   expect(['상태', '검토', '에이전트', '만들기 전 — 흐름 그림', '6 / 10 단계 · 칸 11개 중 7개 지남', '1 일하는 중', '큰 화면으로 보기'].map(ja)).toEqual(['状態', 'レビュー', 'エージェント', '作る前 — フロー図', 'ステップ 6 / 10 · 11 個中 7 個通過', '1 作業中', '大きな画面で見る'])
+})
+
+// ── the wheel box: a long step flow and a tall review picture scroll inside a box of a fixed height ──
+
+// Forty steps: the ones before `at` are done, the step `at` is in progress (0: no marks at all).
+const LONG = (count = 40, at = 21, word = '단계') => Array.from({ length: count }, (_, i) => `${at > 0 && i + 1 < at ? '[x] ' : i + 1 === at ? '[~] ' : ''}${word} ${i + 1} — \`f${i + 1}\``)
+const longPlan = (over: { title?: string; steps?: string[] } = {}) => ({ a: plan({ title: over.title ?? '긴 계획', status: 'in_progress', steps: over.steps ?? LONG() }) })
+const wheelBoxes = (nodes: readonly Drawn[]) => nodes.filter(node => node.type === 'Svg' && String(node.props?.alt ?? '').startsWith('단계 흐름 상자'))
+const boxSource = (nodes: readonly Drawn[]) => String(wheelBoxes(nodes)[0]?.props?.source ?? '')
+const wheelLabels = (nodes: readonly Drawn[], prefix: string) => buttons(nodes, prefix).map(([, label]) => label)
+
+test('wheel T7 긴 계획은 데스크톱 앱에서 휠 상자 하나로 그려진다 — 높이는 창의 절반, 줄 단추 대신 상자 아래에 이전 · 단계 이름 · 다음', async ($, on) => {
+  engine(on, longPlan())
+  await start($)
+  const nodes = await drawnNodes($)
+  const box = wheelBoxes(nodes)
+  expect(box).toHaveLength(1)
+  expect(box[0]?.props?.alt).toBe('단계 흐름 상자 — 40단계')
+  expect([box[0]?.props?.isInteractive, box[0]?.props?.height, box[0]?.props?.width]).toEqual([true, 600, 4096])
+  // the list is inside the picture: every step's line, and the document starts one row above the step in progress
+  const source = boxSource(nodes)
+  for (const at of [1, 21, 40]) expect(source).toContain(`>${at}. 단계 ${at}`)
+  expect(source).toContain('overflow-y:auto!important')
+  expect(source).toContain('body>svg{width:100%!important;height:1760px!important}')
+  expect(source).toContain('top:836px;')
+  expect((source.match(/<set /g) ?? []).length).toBe(40)
+  expect(source.length).toBeLessThan(131_072)
+  // no row of its own outside the picture, and no step picture of the old look
+  expect(buttons(nodes, 'step-')).toEqual([])
+  expect(nodes.filter(node => node.type === 'Svg' && /^\d+단계 /.test(String(node.props?.alt ?? '')))).toEqual([])
+  // under the box: back · the step in view (closed) · next
+  expect(buttons(nodes, 'proof-').map(([key]) => key)).toEqual(['proof-prev', 'proof-toggle', 'proof-next'])
+  expect(wheelLabels(nodes, 'proof-')[0]).toBe('이전')
+  expect(wheelLabels(nodes, 'proof-')[1]).toMatch(/^▸ 21\. 단계 21/)
+  expect(wheelLabels(nodes, 'proof-')[2]).toBe('다음')
+  expect(keyed(nodes, 'Box', 'step-detail')).toEqual([])
+  // the lines that change by themselves stay outside the box
+  expect(textsOf(nodes).some(line => line.startsWith('완료 20 · '))).toBe(true)
+})
+
+test('wheel T8 짧은 계획과 데스크톱이 아닌 화면은 지금 모양 그대로다 — 줄마다 누르는 단추, 상자 없음', async ($, on) => {
+  engine(on, { a: plan({ title: '짧은 계획', status: 'in_progress', steps: LONG(5, 3) }), b: plan({ title: '긴 계획', status: 'in_progress', steps: LONG() }) })
+  await start($)
+  await drawnText($)
+  await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'a' } as never)
+  const short = await drawnNodes($)
+  expect(wheelBoxes(short)).toEqual([])
+  expect(buttons(short, 'step-')).toHaveLength(5)
+  expect(buttons(short, 'proof-')).toEqual([])
+  expect(short.filter(node => node.type === 'Svg' && /^\d+단계 /.test(String(node.props?.alt ?? '')))).toHaveLength(5)
+  // the long plan where the pane has no picture part of this kind: the terminal
+  await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'b' } as never)
+  const terminal = flatNodes(JSON.parse(JSON.stringify(await $.ui.render({ ...PANE, surface: 'terminal' } as never))))
+  expect(wheelBoxes(terminal)).toEqual([])
+  expect(buttons(terminal, 'step-')).toHaveLength(40)
+  expect(buttons(terminal, 'proof-')).toEqual([])
+  // and on the desktop the same plan is a box
+  expect(wheelBoxes(await drawnNodes($))).toHaveLength(1)
+})
+
+test('wheel T8b 상자보다 짧은 목록은 상자가 아니다 — 창이 크면 긴 계획도 지금 모양이고, 창이 작으면 짧은 계획도 상자다', async ($, on) => {
+  engine(on, longPlan({ steps: LONG(12, 3) }))
+  await start($)
+  const drawAt = async (bodyRows: number) => flatNodes(JSON.parse(JSON.stringify(await $.ui.render({ ...PANE, surface: 'desktop', props: { ...PANE.props, scroll: { offset: 0, bodyRows } } } as never))))
+  // twelve rows are 528 px: under the 600 of a pane of sixty lines, over the 300 of one of thirty
+  expect(wheelBoxes(await drawAt(60))).toEqual([])
+  expect(buttons(await drawAt(60), 'step-')).toHaveLength(12)
+  const small = wheelBoxes(await drawAt(30))
+  expect(small).toHaveLength(1)
+  expect(small[0]?.props?.height).toBe(300)
+})
+
+test('wheel T9 다시 그려도 상자의 그림 글이 글자까지 같다 — 시간이 흘러도 그대로, 단계의 상태가 바뀌면 달라진다', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_000_000 })
+  engine(on, longPlan(), undefined, {}, true)
+  await start($)
+  await doingWith($, 21)
+  const first = boxSource(await drawnNodes($))
+  expect(first.length).toBeGreaterThan(1000)
+  const later: string[] = []
+  for (const ms of [3_000, 30_000, 120_000]) {
+    await clock.advance(ms)
+    later.push(boxSource(await drawnNodes($)))
+  }
+  expect(later.filter(source => source !== first)).toEqual([])
+  await signal($, 21, 'done')
+  const moved = boxSource(await drawnNodes($))
+  expect(moved).not.toBe(first)
+  expect(moved.length).toBeGreaterThan(1000)
+})
+
+test('wheel T10 증거 칸 — 가운데를 누르면 지금 단계의 칸이 열리고, 이전 · 다음으로 넘긴다(처음과 끝에서 멈춤). 상자의 그림 글은 그대로다', async ($, on) => {
+  const { clock } = engine(on, longPlan({ steps: LONG(40, 0).map((step, i) => (i < 2 ? `[x] ${step}` : step)) }))
+  evidenceFiles(on, { '/work/shot.png': { base64: 'AA', mtimeMs: 1_500_000 } })
+  await start($)
+  await doingWith($, 3)
+  clock.at = 2_000_000
+  expect((await doneWith($, 3, { evidence: ['shot.png'] })).deny).toBeUndefined()
+  await doingWith($, 21)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const source = boxSource(await drawnNodes($))
+  const titleOf = (nodes: readonly Drawn[]) => textsOf(flatNodes(keyed(nodes, 'Box', 'step-detail')[0])).find(line => /^\d+\. /.test(line)) ?? ''
+  // closed at first; the middle button opens the step work stands at
+  expect(keyed(await drawnNodes($), 'Box', 'step-detail')).toEqual([])
+  await ui.press({ key: 'proof-toggle' })
+  const opened = await drawnNodes($)
+  expect(titleOf(opened)).toMatch(/^21\. /)
+  expect(wheelLabels(opened, 'proof-')[1]).toMatch(/^▾ 21\. /)
+  // back to the third step: its proof file has its button
+  for (let i = 0; i < 18; i += 1) await ui.press({ key: 'proof-prev' })
+  const third = await drawnNodes($)
+  expect(titleOf(third)).toMatch(/^3\. /)
+  expect(buttons(third, 'evidence-').filter(([key]) => /^evidence-\d+$/.test(key ?? ''))).toEqual([['evidence-0', '▸ shot.png 열기']])
+  // the ends hold
+  for (let i = 0; i < 5; i += 1) await ui.press({ key: 'proof-prev' })
+  expect(titleOf(await drawnNodes($))).toMatch(/^1\. /)
+  for (let i = 0; i < 45; i += 1) await ui.press({ key: 'proof-next' })
+  const last = await drawnNodes($)
+  expect(titleOf(last)).toMatch(/^40\. /)
+  // nothing of this changed the box: the same document stays, with its place and its open row
+  expect(boxSource(last)).toBe(source)
+  // the middle button closes the card again
+  await ui.press({ key: 'proof-toggle' })
+  expect(keyed(await drawnNodes($), 'Box', 'step-detail')).toEqual([])
+  expect(boxSource(await drawnNodes($))).toBe(source)
+  await ui.unmount()
+})
+
+test('wheel T10b 상자 안의 자세히에 단계 칸의 글이 있다 — 함수의 쓰임 · 증거 이름, 끝난 단계에는 이 단계에서 한 일. 진행 중인 단계에는 한 일이 없다', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_000_000 })
+  const files = { a: STEP_PLAN(['[x] ', '[~] ', '']) }
+  engine(on, files, undefined, {}, true, { 'INDEX.md': INDEX_MD, 'compare.md': COMPARE_MD })
+  on('tool.call', () => ({ result: {} }))
+  await start($)
+  await signal($, 2, 'doing')
+  await $.tool.call({ tool: 'Write', file_path: '/work/core/scripts/lib/step.sh', content: MADE_SH })
+  // a pane of twelve lines: the box is 120 px, three rows are more
+  const wordsOf = async () => {
+    const source = boxSource(flatNodes(JSON.parse(JSON.stringify(await $.ui.render({ ...PANE, surface: 'desktop', props: { ...PANE.props, scroll: { offset: 0, bodyRows: 12 } } } as never)))))
+
+    return [...source.matchAll(/<text class="dl"[^>]*>([^<]*)<\/text>/g)].map(found => (found[1] ?? '').trim()).join(' ')
+  }
+  const doing = await wordsOf()
+  expect(doing).toContain('scv_step_active_plan (고르기)')
+  expect(doing).toContain('scv_step_active_plan — 구현 중인 계획 이름 하나를 고른다')
+  expect(doing).not.toContain('새로 만듦')
+
+  files.a = STEP_PLAN(['[x] ', '[x] ', '[~] '])
+  await clock.advance(3000)
+  await signal($, 2, 'done')
+  await signal($, 3, 'doing')
+  await $.tool.call({ tool: 'Edit', file_path: '/work/core/hooks/on-turn.sh', old_string: 'x', new_string: 'line="$(scv_step_line "$(scv_step_active_plan "$p")" "$t")"\nscv_ver_lt "$a" "$b"' })
+  const done = await wordsOf()
+  // the two lists are kept apart: what the step made stands under 새로 만듦, and the empty list says so
+  expect(done).toContain('이 단계에서 한 일 새로 만듦 2 • scv_step_active_plan')
+  expect(done).toContain('• scv_step_line')
+  expect(done).toMatch(/• scv_step_line(?: — [^•]*?)? 가져다 씀 0 없음/)
+  // the step in progress used three functions: its row says nothing of it until it ends, so its text stays still
+  expect(done).not.toContain('가져다 씀 3')
+})
+
+test('wheel T19 끝난 단계의 SVG 증거 그림은 상자 안의 자세히에 그려진다 — 큰 파일 · 못 읽는 그림 · 사진은 상자 아래 칸에만 있다', async ($, on) => {
+  const { clock } = engine(on, longPlan({ steps: LONG(40, 0).map((step, i) => (i < 2 ? `[x] ${step}` : step)) }))
+  const chart = '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100" viewBox="0 0 400 100"><style>text{fill:#111}</style><rect id="bar" width="300" height="16"/><text x="8" y="60">새로 더한 글 2</text></svg>'
+  evidenceFiles(on, {
+    '/work/chart.svg': { text: chart, mtimeMs: 1_500_000 },
+    '/work/big.svg': { text: chart, mtimeMs: 1_500_000, size: 30_000 },
+    '/work/broken.svg': { text: '<svg viewBox="0 0 10 10"><g><rect/></svg>', mtimeMs: 1_500_000 },
+    '/work/shot.png': { base64: 'AA', mtimeMs: 1_500_000 },
+  })
+  await start($)
+  await doingWith($, 3)
+  clock.at = 2_000_000
+  expect((await doneWith($, 3, { evidence: ['chart.svg', 'big.svg', 'broken.svg', 'shot.png'] })).deny).toBeUndefined()
+  await doingWith($, 21)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const nodes = await drawnNodes($)
+  const source = boxSource(nodes)
+  // one picture, the chart: nested in the third row's detail with the mark of its step, its names and rules kept to itself
+  expect(source.match(/<svg class="proof /g)).toHaveLength(1)
+  expect(source).toMatch(/<svg class="proof p3-0" viewBox="0 0 400 100" preserveAspectRatio="xMinYMin meet" x="44" y="\d+" width="\d+" height="\d+"><style>\.p3-0\{text\{fill:#111\}\}<\/style><rect id="p3-0-bar" width="300" height="16"\/>/)
+  expect(source).toContain('새로 더한 글 2')
+  // the row says every proof file by name (the line is cut to the box's width), and opens as far as its lines and its picture
+  const detailWords = [...source.matchAll(/<text class="dl"[^>]*>([^<]*)<\/text>/g)].map(found => (found[1] ?? '').trim()).join(' ')
+  expect(detailWords).toContain('chart.svg · big.svg · broken.svg · shot.png')
+  expect(source).toMatch(/<g class="row d\d+p\d+" id="r3">/)
+  // nothing the app takes out of a picture
+  for (const gone of ['<image', 'base64', '<foreignObject', '<script']) expect(source).not.toContain(gone)
+  expect(wheelBoxes(nodes)).toHaveLength(1)
+  // a redraw gives the same text to the letter: the document keeps its place and its open row
+  expect(boxSource(await drawnNodes($))).toBe(source)
+  // the card under the box still has every file's button
+  await ui.press({ key: 'proof-toggle' })
+  for (let i = 0; i < 18; i += 1) await ui.press({ key: 'proof-prev' })
+  const third = await drawnNodes($)
+  expect(buttons(third, 'evidence-').filter(([key]) => /^evidence-\d+$/.test(key ?? '')).map(([, label]) => label)).toEqual(['▸ chart.svg 열기', '▸ big.svg 열기', '▸ broken.svg 열기', '▸ shot.png 열기'])
+  expect(boxSource(third)).toBe(source)
+  await ui.unmount()
+})
+
+test('wheel T11 매달린 조각은 상자 아래에 그려지고, 상자 안의 그 줄에는 멈춘 상태 글이 있다', async ($, on) => {
+  const paused = withNote(withHead(plan({ title: '긴 계획', status: 'paused', steps: LONG() }), { paused_by: 'b', resume_at: '21' }), PAUSE_NOTE.replace('3단계부터', '21단계부터'))
+  engine(on, { a: paused, b: REFUND_FIRST() })
+  await start($)
+  await drawnText($)
+  await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'a' } as never)
+  const nodes = await drawnNodes($)
+  expect(wheelBoxes(nodes)).toHaveLength(1)
+  expect(boxSource(nodes)).toContain('멈춤 — 먼저 하는 계획이 끝나면 여기서 재개')
+  // the box of the plan done first: as it is drawn today, after the wheel box
+  const hung = keyed(nodes, 'Box', 'detour-box')
+  expect(hung).toHaveLength(1)
+  expect(buttons(flatNodes(hung[0]), 'detour-').map(([key]) => key)).toEqual(['detour-plan', 'detour-step-1', 'detour-step-2', 'detour-step-3'])
+  expect(nodes.indexOf(hung[0] as Drawn)).toBeGreaterThan(nodes.indexOf(wheelBoxes(nodes)[0] as Drawn))
+})
+
+const tallNode = (i: number) =>
+  i % 5 === 1
+    ? `<g class="node k-decision" id="n-s${i}"><polygon class="shape" points="102,${40 + i * 110} 184,${74 + i * 110} 102,${108 + i * 110} 20,${74 + i * 110}"/><text x="102" y="${78 + i * 110}">칸 ${i}?</text></g>`
+    : `<g class="node k-step" id="n-s${i}"><rect class="shape" x="28" y="${40 + i * 110}" width="148" height="48" rx="6"/><text x="102" y="${68 + i * 110}">칸 ${i}</text></g>`
+const TALL_SVG = `<svg viewBox="0 0 600 2400" role="img" aria-label="긴 흐름">\n${Array.from({ length: 20 }, (_, i) => tallNode(i)).join('\n')}\n</svg>`
+const TALL_BOXES = JSON.stringify({ title: '긴 흐름', nodes: Array.from({ length: 20 }, (_, i) => ({ id: `s${i}`, label: `칸 ${i}`, kind: i % 5 === 1 ? 'decision' : 'step' })), edges: [] })
+const TALL_TRACE = [0, 6, 12, 18].map((box, i) => JSON.stringify({ label: `S${i + 1}`, cmd: 'true', exit: 0, nodes: [`s${box}`], ok: true, out: '' })).join('\n')
+
+test('wheel T12 검토 그림 — 길면 높이가 정해진 휠 상자이고 지금 칸의 자리에서 시작한다. 짧으면 지금 모양이다', async ($, on) => {
+  const kit = reviewPlanKit(on, { trace: TALL_TRACE })
+  kit.extra['scv/promote/a/evidence/flow.html'] = FLOW_HTML.replace(FLOW_SVG, TALL_SVG)
+  kit.extra['scv/promote/a/FLOW.json'] = TALL_BOXES
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const first = reviewPicture(await drawnNodes($))
+  expect(first?.props?.alt).toBe('흐름 그림 1 / 4')
+  expect([first?.props?.isInteractive, first?.props?.height, first?.props?.width]).toEqual([true, 600, 4096])
+  const source = String(first?.props?.source)
+  expect(source).toContain('overflow-y:auto!important')
+  // drawn as wide as the pane's room: (60 − 6) cells of 8.6 px
+  expect(source).toContain('body>svg{width:464px!important;max-width:100%!important;height:auto!important')
+  expect(source).toContain('#n-s0 .shape')
+  // the first box stands at the very top: the document starts there
+  expect(source).toContain('top:0.00%;')
+  await ui.press({ key: 'review-next' })
+  expect(String(reviewPicture(await drawnNodes($))?.props?.source)).toContain('top:27.17%;')
+  await ui.press({ key: 'review-next' })
+  await ui.press({ key: 'review-next' })
+  const last = reviewPicture(await drawnNodes($))
+  expect(last?.props?.alt).toBe('흐름 그림 4 / 4')
+  expect(String(last?.props?.source)).toContain('top:82.17%;')
+  expect(last?.props?.height).toBe(600)
+  // the buttons of the card are as they were
+  expect(buttons(await drawnNodes($), 'review-').map(([key]) => key)).toEqual(expect.arrayContaining(['review-prev', 'review-next', 'review-play']))
+  await ui.unmount()
+})
+
+test('wheel T12b 짧은 검토 그림과 터미널의 검토 칸은 지금 모양 그대로다', async ($, on) => {
+  reviewPlanKit(on, { trace: FLOW_TRACE })
+  await start($)
+  const picture = reviewPicture(await drawnNodes($))
+  expect(picture?.props?.alt).toBe('흐름 그림 1 / 3')
+  expect([picture?.props?.isInteractive, picture?.props?.height, picture?.props?.width]).toEqual([undefined, undefined, undefined])
+  expect(String(picture?.props?.source)).not.toContain('overflow-y')
+})
+
+test('wheel T13 기어 칸은 그대로다 — 긴 계획이 상자로 그려지는 창에서도 기어는 줄마다 단추이고 상자가 없다', async ($, on) => {
+  const kit = engine(on, longPlan())
+  withProject(kit)
+  await start($)
+  const nodes = await drawnNodes($)
+  expect(wheelBoxes(nodes)).toHaveLength(1)
+  expect(buttons(nodes, 'gear-open-').map(([key]) => key)).toEqual(['gear-open-group-subjects', 'gear-open-make-list', 'gear-open-release-ci'])
+  expect(nodes.filter(node => node.type === 'Svg' && node.props?.isInteractive === true && node.props?.height !== undefined)).toHaveLength(1)
+})
+
+test('wheel T14 영어 · 일본어를 고르면 새 단추와 상자 안의 글에 한글이 남지 않는다 — 단계 이름은 적힌 그대로', async ($, on) => {
+  const kit = engine(on, longPlan({ title: 'Long plan', steps: LONG(40, 21, 'step') }))
+  withProject(kit, { settings: '{"SCV_LANG":"english"}', index: EN_INDEX })
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const nodes = await drawnNodes($)
+  expect(wheelBoxes(nodes)).toEqual([])
+  const english = nodes.filter(node => node.type === 'Svg' && String(node.props?.alt ?? '').startsWith('Step flow box'))
+  expect(english).toHaveLength(1)
+  expect(english[0]?.props?.alt).toBe('Step flow box — 40 steps')
+  const source = String(english[0]?.props?.source)
+  expect(source).toContain('>21. step 21')
+  expect(source.match(/[가-힣]+/g)).toBeNull()
+  for (const said of ['>Done<', '>Waiting<', 'What it does — ', 'Status — ']) expect(source).toContain(said)
+  expect(wheelLabels(nodes, 'proof-').map(label => (label ?? '').replace(/ step 21.*$/, ''))).toEqual(['Back', '▸ 21.', 'Next'])
+  await ui.unmount()
+  const en = toLang(PACKS.english ?? null)
+  const ja = toLang(PACKS.japanese ?? null)
+  for (const said of ['단계 흐름 상자 — 40단계', '하는 일', '상태', '메모', '증거', '이전', '다음']) {
+    expect(en(said)).not.toMatch(/[가-힣]/)
+    expect(ja(said)).not.toMatch(/[가-힣]/)
+  }
 })
 
 // The pane's rows as one text each: a button in [ ] (● before a pressed one), a link with its address, a picture by

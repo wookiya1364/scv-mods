@@ -707,6 +707,8 @@ export const WORDS: Readonly<Record<string, readonly [english: string, japanese:
   '{#0} / {#1} 단계 · 칸 {#2}개 중 {#3}개 지남': ['step {0} / {1} · {3} of {2} boxes passed', 'ステップ {0} / {1} · {2} 個中 {3} 個通過'],
   이전: ['Back', '前へ'],
   다음: ['Next', '次へ'],
+  '단계 흐름 상자 — {#0}단계': ['Step flow box — {0} steps', 'ステップの流れのボックス — {0}ステップ'],
+  메모: ['Note', 'メモ'],
   재생: ['Play', '再生'],
   '큰 화면': ['Large view', '大きな画面'],
   '큰 화면으로 보기': ['Open the large view', '大きな画面で見る'],
