@@ -158,6 +158,7 @@ import {
   firstClause,
   functionBullet,
   usedNames,
+  isParenCallPath,
   writtenCode,
   archivedAtOf,
   nextStarted,
@@ -2266,8 +2267,8 @@ const evidencePicture = async ($: Api, full: string, size: number, width?: numbe
 }
 
 // What a step's writing made and called, kept with the step: functions under a marker are made; known functions (the
-// dictionary's, and those the plan's other steps made) it names are used.
-const noteFunctions = async ($: Api, slug: string, step: number, code: string) => {
+// dictionary's, and those the plan's other steps made) it calls are used — the file's name says how its language calls.
+const noteFunctions = async ($: Api, slug: string, step: number, code: string, path: string) => {
   const marked = extractMarked(code)
   if (marked.length === 0 && !code.trim()) return
   const shot = await read($, snapshot)
@@ -2277,7 +2278,7 @@ const noteFunctions = async ($: Api, slug: string, step: number, code: string) =
     .filter(([key]) => key.startsWith(`${slug}#`) && key !== `${slug}#${step}`)
     .flatMap(([, found]) => found.made.map(one => one.name))
   const known = [...Object.keys(shot.catalog ?? {}), ...earlier]
-  const used = usedNames(code, known, made.map(one => one.name))
+  const used = usedNames(code, known, made.map(one => one.name), shot.catalog ?? {}, isParenCallPath(path))
   if (made.length === 0 && used.length === 0) return
   const next = recordFunctions(log, `${slug}#${step}`, { made, used })
   await update($, stepFunctions, () => next)
@@ -3980,7 +3981,7 @@ export const register: Register = on => {
       const entry = { tool: e.tool, target: describeTool(e.tool, input), at }
       await update($, stepLog, log => logWork(log, `${working.plan}#${working.step - 1}`, entry))
       const code = writtenCode(e.tool, input)
-      if (code !== null) await noteFunctions($, working.plan, working.step - 1, code)
+      if (code !== null) await noteFunctions($, working.plan, working.step - 1, code, typeof input.file_path === 'string' ? input.file_path : '')
     }
     if (e.tool === 'AskUserQuestion') {
       const question = describeTool(e.tool, input) || '질문'

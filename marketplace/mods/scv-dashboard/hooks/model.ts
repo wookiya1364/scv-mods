@@ -436,8 +436,17 @@ export const describeRole = (step: PipelineStep) => {
 // ── step functions: what a step builds and did, said with the project's pure-function dictionary ──
 // The rules are SCV core's (contracts/purity.md, scripts/lib/pure-catalog.sh), so the pane and the dictionary agree.
 
+const patternText = (name: string) => name.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')
+
+// The types a dictionary example calls a function on: "Point::new(1, 2)" and "List.of(1)" give Point and List. A lower-case
+// lead (a module: "text::tidy(…)") is no owner — such a function is also called bare after an import.
+export const ownersInExample = (example: string, name: string): string[] => [
+  ...new Set([...example.matchAll(new RegExp(`(^|[^A-Za-z0-9_])([A-Z][A-Za-z0-9_]*)\\s*(?:::|\\.)\\s*${patternText(name)}(?![A-Za-z0-9_])`, 'g'))].map(found => found[2] ?? '')),
+]
+
 // The dictionary files (scv/core/catalog/pure/<kind>.md) as one table: each "### name" with its "- 역할:" line, and the
-// kind from the file's title "# <kind> — …". The contents file (INDEX.md) has no entries and adds nothing.
+// kind from the file's title "# <kind> — …". The contents file (INDEX.md) has no entries and adds nothing. A name whose
+// example calls it on a type keeps that type as its owner; entries of one name gather their owners.
 export const parseCatalog = (texts: readonly string[]): Catalog => {
   const catalog: Catalog = {}
   for (const text of texts) {
@@ -447,12 +456,17 @@ export const parseCatalog = (texts: readonly string[]): Catalog => {
       const head = line.match(/^###\s+(\S+)/)?.[1]
       if (head) {
         name = head
-        catalog[name] = { role: '', kind }
+        const owners = catalog[name]?.owners
+        catalog[name] = { role: '', kind, ...(owners ? { owners } : {}) }
         continue
       }
       const role = line.match(/^-\s*역할:\s*(.+)$/)?.[1]?.trim()
       const entry = catalog[name]
       if (role && entry) catalog[name] = { ...entry, role }
+      const example = line.match(/^-\s*예:\s*(.+)$/)?.[1]
+      const shown = catalog[name]
+      const owners = example && shown ? [...new Set([...(shown.owners ?? []), ...ownersInExample(example, name)])] : []
+      if (owners.length > 0 && shown) catalog[name] = { ...shown, owners }
     }
   }
 
@@ -530,9 +544,35 @@ export const definedFromCatalog = (text: string, catalog: Catalog): MadeFunction
 
 const wordPattern = (name: string) => new RegExp(`(^|[^A-Za-z0-9_])${name.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')}($|[^A-Za-z0-9_])`)
 
-// The known functions a piece of writing calls: each known name standing as a whole word, other than those it defines.
-export const usedNames = (text: string, known: readonly string[], defined: readonly string[]) =>
-  [...new Set(known)].filter(name => name && !defined.includes(name) && wordPattern(name).test(text))
+// Names a language itself writes all the time ("new Map()", "import … from"): as a function's name they count only when called.
+const LANGUAGE_WORDS = new Set(
+  'new from of in as is type get set use with match move ref default static end then not and or do let var fn def mod self super yield await async delete void try case loop where impl dyn pub'.split(' '),
+)
+
+// Whether a file's language calls a function as "name(…)". Only languages known to do so: in any other file (a shell
+// script, a file with no ending) a call has no parenthesis, so a name there counts as a whole word.
+export const isParenCallPath = (path: string): boolean => /\.(ts|tsx|js|jsx|mjs|cjs|rs|py|go|java|kt|swift|c|h|cc|cpp|hpp|cs|php|dart|scala|lua|zig|vue|svelte)$/i.test(path)
+
+// A call's opening after the name: an optional type list ("name<T>(", "name::<T>("), then the parenthesis.
+const CALL_OPEN = '\\s*(?:(?:::)?<[^<>()]*>)?\\s*\\('
+
+// Whether a piece of writing calls a known function. One the dictionary shows on a type ("Point::new") is called only
+// with one of its types, so "Vec::new()" is not it. A name the language writes itself is called only as "name(", not as
+// another thing's member. In a file whose language calls with a parenthesis, any other name is called only as "name(" —
+// a field, a variable or an import of the same name is not a call. Elsewhere a name is called where it stands as a
+// whole word: a shell call has no parenthesis.
+export const callsKnown = (text: string, name: string, owners: readonly string[], isParenCall = false): boolean => {
+  const n = patternText(name)
+  if (owners.length > 0) return owners.some(owner => new RegExp(`(^|[^A-Za-z0-9_])${patternText(owner)}\\s*(?:::|\\.)\\s*${n}(?![A-Za-z0-9_])`).test(text))
+  if (LANGUAGE_WORDS.has(name)) return new RegExp(`(^|[^A-Za-z0-9_.:])${n}${CALL_OPEN}`).test(text)
+  if (isParenCall) return new RegExp(`(^|[^A-Za-z0-9_])${n}${CALL_OPEN}`).test(text)
+
+  return wordPattern(name).test(text)
+}
+
+// The known functions a piece of writing calls (callsKnown), other than those it defines.
+export const usedNames = (text: string, known: readonly string[], defined: readonly string[], catalog: Catalog = {}, isParenCall = false) =>
+  [...new Set(known)].filter(name => name && !defined.includes(name) && callsKnown(text, name, catalog[name]?.owners ?? [], isParenCall))
 
 // A step's functions with one more piece of writing taken in: a function written again keeps its newest comment,
 // and one this step made is not also counted as used.
