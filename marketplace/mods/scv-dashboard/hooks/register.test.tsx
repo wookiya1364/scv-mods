@@ -15884,27 +15884,34 @@ test('wheel T7 긴 계획은 데스크톱 앱에서 그림 하나로 그려진�
   const source = boxSource(nodes)
   for (const at of [1, 21, 40]) expect(source).toContain(`>${at}. 단계 ${at}`)
   expect(source).toContain('overflow-y:auto!important')
-  // the picture: the list's window (half of the pane's sixty lines), a gap, the step card — as tall as the plan's
-  // tallest card, never taller than the window
+  // the picture: of the pane's sixty lines it has forty at most (800). The list's window keeps 260 at least, a gap,
+  // and the most a card takes — the plan's tallest card here
   const height = Number(box[0]?.props?.height)
-  const card = height - 608
-  expect(source).toContain('</style><svg class="lw" x="0" y="0" width="100%" height="600"><g id="all">')
-  expect(card).toBeGreaterThanOrEqual(40)
-  expect(card).toBeLessThanOrEqual(600)
+  const most = height - 268
+  expect(most).toBeGreaterThanOrEqual(40)
+  expect(most).toBeLessThanOrEqual(532)
+  // the card that shows first (the step in progress) takes what it says and the list's window the rest: the
+  // window, the gap and the card are the whole picture
+  const [, window = '', whole = ''] = /html\{timeline-scope:--cd;--w:(\d+)px;--c:(\d+)px\}/.exec(source) ?? []
+  expect(Number(window) + 8 + Math.min(Number(whole), most)).toBe(height)
+  expect(source).toContain(`</style><clipPath id="lw"><rect x="0" y="0" width="100%" height="${window}"/></clipPath><g clip-path="url(#lw)"><g id="all">`)
   // the document is taller than the picture by what the list (40 rows of 44 px) has more than its window. The
-  // picture is held to the frame, and the one move tied to the wheel is the list's rows
-  expect(source).toContain(`body{height:${height + 1160}px!important}`)
+  // picture is held to the frame; the list's rows are tied to the document's scroll, a card's lines to the scroll
+  // of the place over the card
+  expect(source).toContain(`body{height:calc(${height}px + max(0px,1760px - var(--w)))!important}`)
   expect(source).toContain(`body>svg{position:fixed!important;left:0!important;top:0!important;width:100%!important;height:${height}px!important}`)
-  expect(source).toContain('@keyframes roll{to{transform:translateY(-1160px)}}')
-  expect((source.match(/animation-timeline/g) ?? []).length).toBe(1)
+  expect(source).toContain('@keyframes roll{to{transform:translateY(min(0px,var(--w) - 1760px))}}')
+  expect((source.match(/animation-timeline/g) ?? []).length).toBe(2)
   expect(source).not.toContain('pin')
   expect(source).toContain('top:836px;')
   // one press rule a row and one a card: a pressed row shows its step in the card, and opens nothing in the list
   expect((source.match(/<set /g) ?? []).length).toBe(80)
   expect((source.match(/<g class="cd[^"]*" id="c\d+">/g) ?? []).length).toBe(40)
   expect(source).not.toMatch(/~\.row\{transform/)
-  // every card begins under the list's window
-  expect((source.match(/<rect class="bg" rx="8" y="608\.5" /g) ?? []).length).toBe(40)
+  // every card ends where the picture ends: under a shorter card the list's window is taller, and no room is empty
+  const edges = [...source.matchAll(/<rect class="bg" rx="8" y="(\d+)\.5" height="(\d+)" /g)].map(found => Number(found[1]) + Number(found[2]) + 1)
+  expect(edges).toHaveLength(40)
+  expect(edges.filter(end => end !== height)).toEqual([])
   // with no row pressed the card is the step work stands at: its title says the step and its state, its lines
   // what the step does
   expect(source).toContain('<g class="cd now" id="c21">')
@@ -15976,11 +15983,12 @@ test('wheel T8b 상자보다 짧은 목록은 상자가 아니다 — 창이 크
   expect(buttons(await drawAt(60), 'step-')).toHaveLength(12)
   const small = wheelBoxes(await drawAt(30))
   expect(small).toHaveLength(1)
-  // the list's window is half of the pane's thirty lines; the picture is the window, a gap and the step card
-  expect(String(small[0]?.props?.source)).toContain('<svg class="lw" x="0" y="0" width="100%" height="300">')
-  expect(Number(small[0]?.props?.height)).toBeGreaterThanOrEqual(348)
-  expect(Number(small[0]?.props?.height)).toBeLessThanOrEqual(608)
-  expect(String(small[0]?.props?.source)).toContain('@keyframes roll{to{transform:translateY(-228px)}}')
+  // the picture has twenty of the pane's thirty lines at most (400): the list's least window (120), a gap and the
+  // most a card takes
+  expect(String(small[0]?.props?.source)).toContain('<clipPath id="lw"><rect x="0" y="0" width="100%" height="')
+  expect(Number(small[0]?.props?.height)).toBeGreaterThanOrEqual(168)
+  expect(Number(small[0]?.props?.height)).toBeLessThanOrEqual(400)
+  expect(String(small[0]?.props?.source)).toContain('@keyframes roll{to{transform:translateY(min(0px,var(--w) - 528px))}}')
 })
 
 test('wheel T9 다시 그려도 상자의 그림 글이 글자까지 같다 — 시간이 흘러도 그대로, 단계의 상태가 바뀌면 달라진다', async ($, on) => {

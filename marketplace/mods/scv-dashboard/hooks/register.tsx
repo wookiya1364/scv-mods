@@ -446,7 +446,6 @@ import {
   stepBoxLean,
   stepBoxPlain,
   stepCardLines,
-  stepCardTallest,
   stepFrameOf,
   isBoxPicture,
   proofPictureOf,
@@ -5973,8 +5972,10 @@ export const register: Register = on => {
           }
         })
     const boxRowsOf = (steps: readonly StepBoxStep[]) => stepBoxRows(steps, Math.max(10, flowRoom - 5))
-    // The picture's sizes: the list's window is a wheel box, the card under it is as tall as the plan's tallest card.
-    const boxFrameOf = (rows: ReturnType<typeof stepBoxRows>) => stepFrameOf(paneRows, stepCardTallest(rows))
+    // The picture's sizes: one height for the list's window and the card under it — the card takes what it says,
+    // the window the rest. A list no longer than a wheel box (half of the pane's lines) is not a picture.
+    const boxFrameOf = (rows: ReturnType<typeof stepBoxRows>) => stepFrameOf(paneRows, rows)
+    const boxLeast = wheelRoomOf(paneRows)
     const fullRows = boxRowsOf(boxSteps)
     // The step the list shows first, and whose card stands under it until a person presses another row: the step
     // work stands at, else the first step not done yet.
@@ -5982,7 +5983,7 @@ export const register: Register = on => {
     const boxSourceOf = (rows: ReturnType<typeof stepBoxRows>) => {
       const frame = boxFrameOf(rows)
 
-      return canBox && stepBoxHeight(rows) > frame.list
+      return canBox && stepBoxHeight(rows) > boxLeast
         ? stepBoxSource(rows, { startAt: boxStart === null ? null : boxStart + 1, room: frame.list, card: frame.card, isMoving })
         : ''
     }
@@ -5994,7 +5995,7 @@ export const register: Register = on => {
     const boxRows = plainText.length > WHEEL_SOURCE_LIMIT ? boxRowsOf(boxSteps.map(stepBoxLean)) : plainRows
     const boxText = boxRows === plainRows ? plainText : boxSourceOf(boxRows)
     const boxFrame = boxFrameOf(boxRows)
-    const isBoxed = boxText !== '' && wheelBoxFit({ surface: e.surface, hasSvg: Boolean(Svg), contentPx: stepBoxHeight(boxRows), roomPx: boxFrame.list, sourceLength: boxText.length })
+    const isBoxed = boxText !== '' && wheelBoxFit({ surface: e.surface, hasSvg: Boolean(Svg), contentPx: stepBoxHeight(boxRows), roomPx: boxLeast, sourceLength: boxText.length })
     // What the picture cannot hold stands under it. The finished steps' proof files — photos and the buttons that
     // open a file — are behind one line a person opens; the files are read only while it is open.
     const boxProofs = !isBoxed
