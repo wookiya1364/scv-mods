@@ -25,7 +25,8 @@ source "$R"
 cat > "$W/bin/claude" <<'FC'
 #!/usr/bin/env bash
 case "$1 $2" in
-  "plugin test") echo " 1 pass"; echo " 0 fail"; exit "${FAKE_TEST_EXIT:-0}" ;;
+  "plugin test") [[ "${FAKE_TEST_EXIT:-0}" != 0 ]] && { echo "error: expect(received).toBe(expected)"; echo "(fail) 가짜 시험 T1 [1.00ms]"; for i in 1 2 3 4 5 6 7 8; do echo "(pass) 뒤 시험 $i"; done; }
+                 echo " 1 pass"; echo " 0 fail"; exit "${FAKE_TEST_EXIT:-0}" ;;
   "plugin validate") [[ -n "${FAKE_VALIDATE_EXIT:-}" ]] && { echo "✘ Validation failed (fake)"; exit "$FAKE_VALIDATE_EXIT"; } ;;
   "plugin tag") [[ -n "${FAKE_TAG_EXIT:-}" ]] && { echo "✘ tag failed (fake)"; exit "$FAKE_TAG_EXIT"; } ;;
 esac
@@ -182,6 +183,10 @@ echo "── [T7] 시험 · 검사 · 태그가 틀리면 아무것도 남기지
 d="$(fixture t7a)"; h="$(git -C "$d" rev-parse HEAD)"
 o="$(FAKE_TEST_EXIT=1 run "$d" demo 0.1.0)"
 has "$o" "STEP: test fail" && has "$o" "RESULT: failed test" && ok "시험 실패 → 멈춤" || fail "시험 실패: $o"
+has "$o" "  | (fail) 가짜 시험 T1" && has "$o" "  | error: expect(received).toBe(expected)" && ok "실패한 시험의 이름과 까닭이 보임 (끝 6줄 밖이어도)" || fail "실패한 시험이 안 보임: $o"
+ft="$(failed_tests $'(pass) a\nerror: 틀림\n(fail) T1 이름\n(pass) b\n(fail) T2 이름\n 1 pass\n 2 fail')"
+[[ "$ft" == $'(pass) a\nerror: 틀림\n(fail) T1 이름\n(fail) T2 이름' ]] && ok "failed_tests: 첫 실패와 그 앞 줄, 뒤의 실패 줄" || fail "failed_tests: $ft"
+[[ -z "$(failed_tests $'(pass) a\n 1 pass\n 0 fail')" ]] && ok "failed_tests: 실패가 없으면 아무것도 내지 않음" || fail "failed_tests: 실패 없는데 무언가 냄"
 has "$o" "STEP: write-version" && fail "시험 실패 뒤에 버전을 적음" || ok "버전 적기 전에 멈춤"
 untouched "$d" "$h" && ok "그대로 (시험 실패)" || fail "시험 실패 뒤 무언가 남음"
 d="$(fixture t7b)"; h="$(git -C "$d" rev-parse HEAD)"

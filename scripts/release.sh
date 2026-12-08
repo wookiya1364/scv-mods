@@ -171,6 +171,16 @@ undo_local() {
   return 0
 }
 
+# failed_tests <시험 출력> — 실패한 시험을 낸다 (순수): 첫 실패 줄과 그 앞 25줄(틀린 까닭), 그 뒤의 실패 줄 9개까지.
+# 실패 줄이 없으면 아무것도 내지 않는다. 끝 6줄만으로는 어느 시험이 틀렸는지 보이지 않는다.
+failed_tests() {
+  local out=$1 first
+  first="$(grep -n -m 1 '(fail)' <<<"$out" | cut -d: -f1)"
+  [[ -n "$first" ]] || return 0
+  sed -n "$(( first > 25 ? first - 25 : 1 )),${first}p" <<<"$out"
+  grep '(fail)' <<<"$out" | sed -n '2,10p'
+}
+
 # run_steps <mod> <version> <dir> <tag> <head> <steps> — 할 일을 차례로 하고, 틀리면 되돌리고 멈춘다
 run_steps() {
   local mod=$1 ver=$2 dir=$3 tag=$4 head=$5 steps=$6
@@ -194,6 +204,7 @@ run_steps() {
     esac
     if [[ $rc -eq 0 ]]; then echo "STEP: $step ok${detail:+ ($detail)}"; continue; fi
     echo "STEP: $step fail"
+    [[ "$step" == test ]] && failed_tests "$out" | sed 's/^/  | /'
     printf '%s\n' "$out" | tail -n 6 | sed 's/^/  | /'
     if [[ "$step" == push ]]; then
       echo "RESULT: failed push"
