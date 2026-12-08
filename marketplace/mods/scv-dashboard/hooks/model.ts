@@ -6213,6 +6213,17 @@ const WHEEL_ROW_PX = 44
 // The box's height: half of the lines the pane shows (a line is 20 px), six lines at least.
 export const wheelRoomOf = (bodyRows: number): number => Math.max(WHEEL_MIN_LINES, Math.floor((Number.isFinite(bodyRows) ? bodyRows : 0) / 2)) * WHEEL_LINE_PX
 
+const STEP_FRAME_MIN_LINES = 14
+const STEP_CARD_MIN_LINES = 8
+// The step flow's box and the step card inside it. The box holds the list and, under the list, the card of the
+// pressed step — so it is taller than a plain wheel box: two thirds of the lines the pane shows, fourteen at least.
+// The card takes 45% of the box's lines, eight at least; the list rolls in the rest.
+export const stepFrameOf = (bodyRows: number): { room: number; card: number } => {
+  const lines = Math.max(STEP_FRAME_MIN_LINES, Math.floor(((Number.isFinite(bodyRows) ? bodyRows : 0) * 2) / 3))
+
+  return { room: lines * WHEEL_LINE_PX, card: Math.max(STEP_CARD_MIN_LINES, Math.floor((lines * 9) / 20)) * WHEEL_LINE_PX }
+}
+
 // One word cut into pieces that fit a width, a letter at least on each.
 const cutToCells = (word: string, cells: number): string[] => {
   const parts: string[] = []
@@ -6254,10 +6265,10 @@ export const wrapToCells = (text: string, cells: number): string[] => {
 }
 
 // A step as the box draws it. word: the state line as the flow says it. look: what a person is to look at ('' for
-// none). does · state · note · proofs: the detail a press opens. step: its number when it is not its place in the list.
-// doesMore · proofMore · did: more lines of the detail, as the step's card says them — under what it does (what each
-// function is for), under the proof (what the proof says), and last (what the step made and used). A line's leading
-// spaces are its indent and stay.
+// none). does · state · note · proofs: what the step's card under the list says when the row is pressed. step: its
+// number when it is not its place in the list. doesMore · proofMore · did: more lines of the card — under what it does
+// (what each function is for), under the proof (what the proof says), and last (what the step made and used). A
+// line's leading spaces are its indent and stay.
 export type StepBoxStep = {
   name: string
   shown: StageState
@@ -6283,14 +6294,16 @@ const wrapIndented = (line: string, cells: number): string[] => {
 // A proof picture as the box draws it: an SVG file's own shapes, nested in the box's picture. head: the attributes of
 // its outer tag but for place and size. ratio: height over width.
 export type ProofPicture = { head: string; inner: string; ratio: number }
-// detail: the detail's lines. pictures: the proof pictures drawn after the first picturesAt lines, each with the size
-// it is drawn at. detailPx: how tall the open detail is.
+// title · detail: the lines of the step's card — its title (number, name, state), then what it does, its note, its
+// proof and what it did. pictures: the proof pictures drawn after the first picturesAt lines of the detail, each with
+// the size it is drawn at. detailPx: how tall the card's content is.
 export type StepBoxRow = {
   step: number
   lines: string[]
   tone: StageState
   word: string
   look: string[]
+  title: string[]
   detail: string[]
   pictures: (ProofPicture & { width: number; height: number })[]
   picturesAt: number
@@ -6299,21 +6312,22 @@ export type StepBoxRow = {
   next: StageState | null
   height: number
 }
-export type StepBoxHeads = { does: string; state: string; note: string; proof: string }
-export const STEP_BOX_HEADS: StepBoxHeads = { does: '하는 일', state: '상태', note: '메모', proof: '증거' }
+export type StepBoxHeads = { does: string; note: string; proof: string }
+export const STEP_BOX_HEADS: StepBoxHeads = { does: '하는 일', note: '메모', proof: '증거' }
 
-// The steps as the rows of the box: the number and the name cut into lines, the state line, and the detail's lines.
-// A row with one name line is as tall as a row of the flow today (44 px); every line more adds a line's height.
+// The steps as the rows of the box: the number and the name cut into lines, the state line, and the lines of the
+// step's card. A row with one name line is as tall as a row of the flow today (44 px); every line more adds a line's
+// height. The card's title says the state, so the card's lines do not say it again.
 export const stepBoxRows = (steps: readonly StepBoxStep[], cells: number, heads: StepBoxHeads = STEP_BOX_HEADS): StepBoxRow[] =>
   steps.map((step, i) => {
     const number = step.step ?? i + 1
     const lines = wrapToCells(`${number}. ${step.name}`, cells)
     const look = step.look === '' ? [] : wrapToCells(step.look, cells)
     const cut = (list: readonly string[]) => list.flatMap(line => wrapIndented(line, Math.max(1, cells - 2)))
+    const title = wrapToCells(`${number}. ${step.name} — ${step.state}`, Math.max(1, cells - 2))
     const before = cut([
       `${heads.does} — ${step.does}`,
       ...(step.doesMore ?? []),
-      `${heads.state} — ${step.state}`,
       ...(step.note === '' ? [] : [`${heads.note} — ${step.note}`]),
       ...(step.proofs.length === 0 ? [] : [`${heads.proof} — ${step.proofs.join(' · ')}`, ...(step.proofMore ?? [])]),
     ])
@@ -6333,10 +6347,11 @@ export const stepBoxRows = (steps: readonly StepBoxStep[], cells: number, heads:
       tone: step.shown,
       word: step.word,
       look,
+      title,
       detail,
       pictures,
       picturesAt: before.length,
-      detailPx: wheelDetailPx(detail.length) + pictures.reduce((sum, one) => sum + one.height + PROOF_GAP_PX, 0),
+      detailPx: wheelDetailPx(title.length + detail.length) + pictures.reduce((sum, one) => sum + one.height + PROOF_GAP_PX, 0),
       prev: steps[i - 1]?.shown ?? null,
       next: steps[i + 1]?.shown ?? null,
       height: Math.max(WHEEL_ROW_PX, WHEEL_LINE_PX * (lines.length + 1 + look.length) + 4),
@@ -6438,13 +6453,12 @@ const WHEEL_BASELINE = 18
 const WHEEL_LIGHT: Record<StageState, string> = { done: '#1a7f37', doing: '#9a6700', blocked: '#cf222e', waiting: '#6e7781', yourTurn: '#8250df', unsure: '#6e7781', review: '#0969da' }
 const WHEEL_STATES: readonly StageState[] = ['done', 'doing', 'blocked', 'waiting', 'yourTurn', 'unsure', 'review']
 const wheelDetailPx = (lines: number) => lines * WHEEL_LINE_PX + 12
-// The class that says how far an open row pushes the rows after it: by its lines, and by its pictures when it has any.
-const wheelDepthName = (row: StepBoxRow) => `d${row.detail.length}${row.pictures.length > 0 ? `p${row.detailPx - wheelDetailPx(row.detail.length)}` : ''}`
 
-// One row of the box: the line from the step before, the node, the line to the next step, the name, the state line
-// and — hidden until the row is pressed — the detail. The press rule: a press on the row puts 'open' on it, a press
-// anywhere in the list takes it off (so a press on another row closes this one, and a second press closes it).
-const stepBoxRow = (row: StepBoxRow, top: number, isMoving: boolean): string => {
+// One row of the box: the line from the step before, the node, the line to the next step, the name and the state
+// line. The press rule: a press on the row puts 'open' on it, a press anywhere in the list takes it off — so a press
+// on another row moves the mark there. The row opens nothing inside the list: its step shows in the card under the
+// list. isNow: the step whose card shows while no row is pressed.
+const stepBoxRow = (row: StepBoxRow, top: number, isMoving: boolean, isNow: boolean): string => {
   const color = NODE_COLOR[row.tone]
   const y = top + WHEEL_NODE_Y
   const piece = (from: number, to: number, tone: StageState) => `<line x1="${WHEEL_NODE_X}" y1="${from}" x2="${WHEEL_NODE_X}" y2="${to}" stroke="${lineColorOf(tone)}" stroke-width="${RAIL_STROKE}"/>`
@@ -6455,66 +6469,131 @@ const stepBoxRow = (row: StepBoxRow, top: number, isMoving: boolean): string => 
       ? `<circle class="spread" cx="${WHEEL_NODE_X}" cy="${y}" r="7" fill="none" stroke="${color}" stroke-width="2"/>`
       : `<circle cx="${WHEEL_NODE_X}" cy="${y}" r="10" fill="none" stroke="${color}" stroke-width="1.5" opacity=".5"/>`
   const bottom = top + row.height
-  const depth = row.detailPx
-  const picturesPx = depth - wheelDetailPx(row.detail.length)
-  const pictureTops = row.pictures.reduce<number[]>((list, _, k) => [...list, k === 0 ? bottom + 6 + WHEEL_LINE_PX * row.picturesAt : (list[k - 1] ?? 0) + (row.pictures[k - 1]?.height ?? 0) + PROOF_GAP_PX], [])
   const words = [
     ...row.lines.map((line, i) => `<text class="nm" x="${WHEEL_TEXT_X}" y="${top + WHEEL_BASELINE + WHEEL_LINE_PX * i}">${xmlText(line)}</text>`),
     `<text class="st s-${row.tone}" x="${WHEEL_TEXT_X}" y="${top + WHEEL_BASELINE + WHEEL_LINE_PX * row.lines.length}">${xmlText(row.word)}</text>`,
     ...row.look.map((line, i) => `<text class="lk" x="${WHEEL_TEXT_X}" y="${top + WHEEL_BASELINE + WHEEL_LINE_PX * (row.lines.length + 1 + i)}">${xmlText(line)}</text>`),
   ]
-  const detail = [
-    row.next === null ? '' : piece(bottom, bottom + depth, row.tone),
-    `<rect class="panel" x="${WHEEL_TEXT_X - 6}" y="${bottom}" width="80%" height="${depth - 6}" rx="6"/>`,
-    ...row.detail.map((line, i) => `<text class="dl" x="${WHEEL_TEXT_X + 4}" y="${bottom + 17 + WHEEL_LINE_PX * i + (i >= row.picturesAt ? picturesPx : 0)}">${xmlText(line)}</text>`),
-    ...row.pictures.map((one, k) => `<svg ${one.head} x="${WHEEL_TEXT_X + 4}" y="${pictureTops[k] ?? 0}" width="${one.width}" height="${one.height}">${one.inner}</svg>`),
-  ]
+  const name = isNow ? 'row now' : 'row'
 
   return [
-    `<g class="row ${wheelDepthName(row)}" id="r${row.step}">`,
+    `<g class="${name}" id="r${row.step}">`,
     `<rect class="hit" x="0" y="${top}" width="100%" height="${row.height}"/>`,
     row.prev === null ? '' : piece(top, y - 9, row.prev),
     row.next === null ? '' : piece(y + 9, bottom, row.tone),
     ring,
     `<circle cx="${WHEEL_NODE_X}" cy="${y}" r="7" fill="${row.tone === 'waiting' ? 'none' : color}" stroke="${color}" stroke-width="2"/>`,
     ...words,
-    `<g class="detail">${detail.join('')}</g>`,
-    `<set attributeName="class" to="row ${wheelDepthName(row)} open" begin="r${row.step}.click" end="all.click"/>`,
+    `<set attributeName="class" to="${name} open" begin="r${row.step}.click" end="all.click"/>`,
     '</g>',
   ].join('')
 }
 
-// The rows as one picture text. startAt: the step (its number) the document shows first — one row of what came
-// before stays in view; null: the top. room: the box's height. isMoving: whether the step in progress moves.
+// Where the step card stands in the box. top: where the card begins, bigTop: where it begins when pressed large —
+// one row of the list stays in view above it. Both end at the box's lower edge.
+type StepCardPlace = { room: number; card: number; top: number; bigTop: number; more: string; less: string }
+const STEP_CARD_X = 4
+const STEP_CARD_TEXT_X = 10
+
+// One step's card: its title and lines (and proof pictures) in a window that cuts what does not fit. The card of
+// step N shows while row N is pressed (the row's press puts 'on' on it, a press anywhere in the list takes it off).
+// A card with more lines than it holds says so and has two press places — one over the small card that makes it
+// large, one over the large card that makes it small again. They are two places because a press that both opens and
+// closes leaves it open.
+const stepBoxCard = (row: StepBoxRow, place: StepCardPlace, isNow: boolean): string => {
+  const isCut = row.detailPx > place.card - 8
+  const picturesPx = row.pictures.reduce((sum, one) => sum + one.height + PROOF_GAP_PX, 0)
+  const pictureTops = row.pictures.reduce<number[]>(
+    (list, _, k) => [...list, k === 0 ? 6 + WHEEL_LINE_PX * (row.title.length + row.picturesAt) : (list[k - 1] ?? 0) + (row.pictures[k - 1]?.height ?? 0) + PROOF_GAP_PX],
+    [],
+  )
+  const name = ['cd', isNow ? 'now' : '', isCut ? 'cut' : ''].filter(Boolean).join(' ')
+  const press = `begin="m${row.step}.click" end="l${row.step}.click;all.click"`
+  const big = place.room - place.bigTop
+  const hint = (said: string) => `<text x="${STEP_CARD_X + STEP_CARD_TEXT_X}" y="${place.room - 8}">${xmlText(said)}</text>`
+
+  return [
+    `<g class="${name}" id="c${row.step}">`,
+    `<set attributeName="class" to="${name} on" begin="r${row.step}.click" end="all.click"/>`,
+    '<g class="sz">',
+    isCut ? `<set attributeName="class" to="sz big" ${press}/>` : '',
+    `<rect class="bg" rx="6" stroke="${NODE_COLOR[row.tone]}"/>`,
+    `<svg class="vp" x="${STEP_CARD_X}" y="${place.top + 4}" height="${place.card - (isCut ? 28 : 8)}">`,
+    isCut ? `<set attributeName="y" to="${place.bigTop + 4}" ${press}/><set attributeName="height" to="${big - 28}" ${press}/>` : '',
+    ...row.title.map((line, i) => `<text class="tt s-${row.tone}" x="${STEP_CARD_TEXT_X}" y="${WHEEL_BASELINE + WHEEL_LINE_PX * i}">${xmlText(line)}</text>`),
+    ...row.detail.map(
+      (line, i) => `<text class="dl" x="${STEP_CARD_TEXT_X}" y="${WHEEL_BASELINE + WHEEL_LINE_PX * (row.title.length + i) + (i >= row.picturesAt ? picturesPx : 0)}">${xmlText(line)}</text>`,
+    ),
+    ...row.pictures.map((one, k) => `<svg ${one.head} x="${STEP_CARD_TEXT_X}" y="${pictureTops[k] ?? 0}" width="${one.width}" height="${one.height}">${one.inner}</svg>`),
+    '</svg>',
+    isCut
+      ? [
+          `<g class="mo" id="m${row.step}"><rect class="ht" x="0" y="${place.top}" width="100%" height="${place.card}"/>${hint(`▾ ${place.more}`)}</g>`,
+          `<g class="le" id="l${row.step}"><rect class="ht" x="0" y="${place.bigTop}" width="100%" height="${big}"/>${hint(`▴ ${place.less}`)}</g>`,
+        ].join('')
+      : '',
+    '</g>',
+    '</g>',
+  ].join('')
+}
+
+// The rows as one picture text: the list, and under it the card of one step. The document is as tall as the list
+// and the card, and scrolls by itself; the card follows the scroll (a move tied to the document's scroll place), so
+// it stays at the box's lower edge while the list rolls above it. A press on a row shows that step in the card;
+// with no row pressed the card is the step work stands at.
+// startAt: the step (its number) the document shows first — one row of what came before stays in view — and whose
+// card shows first; null: the top and the first step. room: the box's height. card: the card's height inside it.
+// isMoving: whether the step in progress moves. more · less: the words of a long card's press.
 // The text holds nothing the app takes out of a picture (no script, no link, no image) and nothing that changes
 // by itself, so the same rows give the same text, letter for letter.
-export const stepBoxSource = (rows: readonly StepBoxRow[], opts: { startAt: number | null; room: number; isMoving: boolean }): string => {
+export const stepBoxSource = (rows: readonly StepBoxRow[], opts: { startAt: number | null; room: number; card: number; isMoving: boolean; more?: string; less?: string }): string => {
   const tops = rows.reduce<number[]>((list, row, i) => [...list, i === 0 ? 0 : (list[i - 1] ?? 0) + (rows[i - 1]?.height ?? 0)], [])
   const total = Math.max(1, stepBoxHeight(rows))
+  const card = Math.max(0, Math.min(opts.card, opts.room))
+  const whole = Math.max(total + card, opts.room)
   const startRow = opts.startAt === null ? -1 : rows.findIndex(row => row.step === opts.startAt)
   const startTop = startRow < 0 ? null : (tops[Math.max(0, startRow - 1)] ?? 0)
-  const depths = [...new Map(rows.map(row => [wheelDepthName(row), row.detailPx] as const)).entries()].sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : 1))
+  const nowStep = rows[Math.max(0, startRow)]?.step ?? null
+  const top = opts.room - card
+  const place: StepCardPlace = { room: opts.room, card, top, bigTop: Math.min(top, WHEEL_ROW_PX), more: opts.more ?? '누르면 크게', less: opts.less ?? '누르면 작게' }
+  const big = place.room - place.bigTop
   const moves = opts.isMoving && rows.some(row => row.tone === 'doing')
   const ROW = '#all>.row'
+  const SIZE = '#card>.cd>.sz'
+  const INNER = `${SIZE}>.vp`
+  const MONO = 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace'
+  const stateFill = (state: StageState) => (NODE_COLOR[state] === NODE_COLOR.waiting ? '#8b949e' : NODE_COLOR[state])
   const style = [
     WHEEL_FRAME,
-    `body>svg{width:100%!important;height:${total}px!important}`,
-    startTop === null ? '' : wheelStart(`${startTop}px`, `${Math.max(1, Math.min(opts.room, total - startTop))}px`),
-    // every rule names the box's own rows from the list down (#all>.row>…): a proof picture nested in a detail keeps
-    // its own letters and colours
-    `${ROW}>text,${ROW}>.detail>text{font:13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;fill:#c9d1d9}`,
-    `${ROW}{cursor:pointer}${ROW}>.hit{fill:#8b949e;fill-opacity:0}${ROW}:hover>.hit{fill-opacity:.1}#all>.open>.hit{fill-opacity:.18}`,
-    WHEEL_STATES.map(state => `${ROW}>.s-${state}{fill:${NODE_COLOR[state] === NODE_COLOR.waiting ? '#8b949e' : NODE_COLOR[state]}}`).join(''),
-    `${ROW}>.lk{fill:#8b949e}${ROW}>.detail{display:none}#all>.open>.detail{display:inline}`,
-    `${ROW}>.detail>.panel{fill:#21262d;stroke:#8b949e;stroke-opacity:.4;width:calc(100% - 44px)}${ROW}>.detail>.dl{font-size:12px;white-space:pre}`,
-    ...depths.map(([name, px]) => `#all>.open.${name}~.row{transform:translateY(${px}px)}body>svg:has(#all>.open.${name}){height:${total + px}px!important}`),
+    `body>svg{width:100%!important;height:${whole}px!important}`,
+    startTop === null ? '' : wheelStart(`${startTop}px`, `${Math.max(1, Math.min(opts.room, whole - startTop))}px`),
+    // every rule names the box's own parts from the top down (#all>.row>…, #card>.cd>…): a proof picture nested in
+    // a card keeps its own letters and colours
+    `${ROW}>text{font:13px ${MONO};fill:#c9d1d9}`,
+    `${ROW}{cursor:pointer}${ROW}>.hit{fill:#8b949e;fill-opacity:0}${ROW}:hover>.hit{fill-opacity:.1}#all:not(:has(>.open))>.now>.hit{fill-opacity:.12}#all>.open>.hit{fill-opacity:.18}`,
+    WHEEL_STATES.map(state => `${ROW}>.s-${state}{fill:${stateFill(state)}}`).join(''),
+    `${ROW}>.lk{fill:#8b949e}`,
+    // the card: it moves down as far as the document has scrolled, one card shows at a time
+    '#card{animation:pin linear both;animation-timeline:scroll(root)}',
+    `@keyframes pin{to{transform:translateY(${whole - opts.room}px)}}`,
+    '#card>.cd{display:none}#card>.on,#card:not(:has(>.on))>.now{display:inline}',
+    `${SIZE}>.bg{fill:#21262d;stroke-opacity:.7}`,
+    // the card's ground covers the list behind it from edge to edge, down to the box's lower edge
+    `${SIZE}>.bg{x:1px;y:${top + 1}px;width:calc(100% - 2px);height:${card - 2}px}`,
+    `#card>.cd>.big>.bg{y:${place.bigTop + 1}px;height:${big - 2}px}`,
+    `${INNER}>text{font:12px ${MONO};fill:#c9d1d9;white-space:pre}${INNER}>.tt{font-weight:600}`,
+    WHEEL_STATES.map(state => `${INNER}>.s-${state}{fill:${stateFill(state)}}`).join(''),
+    `#card>.cut{cursor:pointer}${SIZE}>.mo>.ht,${SIZE}>.le>.ht{fill:#8b949e;fill-opacity:0}${SIZE}>.mo>text,${SIZE}>.le>text{font:11px ${MONO};fill:#8b949e}`,
+    `${SIZE}>.le,#card>.cd>.big>.mo{display:none}#card>.cd>.big>.le{display:inline}`,
     moves
       ? `@keyframes spread{from{transform:scale(1);opacity:.8}to{transform:scale(2);opacity:0}}${ROW}>.spread{transform-box:fill-box;transform-origin:center;animation:spread 1.6s ease-out infinite}@media (prefers-reduced-motion:reduce){${ROW}>.spread{animation:none;transform:scale(1.4);opacity:.5}}`
       : '',
-    `@media (prefers-color-scheme:light){${ROW}>text,${ROW}>.detail>text{fill:#24292f}${ROW}>.lk{fill:#57606a}${ROW}>.detail>.panel{fill:#f6f8fa}${WHEEL_STATES.map(state => `${ROW}>.s-${state}{fill:${WHEEL_LIGHT[state]}}`).join('')}}`,
+    `@media (prefers-color-scheme:light){${ROW}>text,${INNER}>text{fill:#24292f}${ROW}>.lk,${SIZE}>.mo>text,${SIZE}>.le>text{fill:#57606a}${SIZE}>.bg{fill:#f6f8fa}${WHEEL_STATES.map(state => `${ROW}>.s-${state},${INNER}>.s-${state}{fill:${WHEEL_LIGHT[state]}}`).join('')}}`,
   ].join('')
+  const list = rows.map((row, i) => stepBoxRow(row, tops[i] ?? 0, opts.isMoving, row.step === nowStep)).join('')
+  const cards = rows.map(row => stepBoxCard(row, place, row.step === nowStep)).join('')
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="${total}"><style>${style}</style><g id="all">${rows.map((row, i) => stepBoxRow(row, tops[i] ?? 0, opts.isMoving)).join('')}</g></svg>`
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="${whole}"><style>${style}</style><g id="all">${list}</g><g id="card">${cards}</g></svg>`
 }
 
 // Whether a list is drawn as a wheel box: only in the desktop app (the terminal has no picture part, the editor

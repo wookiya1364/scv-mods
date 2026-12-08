@@ -708,6 +708,11 @@ export const WORDS: Readonly<Record<string, readonly [english: string, japanese:
   이전: ['Back', '前へ'],
   다음: ['Next', '次へ'],
   '단계 흐름 상자 — {#0}단계': ['Step flow box — {0} steps', 'ステップの流れのボックス — {0}ステップ'],
+  // the step card inside the box (a long card is pressed large and small), and the row under the box
+  '누르면 크게': ['Press to enlarge', '押すと大きく'],
+  '누르면 작게': ['Press to shrink', '押すと小さく'],
+  '▸ 사진 · 파일 열기 — {#0}. {1}': ['▸ Photos · open files — {0}. {1}', '▸ 写真 · ファイルを開く — {0}. {1}'],
+  '▾ 사진 · 파일 열기 — {#0}. {1}': ['▾ Photos · open files — {0}. {1}', '▾ 写真 · ファイルを開く — {0}. {1}'],
   메모: ['Note', 'メモ'],
   재생: ['Play', '再生'],
   '큰 화면': ['Large view', '大きな画面'],

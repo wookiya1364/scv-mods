@@ -15867,29 +15867,37 @@ const wheelBoxes = (nodes: readonly Drawn[]) => nodes.filter(node => node.type =
 const boxSource = (nodes: readonly Drawn[]) => String(wheelBoxes(nodes)[0]?.props?.source ?? '')
 const wheelLabels = (nodes: readonly Drawn[], prefix: string) => buttons(nodes, prefix).map(([, label]) => label)
 
-test('wheel T7 긴 계획은 데스크톱 앱에서 휠 상자 하나로 그려진다 — 높이는 창의 절반, 줄 단추 대신 상자 아래에 이전 · 단계 이름 · 다음', async ($, on) => {
+test('wheel T7 긴 계획은 데스크톱 앱에서 휠 상자 하나로 그려진다 — 높이는 창의 3분의 2, 목록 아래에 단계 칸. 줄 단추 대신 상자 아래에 이전 · 사진과 파일 · 다음', async ($, on) => {
   engine(on, longPlan())
   await start($)
   const nodes = await drawnNodes($)
   const box = wheelBoxes(nodes)
   expect(box).toHaveLength(1)
   expect(box[0]?.props?.alt).toBe('단계 흐름 상자 — 40단계')
-  expect([box[0]?.props?.isInteractive, box[0]?.props?.height, box[0]?.props?.width]).toEqual([true, 600, 4096])
+  expect([box[0]?.props?.isInteractive, box[0]?.props?.height, box[0]?.props?.width]).toEqual([true, 800, 4096])
   // the list is inside the picture: every step's line, and the document starts one row above the step in progress
   const source = boxSource(nodes)
   for (const at of [1, 21, 40]) expect(source).toContain(`>${at}. 단계 ${at}`)
   expect(source).toContain('overflow-y:auto!important')
-  expect(source).toContain('body>svg{width:100%!important;height:1760px!important}')
+  // the document is the list (40 rows of 44 px) and the step card under it (360 px of the box's 800)
+  expect(source).toContain('body>svg{width:100%!important;height:2120px!important}')
+  expect(source).toContain('@keyframes pin{to{transform:translateY(1320px)}}')
   expect(source).toContain('top:836px;')
-  expect((source.match(/<set /g) ?? []).length).toBe(40)
+  // one press rule a row and one a card: a pressed row shows its step in the card, and opens nothing in the list
+  expect((source.match(/<set /g) ?? []).length).toBe(80)
+  expect((source.match(/<g class="cd[^"]*" id="c\d+">/g) ?? []).length).toBe(40)
+  expect(source).not.toMatch(/~\.row\{transform/)
+  // with no row pressed the card is the step work stands at: its title says the step and its state
+  expect(source).toContain('<g class="cd now" id="c21">')
+  expect(source).toContain('<text class="tt s-doing" x="10" y="18">21. 단계 21 — 진행 중</text>')
   expect(source.length).toBeLessThan(131_072)
   // no row of its own outside the picture, and no step picture of the old look
   expect(buttons(nodes, 'step-')).toEqual([])
   expect(nodes.filter(node => node.type === 'Svg' && /^\d+단계 /.test(String(node.props?.alt ?? '')))).toEqual([])
-  // under the box: back · the step in view (closed) · next
+  // under the box: back · what a picture cannot hold — photos and the buttons that open a file — of one step (closed) · next
   expect(buttons(nodes, 'proof-').map(([key]) => key)).toEqual(['proof-prev', 'proof-toggle', 'proof-next'])
   expect(wheelLabels(nodes, 'proof-')[0]).toBe('이전')
-  expect(wheelLabels(nodes, 'proof-')[1]).toMatch(/^▸ 21\. 단계 21/)
+  expect(wheelLabels(nodes, 'proof-')[1]).toMatch(/^▸ 사진 · 파일 열기 — 21\. 단계 21/)
   expect(wheelLabels(nodes, 'proof-')[2]).toBe('다음')
   expect(keyed(nodes, 'Box', 'step-detail')).toEqual([])
   // the lines that change by themselves stay outside the box
@@ -15925,7 +15933,9 @@ test('wheel T8b 상자보다 짧은 목록은 상자가 아니다 — 창이 크
   expect(buttons(await drawAt(60), 'step-')).toHaveLength(12)
   const small = wheelBoxes(await drawAt(30))
   expect(small).toHaveLength(1)
-  expect(small[0]?.props?.height).toBe(300)
+  // the box holds the list and the step card: two thirds of the pane's thirty lines
+  expect(small[0]?.props?.height).toBe(400)
+  expect(String(small[0]?.props?.source)).toContain('@keyframes pin{to{transform:translateY(308px)}}')
 })
 
 test('wheel T9 다시 그려도 상자의 그림 글이 글자까지 같다 — 시간이 흘러도 그대로, 단계의 상태가 바뀌면 달라진다', async ($, on) => {
@@ -15963,7 +15973,7 @@ test('wheel T10 증거 칸 — 가운데를 누르면 지금 단계의 칸이 �
   await ui.press({ key: 'proof-toggle' })
   const opened = await drawnNodes($)
   expect(titleOf(opened)).toMatch(/^21\. /)
-  expect(wheelLabels(opened, 'proof-')[1]).toMatch(/^▾ 21\. /)
+  expect(wheelLabels(opened, 'proof-')[1]).toMatch(/^▾ 사진 · 파일 열기 — 21\. /)
   // back to the third step: its proof file has its button
   for (let i = 0; i < 18; i += 1) await ui.press({ key: 'proof-prev' })
   const third = await drawnNodes($)
@@ -15984,7 +15994,7 @@ test('wheel T10 증거 칸 — 가운데를 누르면 지금 단계의 칸이 �
   await ui.unmount()
 })
 
-test('wheel T10b 상자 안의 자세히에 단계 칸의 글이 있다 — 함수의 쓰임 · 증거 이름, 끝난 단계에는 이 단계에서 한 일. 진행 중인 단계에는 한 일이 없다', async ($, on) => {
+test('wheel T10b 상자 안의 단계 칸에 그 단계의 글이 있다 — 함수의 쓰임 · 증거 이름, 끝난 단계에는 이 단계에서 한 일. 진행 중인 단계에는 한 일이 없다', async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
   const files = { a: STEP_PLAN(['[x] ', '[~] ', '']) }
   engine(on, files, undefined, {}, true, { 'INDEX.md': INDEX_MD, 'compare.md': COMPARE_MD })
@@ -16017,7 +16027,7 @@ test('wheel T10b 상자 안의 자세히에 단계 칸의 글이 있다 — 함�
   expect(done).not.toContain('가져다 씀 3')
 })
 
-test('wheel T19 끝난 단계의 SVG 증거 그림은 상자 안의 자세히에 그려진다 — 큰 파일 · 못 읽는 그림 · 사진은 상자 아래 칸에만 있다', async ($, on) => {
+test('wheel T19 끝난 단계의 SVG 증거 그림은 상자 안의 단계 칸에 그려진다 — 큰 파일 · 못 읽는 그림 · 사진은 상자 아래 칸에만 있다', async ($, on) => {
   const { clock } = engine(on, longPlan({ steps: LONG(40, 0).map((step, i) => (i < 2 ? `[x] ${step}` : step)) }))
   const chart = '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100" viewBox="0 0 400 100"><style>text{fill:#111}</style><rect id="bar" width="300" height="16"/><text x="8" y="60">새로 더한 글 2</text></svg>'
   evidenceFiles(on, {
@@ -16034,14 +16044,15 @@ test('wheel T19 끝난 단계의 SVG 증거 그림은 상자 안의 자세히에
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   const nodes = await drawnNodes($)
   const source = boxSource(nodes)
-  // one picture, the chart: nested in the third row's detail with the mark of its step, its names and rules kept to itself
+  // one picture, the chart: nested in the third step's card with the mark of its step, its names and rules kept to itself
   expect(source.match(/<svg class="proof /g)).toHaveLength(1)
-  expect(source).toMatch(/<svg class="proof p3-0" viewBox="0 0 400 100" preserveAspectRatio="xMinYMin meet" x="44" y="\d+" width="\d+" height="\d+"><style>\.p3-0\{text\{fill:#111\}\}<\/style><rect id="p3-0-bar" width="300" height="16"\/>/)
+  expect(source).toMatch(/<svg class="proof p3-0" viewBox="0 0 400 100" preserveAspectRatio="xMinYMin meet" x="10" y="\d+" width="\d+" height="\d+"><style>\.p3-0\{text\{fill:#111\}\}<\/style><rect id="p3-0-bar" width="300" height="16"\/>/)
   expect(source).toContain('새로 더한 글 2')
-  // the row says every proof file by name (the line is cut to the box's width), and opens as far as its lines and its picture
+  expect(source).toMatch(/<g class="cd[^"]*" id="c3">(?:(?!id="c4").)*<svg class="proof p3-0"/)
+  // the card says every proof file by name (the line is cut to the box's width); the list's row holds no picture
   const detailWords = [...source.matchAll(/<text class="dl"[^>]*>([^<]*)<\/text>/g)].map(found => (found[1] ?? '').trim()).join(' ')
   expect(detailWords).toContain('chart.svg · big.svg · broken.svg · shot.png')
-  expect(source).toMatch(/<g class="row d\d+p\d+" id="r3">/)
+  expect(source).toMatch(/<g class="row" id="r3"><rect class="hit"/)
   // nothing the app takes out of a picture
   for (const gone of ['<image', 'base64', '<foreignObject', '<script']) expect(source).not.toContain(gone)
   expect(wheelBoxes(nodes)).toHaveLength(1)
@@ -16141,12 +16152,12 @@ test('wheel T14 영어 · 일본어를 고르면 새 단추와 상자 안의 글
   const source = String(english[0]?.props?.source)
   expect(source).toContain('>21. step 21')
   expect(source.match(/[가-힣]+/g)).toBeNull()
-  for (const said of ['>Done<', '>Waiting<', 'What it does — ', 'Status — ']) expect(source).toContain(said)
-  expect(wheelLabels(nodes, 'proof-').map(label => (label ?? '').replace(/ step 21.*$/, ''))).toEqual(['Back', '▸ 21.', 'Next'])
+  for (const said of ['>Done<', '>Waiting<', 'What it does — ', '>21. step 21 — In progress<']) expect(source).toContain(said)
+  expect(wheelLabels(nodes, 'proof-').map(label => (label ?? '').replace(/ step 21.*$/, ''))).toEqual(['Back', '▸ Photos · open files — 21.', 'Next'])
   await ui.unmount()
   const en = toLang(PACKS.english ?? null)
   const ja = toLang(PACKS.japanese ?? null)
-  for (const said of ['단계 흐름 상자 — 40단계', '하는 일', '상태', '메모', '증거', '이전', '다음']) {
+  for (const said of ['단계 흐름 상자 — 40단계', '하는 일', '상태', '메모', '증거', '이전', '다음', '누르면 크게', '누르면 작게', '▸ 사진 · 파일 열기 — 21. step 21', '▾ 사진 · 파일 열기 — 21. step 21']) {
     expect(en(said)).not.toMatch(/[가-힣]/)
     expect(ja(said)).not.toMatch(/[가-힣]/)
   }

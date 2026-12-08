@@ -447,6 +447,7 @@ import {
   stepBoxLean,
   stepBoxPlain,
   stepDidLines,
+  stepFrameOf,
   isBoxPicture,
   proofPictureOf,
   proofPicturesWithin,
@@ -5876,12 +5877,15 @@ export const register: Register = on => {
 
         return { stage, i, isSplitHere, isRecheck, isWaitHere, isHeld, shown }
       })
-    // The wheel box: a step flow taller than half the pane is drawn as one picture of that height which scrolls
-    // inside itself (the desktop app only). Its text holds no clock time and does not follow the step in focus,
-    // so a redraw keeps the same document — its place and the row a person opened. What hangs under a step and
-    // the step's card (proof pictures, buttons) stand under the box.
+    // The wheel box: a step flow taller than half the pane is drawn as one picture which scrolls inside itself (the
+    // desktop app only). The picture holds the list and, under the list, the card of the step a person pressed — a
+    // press inside the picture cannot reach the pane, so the card that answers it stands inside the picture too.
+    // Its text holds no clock time and does not follow the step in focus, so a redraw keeps the same document — its
+    // place and the row a person pressed. What hangs under a step, and what a picture cannot hold (photos, the
+    // buttons that open a file, the progress of a running step), stand under the box.
     const wheelRoom = paneRows > 0 ? wheelRoomOf(paneRows) : null
-    const canBox = e.surface === 'desktop' && Boolean(Svg) && wheelRoom !== null && flowRows.length > 0
+    const stepFrame = paneRows > 0 ? stepFrameOf(paneRows) : null
+    const canBox = e.surface === 'desktop' && Boolean(Svg) && wheelRoom !== null && stepFrame !== null && flowRows.length > 0
     // The finished steps' SVG proof pictures, drawn inside the box under the step's proof line. A photo cannot stand
     // in the box (the app draws no photo there): it stays in the card under the box, with the buttons.
     const boxPictureFiles = !canBox
@@ -5943,15 +5947,18 @@ export const register: Register = on => {
             pictures: boxPictures.get(i + 1) ?? [],
           }
         })
-    const boxHeads = { does: say('하는 일'), state: say('상태'), note: say('메모'), proof: say('증거') }
+    const boxHeads = { does: say('하는 일'), note: say('메모'), proof: say('증거') }
     const boxRowsOf = (steps: readonly StepBoxStep[]) => stepBoxRows(steps, Math.max(10, flowRoom - 5), boxHeads)
     const fullRows = boxRowsOf(boxSteps)
     // The step the box shows first, and whose card stands under it unless a person went to another: the step work
     // stands at, else the first step not done yet.
     const boxStart = proofStepOf(here >= 0 ? here : null, stages)
-    const boxSourceOf = (rows: ReturnType<typeof stepBoxRows>) => (canBox && stepBoxHeight(rows) > (wheelRoom ?? 0) ? stepBoxSource(rows, { startAt: boxStart === null ? null : boxStart + 1, room: wheelRoom ?? 0, isMoving }) : '')
+    const boxSourceOf = (rows: ReturnType<typeof stepBoxRows>) =>
+      canBox && stepFrame && stepBoxHeight(rows) > (wheelRoom ?? 0)
+        ? stepBoxSource(rows, { startAt: boxStart === null ? null : boxStart + 1, room: stepFrame.room, card: stepFrame.card, isMoving, more: say('누르면 크게'), less: say('누르면 작게') })
+        : ''
     const fullText = boxSourceOf(fullRows)
-    // Over the app's limit: the box stays. Its detail first drops the proof pictures, then the card's lines.
+    // Over the app's limit: the box stays. Its step card first drops the proof pictures, then the lines it adds.
     const plainRows = fullText.length > WHEEL_SOURCE_LIMIT ? boxRowsOf(boxSteps.map(stepBoxPlain)) : fullRows
     const plainText = plainRows === fullRows ? fullText : boxSourceOf(plainRows)
     const boxRows = plainText.length > WHEEL_SOURCE_LIMIT ? boxRowsOf(boxSteps.map(stepBoxLean)) : plainRows
@@ -6076,7 +6083,7 @@ export const register: Register = on => {
             {originEl}
             {isBoxed && Svg ? (
               <Box key="step-box" flexDirection="column">
-                <Svg source={boxText} alt={`단계 흐름 상자 — ${flowRows.length}단계`} isInteractive width={4096} height={wheelRoom ?? 0} />
+                <Svg source={boxText} alt={`단계 흐름 상자 — ${flowRows.length}단계`} isInteractive width={4096} height={stepFrame?.room ?? 0} />
                 {lanesNow && lanesEl ? lanesEl : null}
                 {joinNow && joinEl ? joinEl : null}
                 {waitEl && waitUnder > 0 ? waitEl : null}
@@ -6090,7 +6097,7 @@ export const register: Register = on => {
                   <Box key="proof-row" flexDirection="row" gap={1} alignItems="center">
                     <Button key="proof-prev" label="이전" onPress={moveProof(-1)} />
                     <Button key="proof-toggle" plain onPress={toggleProof}>
-                      {`${isProofShown ? '▾' : '▸'} ${proofAt + 1}. ${stages[proofAt]?.name ?? ''}`}
+                      {`${isProofShown ? '▾' : '▸'} 사진 · 파일 열기 — ${proofAt + 1}. ${stages[proofAt]?.name ?? ''}`}
                     </Button>
                     <Button key="proof-next" label="다음" onPress={moveProof(1)} />
                   </Box>
