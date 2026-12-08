@@ -6578,8 +6578,10 @@ const stepBoxCard = (row: StepBoxRow, place: StepCardPlace, isNow: boolean): str
 // step work stands at. The press and the card are in one picture because a press inside a picture cannot reach the
 // pane around it.
 // The document is taller than the picture by what the list has more than its window, so it scrolls by itself. The
-// window and the card move down as far as the document has scrolled (a move tied to the document's scroll place),
-// so they stay where they are to the eye; the rows inside the window move up by as much, so the list rolls.
+// picture is held to the frame — the document scrolls under it and the picture does not move — and the one move
+// tied to the document's scroll place is the rows inside the window, which go up by as much: the wheel rolls the
+// list and nothing else. (Letting the picture scroll and moving the window and the card back into place made the
+// card jump for single frames: two moves that the screen did not draw together.)
 // startAt: the step (its number) the list shows first — one row of what came before stays in view — and whose
 // card shows first; null: the top and the first step. room: the height of the list's window. card: the card's
 // height under it (0: no card) — stepFrameOf gives one that holds the tallest card whole. isMoving: whether the
@@ -6607,11 +6609,13 @@ export const stepBoxSource = (rows: readonly StepBoxRow[], opts: { startAt: numb
   const stateFill = (state: StageState) => (NODE_COLOR[state] === NODE_COLOR.waiting ? '#8b949e' : NODE_COLOR[state])
   const style = [
     WHEEL_FRAME,
-    `body>svg{width:100%!important;height:${whole}px!important}`,
+    // the document has the height to scroll through; the picture is held to the frame and does not scroll with it
+    `body{height:${whole}px!important}`,
+    `body>svg{position:fixed!important;left:0!important;top:0!important;width:100%!important;height:${frame}px!important}`,
     startTop === null ? '' : wheelStart(`${startTop}px`, `${frame}px`),
-    // the window and the card stay in place while the document scrolls, and the rows roll inside the window
-    '#pin{animation:pin linear both;animation-timeline:scroll(root)}#all{animation:roll linear both;animation-timeline:scroll(root)}',
-    `@keyframes pin{to{transform:translateY(${roll}px)}}@keyframes roll{to{transform:translateY(${-roll}px)}}`,
+    // the rows roll inside the window as the document scrolls — the one move tied to the wheel
+    '#all{animation:roll linear both;animation-timeline:scroll(root)}',
+    `@keyframes roll{to{transform:translateY(${-roll}px)}}`,
     // every rule names the picture's own parts from the top down (#all>.row>…, #card>.cd>…): a proof picture nested
     // in a card keeps its own letters and colours
     `${ROW}>text{font:13px ${MONO};fill:#c9d1d9}`,
@@ -6633,7 +6637,7 @@ export const stepBoxSource = (rows: readonly StepBoxRow[], opts: { startAt: numb
   const list = rows.map((row, i) => stepBoxRow(row, tops[i] ?? 0, opts.isMoving, row.step === nowStep)).join('')
   const cards = card > 0 ? rows.map(row => stepBoxCard(row, place, row.step === nowStep)).join('') : ''
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="${whole}"><style>${style}</style><g id="pin"><svg class="lw" x="0" y="0" width="100%" height="${window}"><g id="all">${list}</g></svg><g id="card">${cards}</g></g></svg>`
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="${frame}"><style>${style}</style><svg class="lw" x="0" y="0" width="100%" height="${window}"><g id="all">${list}</g></svg><g id="card">${cards}</g></svg>`
 }
 
 // Whether a list is drawn as a wheel box: only in the desktop app (the terminal has no picture part, the editor

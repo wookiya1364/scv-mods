@@ -132,14 +132,16 @@ test('wheel T4 그림 글 — 스스로 도는 문서 · 창 안에서 도는 �
   const rows = stepBoxRows(STEPS, 40)
   const source = stepBoxSource(rows, { startAt: 2, room: 120, card: 80, isMoving: true })
   // (1) the frame's own document scrolls. It is taller than the picture (the list's window, a gap, the card: 208)
-  // by what the list has more than its window (216 - 120)
+  // by what the list has more than its window (216 - 120). The picture itself is held to the frame: the document
+  // scrolls under it
   expect(source).toContain('overflow-y:auto!important')
-  expect(source).toContain('body>svg{width:100%!important;height:304px!important}')
-  // (2) the list rolls inside its window, and the window and the card stay where they are: they move down as far
-  // as the document has scrolled, the rows move up by as much
-  expect(source).toContain('<g id="pin"><svg class="lw" x="0" y="0" width="100%" height="120"><g id="all">')
-  expect(source).toContain('#pin{animation:pin linear both;animation-timeline:scroll(root)}#all{animation:roll linear both;animation-timeline:scroll(root)}')
-  expect(source).toContain('@keyframes pin{to{transform:translateY(96px)}}@keyframes roll{to{transform:translateY(-96px)}}')
+  expect(source).toContain('body{height:304px!important}')
+  expect(source).toContain('body>svg{position:fixed!important;left:0!important;top:0!important;width:100%!important;height:208px!important}')
+  expect(source.startsWith('<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="208"><style>')).toBe(true)
+  // (2) the list rolls inside its window: its rows move up as far as the document has scrolled. Nothing else moves
+  expect(source).toContain('</style><svg class="lw" x="0" y="0" width="100%" height="120"><g id="all">')
+  expect(source).toContain('#all{animation:roll linear both;animation-timeline:scroll(root)}')
+  expect(source).toContain('@keyframes roll{to{transform:translateY(-96px)}}')
   // (3) one press rule a row: a press marks the row, a press anywhere in the list takes the mark off. A pressed row
   // opens nothing inside the list and pushes no row
   expect((source.match(/ to="row( now)? open" /g) ?? []).length).toBe(4)
@@ -204,7 +206,8 @@ test('wheel T35 단계 칸은 목록 창의 아래에 선다 — 어느 단계�
   // with no room for a card the picture is the list alone
   const bare = stepBoxSource(rows, { startAt: 2, room: 120, card: 0, isMoving: false })
   expect(bare).toContain('<g id="card"></g>')
-  expect(bare).toContain('body>svg{width:100%!important;height:216px!important}')
+  expect(bare).toContain('body{height:216px!important}')
+  expect(bare).toContain('width:100%!important;height:120px!important}')
 })
 
 test('wheel T25 그림의 높이 — 목록 창은 창의 보이는 줄의 절반, 단계 칸은 가장 긴 칸만큼(위로는 끝이 없고, 가장 작게는 두 줄), 그림은 둘과 틈의 합', () => {
@@ -263,6 +266,30 @@ test('wheel T39 단계 칸은 누르는 것이 아니다 — 칸을 크게 · �
     expect(source).not.toMatch(/#card[^{}]*\{[^{}]*cursor:pointer/)
     // the list is never put away
     expect(source).not.toContain('>.lw{display:none}')
+  }
+})
+
+test('wheel T40 휠은 목록만 움직인다 — 휠에 묶인 움직임은 목록의 줄 하나뿐이고, 그림은 틀에 붙박여 있어 단계 칸과 목록 창은 휠로 움직이지 않는다', () => {
+  const more = Array.from({ length: 30 }, (_, i) => line(`    fn${i} 쓰임 ${i}`, 'dim'))
+  const rows = stepBoxRows([{ ...(STEPS[0] as StepBoxStep), card: [...(STEPS[0]?.card ?? []), ...more] }, ...STEPS.slice(1)], 40)
+  for (const bodyRows of [12, 42, 60]) {
+    const frame = stepFrameOf(bodyRows, stepCardTallest(rows))
+    for (const isMoving of [true, false]) {
+      const source = stepBoxSource(rows, { startAt: 2, room: frame.list, card: frame.card, isMoving })
+      const rules = source.slice(source.indexOf('<style>') + 7, source.indexOf('</style>'))
+      // one move tied to the wheel, and it is the list's rows
+      expect((rules.match(/animation-timeline/g) ?? []).length).toBe(1)
+      expect(rules).toContain('#all{animation:roll linear both;animation-timeline:scroll(root)}')
+      // the picture does not scroll with its document: it is held to the frame, as tall as the frame
+      expect(rules).toContain(`body>svg{position:fixed!important;left:0!important;top:0!important;width:100%!important;height:${frame.room}px!important}`)
+      // nothing moves the card or the list's window back into place: no such part, no such rule, no move downwards
+      for (const gone of ['id="pin"', '#pin', 'keyframes pin']) expect(source).not.toContain(gone)
+      expect(rules).not.toMatch(/translateY\([1-9]/)
+      expect(rules).not.toMatch(/(#card|\.lw|\.cd|\.vp)[^{}]*\{[^{}]*(animation|transform)/)
+      // the card and the list's window are the picture's own parts, side by side
+      expect(source).toMatch(/<\/style><svg class="lw" [^>]*><g id="all">/)
+      expect(source).toContain('</g></svg><g id="card">')
+    }
   }
 })
 
@@ -441,7 +468,8 @@ test('wheel T17 그림이 있는 단계의 칸 — 증거 줄 바로 아래에 �
   expect(source).toContain('<set attributeName="class" to="row now open" begin="r1.click" end="all.click"/>')
   expect(source).not.toMatch(/~\.row\{transform/)
   // the list (216) is shorter than its window here: the document is the picture — the window, the gap, the card
-  expect(source).toContain('body>svg{width:100%!important;height:468px!important}')
+  expect(source).toContain('body{height:468px!important}')
+  expect(source).toContain('width:100%!important;height:468px!important}')
   // the box's own rules name its rows and its card from the top down, so none of them reaches into a picture
   const boxRules = source.slice(source.indexOf('<style>') + 7, source.indexOf('</style>'))
   expect(boxRules).not.toMatch(/(^|[},])(text|\.\w[\w-]*)\{/)

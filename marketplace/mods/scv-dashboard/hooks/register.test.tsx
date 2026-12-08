@@ -15888,12 +15888,16 @@ test('wheel T7 긴 계획은 데스크톱 앱에서 그림 하나로 그려진�
   // tallest card, never taller than the window
   const height = Number(box[0]?.props?.height)
   const card = height - 608
-  expect(source).toContain('<g id="pin"><svg class="lw" x="0" y="0" width="100%" height="600"><g id="all">')
+  expect(source).toContain('</style><svg class="lw" x="0" y="0" width="100%" height="600"><g id="all">')
   expect(card).toBeGreaterThanOrEqual(40)
   expect(card).toBeLessThanOrEqual(600)
-  // the document is taller than the picture by what the list (40 rows of 44 px) has more than its window
-  expect(source).toContain(`body>svg{width:100%!important;height:${height + 1160}px!important}`)
-  expect(source).toContain('@keyframes pin{to{transform:translateY(1160px)}}@keyframes roll{to{transform:translateY(-1160px)}}')
+  // the document is taller than the picture by what the list (40 rows of 44 px) has more than its window. The
+  // picture is held to the frame, and the one move tied to the wheel is the list's rows
+  expect(source).toContain(`body{height:${height + 1160}px!important}`)
+  expect(source).toContain(`body>svg{position:fixed!important;left:0!important;top:0!important;width:100%!important;height:${height}px!important}`)
+  expect(source).toContain('@keyframes roll{to{transform:translateY(-1160px)}}')
+  expect((source.match(/animation-timeline/g) ?? []).length).toBe(1)
+  expect(source).not.toContain('pin')
   expect(source).toContain('top:836px;')
   // one press rule a row and one a card: a pressed row shows its step in the card, and opens nothing in the list
   expect((source.match(/<set /g) ?? []).length).toBe(80)
@@ -15976,7 +15980,7 @@ test('wheel T8b 상자보다 짧은 목록은 상자가 아니다 — 창이 크
   expect(String(small[0]?.props?.source)).toContain('<svg class="lw" x="0" y="0" width="100%" height="300">')
   expect(Number(small[0]?.props?.height)).toBeGreaterThanOrEqual(348)
   expect(Number(small[0]?.props?.height)).toBeLessThanOrEqual(608)
-  expect(String(small[0]?.props?.source)).toContain('@keyframes pin{to{transform:translateY(228px)}}')
+  expect(String(small[0]?.props?.source)).toContain('@keyframes roll{to{transform:translateY(-228px)}}')
 })
 
 test('wheel T9 다시 그려도 상자의 그림 글이 글자까지 같다 — 시간이 흘러도 그대로, 단계의 상태가 바뀌면 달라진다', async ($, on) => {
