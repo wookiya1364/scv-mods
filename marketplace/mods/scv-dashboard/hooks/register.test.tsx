@@ -15901,7 +15901,7 @@ test('wheel T7 긴 계획은 데스크톱 앱에서 그림 하나로 그려진�
   expect(source).toContain(`body{height:calc(${height}px + max(0px,1760px - var(--w)))!important}`)
   expect(source).toContain(`body>svg{position:fixed!important;left:0!important;top:0!important;width:100%!important;height:${height}px!important}`)
   expect(source).toContain('@keyframes roll{to{transform:translateY(min(0px,var(--w) - 1760px))}}')
-  expect((source.match(/animation-timeline/g) ?? []).length).toBe(2)
+  expect((source.match(/animation-timeline/g) ?? []).length).toBe(3)
   expect(source).not.toContain('pin')
   expect(source).toContain('top:836px;')
   // one press rule a row and one a card: a pressed row shows its step in the card, and opens nothing in the list
@@ -16022,10 +16022,14 @@ test('wheel T36 그림에 담을 수 없는 것은 그림 아래에 — 증거 �
   const closed = await drawnNodes($)
   const source = boxSource(closed)
   // closed at first: one line that says how many proof files there are — the only button under the picture
-  expect(boxButtons(closed).map(button => [button.props?.key, button.props?.label])).toEqual([['proof-toggle', '▸ 증거 사진 · 파일 열기 — 2개']])
+  // (above it, the line that opens the photos' own buttons — closed too, T45)
+  expect(boxButtons(closed).map(button => [button.props?.key, button.props?.label])).toEqual([
+    ['photo-toggle', '▸ 증거 열기 — 사진 1개'],
+    ['proof-toggle', '▸ 증거 사진 · 파일 열기 — 2개'],
+  ])
   expect(keyed(closed, 'Box', 'step-detail')).toEqual([])
-  // the picture's card of that step says its proof files by name
-  expect(cardWords(source)).toContain('증거 ▸ shot.png ▸ page.html')
+  // the picture's card of that step says its proof files by name, and where the photo opens
+  expect(cardWords(source)).toContain('증거 ▸ shot.png ↓ 아래 "증거 열기"의 3번 단추로 열기 ▸ page.html')
   // open: the step's name, then each file's button (a photo is drawn, with its button to see it large)
   await ui.press({ key: 'proof-toggle' })
   const opened = await drawnNodes($)
@@ -16052,6 +16056,100 @@ test('wheel T36 그림에 담을 수 없는 것은 그림 아래에 — 증거 �
   expect(buttons(again, 'proof-open-')).toEqual([])
   expect(boxSource(again)).toBe(source)
   await ui.unmount()
+})
+
+test('wheel T45 상자 바로 아래에 사진 증거를 여는 단추 줄 — 처음에는 접힌 한 줄이고, 누르면 단추들이 나오며, 단추를 누르면 그 파일이 열린다. 다시 누르면 접힌다. 사진이 아닌 증거(SVG · 문서)는 단추가 없고, 사진 증거가 없으면 줄도 없다', async ($, on) => {
+  const { clock, processes } = engine(on, longPlan({ steps: LONG(40, 0).map((step, i) => (i < 2 ? `[x] ${step}` : step)) }))
+  evidenceFiles(on, {
+    '/work/page.html': { text: '<p>글</p>', mtimeMs: 1_500_000 },
+    '/work/shot.png': { base64: 'AA', mtimeMs: 2_100_000 },
+    '/work/draw.svg': { text: '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>', mtimeMs: 2_100_000 },
+    '/work/evidence/pic.jpg': { base64: 'AA', mtimeMs: 2_100_000 },
+  })
+  await start($)
+  await doingWith($, 3)
+  clock.at = 2_000_000
+  expect((await doneWith($, 3, { evidence: ['page.html'] })).deny).toBeUndefined()
+  // a finished step whose proof is a page alone: no photo, so no row of buttons
+  const none = await drawnNodes($)
+  expect(buttons(none, 'photo-open-')).toEqual([])
+  expect(buttons(none, 'photo-toggle')).toEqual([])
+  expect(keyed(none, 'Box', 'photo-opens')).toEqual([])
+  expect(cardWords(boxSource(none))).not.toContain('단추로 열기')
+  await doingWith($, 4)
+  clock.at = 2_200_000
+  expect((await doneWith($, 4, { evidence: ['shot.png', 'draw.svg', 'evidence/pic.jpg'] })).deny).toBeUndefined()
+  await doingWith($, 21)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const nodes = await drawnNodes($)
+  const source = boxSource(nodes)
+  // closed at first: one line right under the picture that says how many photos open there — no button of a photo
+  // yet. It stands above the line that opens the rest, which is closed too
+  expect(boxButtons(nodes).map(button => [button.props?.key, button.props?.label])).toEqual([
+    ['photo-toggle', '▸ 증거 열기 — 사진 2개'],
+    ['proof-toggle', '▸ 증거 사진 · 파일 열기 — 4개'],
+  ])
+  expect(buttons(nodes, 'photo-open-')).toEqual([])
+  // the card of that step says under each photo's path where it opens — the same words whether the line is open
+  // or closed, so a press on the line never changes the picture
+  expect(cardWords(source)).toContain('증거 ▸ shot.png ↓ 아래 "증거 열기"의 4번 단추로 열기 ▸ draw.svg ▸ evidence/pic.jpg ↓ 아래 "증거 열기"의 4번 단추로 열기')
+  // open: one button for each photo — the step's number and the file's name; the SVG and the page have none
+  await ui.press({ key: 'photo-toggle' })
+  const opened = await drawnNodes($)
+  expect(boxButtons(opened).map(button => [button.props?.key, button.props?.label])).toEqual([
+    ['photo-toggle', '▾ 증거 열기 — 사진 2개'],
+    ['photo-open-4-0', '4 ▸ shot.png'],
+    ['photo-open-4-2', '4 ▸ pic.jpg'],
+    ['proof-toggle', '▸ 증거 사진 · 파일 열기 — 4개'],
+  ])
+  expect(buttons(opened, 'proof-open-')).toEqual([])
+  expect(boxSource(opened)).toBe(source)
+  // a press opens that file, and the picture stays the same document
+  expect(processes.some(argv => argv.includes('/work/evidence/pic.jpg'))).toBe(false)
+  await ui.press({ key: 'photo-open-4-2' })
+  expect(processes.some(argv => (argv[0] === 'open' || argv[0] === 'xdg-open') && argv[1] === '/work/evidence/pic.jpg')).toBe(true)
+  expect(processes.some(argv => argv.includes('/work/shot.png') && (argv[0] === 'open' || argv[0] === 'xdg-open'))).toBe(false)
+  expect(boxSource(await drawnNodes($))).toBe(source)
+  // the line closes it again; the other line opens and closes by itself
+  await ui.press({ key: 'photo-toggle' })
+  const again = await drawnNodes($)
+  expect(buttons(again, 'photo-toggle')).toEqual([['photo-toggle', '▸ 증거 열기 — 사진 2개']])
+  expect(buttons(again, 'photo-open-')).toEqual([])
+  expect(boxSource(again)).toBe(source)
+  await ui.press({ key: 'proof-toggle' })
+  const rest = await drawnNodes($)
+  expect(buttons(rest, 'photo-open-')).toEqual([])
+  expect(buttons(rest, 'proof-open-').map(([key]) => key)).toEqual(['proof-open-3-0', 'proof-open-4-0', 'proof-open-4-1', 'proof-open-4-2'])
+  await ui.unmount()
+})
+
+test('wheel T45b 영어를 고르면 사진 여는 단추 줄과 칸의 안내 줄에 한글이 남지 않는다', async ($, on) => {
+  const kit = engine(on, longPlan({ title: 'Long plan', steps: LONG(40, 0, 'step').map((step, i) => (i < 2 ? `[x] ${step}` : step)) }))
+  withProject(kit, { settings: '{"SCV_LANG":"english"}', index: EN_INDEX })
+  evidenceFiles(on, { '/work/shot.png': { base64: 'AA', mtimeMs: 1_500_000 } })
+  await start($)
+  await doingWith($, 3)
+  kit.clock.at = 2_000_000
+  expect((await doneWith($, 3, { evidence: ['shot.png'] })).deny).toBeUndefined()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const en = toLang(PACKS.english ?? null)
+  const closed = await drawnNodes($)
+  expect(buttons(closed, 'photo-toggle')).toEqual([['photo-toggle', en('▸ 증거 열기 — 사진 1개')]])
+  expect(en('▸ 증거 열기 — 사진 1개')).not.toMatch(/[가-힣]/)
+  await ui.press({ key: 'photo-toggle' })
+  const nodes = await drawnNodes($)
+  expect(buttons(nodes, 'photo-toggle')).toEqual([['photo-toggle', en('▾ 증거 열기 — 사진 1개')]])
+  expect(buttons(nodes, 'photo-open-')).toEqual([['photo-open-3-0', '3 ▸ shot.png']])
+  expect(textsOf(flatNodes(keyed(nodes, 'Box', 'photo-opens')[0])).join(' ')).not.toMatch(/[가-힣]/)
+  const english = nodes.filter(node => node.type === 'Svg' && String(node.props?.alt ?? '').startsWith('Step flow box'))
+  expect(String(english[0]?.props?.source).match(/[가-힣]+/g)).toBeNull()
+  // (the card cuts a long line to its width: the words are read back joined)
+  expect(cardWords(String(english[0]?.props?.source))).toContain(en('↓ 아래 "증거 열기"의 3번 단추로 열기'))
+  await ui.unmount()
+  for (const said of ['▸ 증거 열기 — 사진 1개', '▾ 증거 열기 — 사진 1개', '↓ 아래 "증거 열기"의 3번 단추로 열기']) {
+    expect(toLang(PACKS.english ?? null)(said)).not.toMatch(/[가-힣]/)
+    expect(toLang(PACKS.japanese ?? null)(said)).not.toMatch(/[가-힣]/)
+  }
 })
 
 test('wheel T36b 진행 표시를 알린 지금 단계 — 그림 아래에 "지금 진행" 칸이 서고, 그 글은 그림 글에 들어가지 않는다', async ($, on) => {

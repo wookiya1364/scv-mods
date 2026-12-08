@@ -361,6 +361,8 @@ declare module 'claude-code' {
       showCalls: boolean
       // the proof files under the step flow's picture (photos, the buttons that open a file) are open
       proofOpen: boolean
+      // the row of buttons that open the photo proofs, right under the step flow's picture, is open
+      photoOpen: boolean
       startedSteps: { plan: string; step: number }[]
       // steps seen owning work behind the conversation whose end is not yet reported (this session only)
       behindMemory: { plan: string; step: number }[]

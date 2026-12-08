@@ -711,6 +711,10 @@ export const WORDS: Readonly<Record<string, readonly [english: string, japanese:
   // the row under the step flow's picture
   '▸ 증거 사진 · 파일 열기 — {#0}개': ['▸ Proof photos · open files — {0}', '▸ 証拠の写真 · ファイルを開く — {0}件'],
   '▾ 증거 사진 · 파일 열기 — {#0}개': ['▾ Proof photos · open files — {0}', '▾ 証拠の写真 · ファイルを開く — {0}件'],
+  // the line that opens the row of buttons for the photo proofs, and the card's line that points at it
+  '▸ 증거 열기 — 사진 {#0}개': ['▸ Open proof — {0} photos', '▸ 証拠を開く — 写真 {0} 枚'],
+  '▾ 증거 열기 — 사진 {#0}개': ['▾ Open proof — {0} photos', '▾ 証拠を開く — 写真 {0} 枚'],
+  '↓ 아래 "증거 열기"의 {#0}번 단추로 열기': ['↓ Open with button {0} under "Open proof" below', '↓ 下の「証拠を開く」の {0} 番のボタンで開く'],
   '지금 진행 — {#0}. {1}': ['Running now — {0}. {1}', '現在の進行 — {0}. {1}'],
   메모: ['Note', 'メモ'],
   재생: ['Play', '再生'],
