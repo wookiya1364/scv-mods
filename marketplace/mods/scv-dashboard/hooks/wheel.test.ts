@@ -18,6 +18,7 @@ import {
   stepBoxRows,
   stepBoxSource,
   stepDidLines,
+  stepFrameOf,
   wheelBoxFit,
   wheelRoomOf,
   wrapToCells,
@@ -58,7 +59,7 @@ test('wheel T2 긴 글을 칸 수에 맞춰 나눈다 — 낱말 사이에서 �
   }
 })
 
-test('wheel T3 단계를 상자의 줄로 바꾼다 — 번호 · 이름 줄들 · 상태 글 · 자세히 줄들, 높이는 줄 높이의 합', () => {
+test('wheel T3 단계를 상자의 줄로 바꾼다 — 번호 · 이름 줄들 · 상태 글 · 단계 칸의 제목과 줄들, 높이는 줄 높이의 합', () => {
   const rows = stepBoxRows(STEPS, 40)
   expect(rows).toHaveLength(4)
   expect(rows.map(row => row.step)).toEqual([1, 2, 3, 4])
@@ -68,22 +69,29 @@ test('wheel T3 단계를 상자의 줄로 바꾼다 — 번호 · 이름 줄들 
   expect(rows[1]?.lines).toEqual(['2. 줄들을 그림 글로 만든다 휠과 누르면', '펼침과 시작 자리까지'])
   expect(rows.map(row => row.word)).toEqual(['끝남', '진행 중  ◀ 지금 여기', '확인 기다림', '기다림'])
   expect(rows.map(row => row.look)).toEqual([[], [], ['볼 것: 상자의 높이'], []])
-  // the detail: what the step does, its state, its note and its proof files — each only when there is one
-  expect(rows[0]?.detail).toEqual(['하는 일 — wheelRoomOf · wrapToCells', '상태 — 끝남', '증거 — evidence/a.png · evidence/b.png'])
-  expect(rows[1]?.detail).toEqual(['하는 일 — stepBoxSource', '상태 — 진행 중', '메모 — 그림 글 만드는 중'])
-  expect(rows[3]?.detail).toEqual(['하는 일 — 실제 창에서 본다', '상태 — 기다림'])
+  // the step's card: its title (number, name and state), then what the step does, its note and its proof files —
+  // each only when there is one. The state stands in the title, so the lines do not say it again.
+  expect(rows[0]?.title).toEqual(['1. 틀을 만든다 — 끝남'])
+  expect(rows[1]?.title).toEqual(wrapToCells('2. 줄들을 그림 글로 만든다 휠과 누르면 펼침과 시작 자리까지 — 진행 중', 38))
+  expect(rows[1]?.title.length).toBe(2)
+  expect(rows[0]?.detail).toEqual(['하는 일 — wheelRoomOf · wrapToCells', '증거 — evidence/a.png · evidence/b.png'])
+  expect(rows[1]?.detail).toEqual(['하는 일 — stepBoxSource', '메모 — 그림 글 만드는 중'])
+  expect(rows[3]?.detail).toEqual(['하는 일 — 실제 창에서 본다'])
+  // how tall the card's content is: a line is 20 px, 12 px around
+  expect(rows.map(row => row.detailPx)).toEqual(rows.map(row => (row.title.length + row.detail.length) * 20 + 12))
+  expect(rows[0]?.detailPx).toBe(72)
   // the line to the next step takes the colour of the step it leaves: each row knows its neighbours
   expect(rows.map(row => [row.prev, row.next])).toEqual([[null, 'doing'], ['done', 'review'], ['doing', 'waiting'], ['review', null]])
   // one name line and a state line: 44. One more line (a second name line, a line of what to look at): 64.
   expect(rows.map(row => row.height)).toEqual([44, 64, 64, 44])
   expect(stepBoxHeight(rows)).toBe(216)
   // the heads of the detail are said in the pane's language
-  const said = stepBoxRows(STEPS, 40, { does: 'Does', state: 'State', note: 'Note', proof: 'Proof' })
-  expect(said[1]?.detail).toEqual(['Does — stepBoxSource', 'State — 진행 중', 'Note — 그림 글 만드는 중'])
+  const said = stepBoxRows(STEPS, 40, { does: 'Does', note: 'Note', proof: 'Proof' })
+  expect(said[1]?.detail).toEqual(['Does — stepBoxSource', 'Note — 그림 글 만드는 중'])
   expect(stepBoxRows([], 40)).toEqual([])
 })
 
-test('wheel T3b 자세히에 단계 칸의 글이 더 붙는다 — 하는 일 아래에 함수의 쓰임, 증거 아래에 증거의 말, 끝에 이 단계에서 한 일. 들여쓴 줄은 나뉘어도 들여쓰기가 남는다', () => {
+test('wheel T3b 단계 칸에 글이 더 붙는다 — 하는 일 아래에 함수의 쓰임, 증거 아래에 증거의 말, 끝에 이 단계에서 한 일. 들여쓴 줄은 나뉘어도 들여쓰기가 남는다', () => {
   const extra = {
     doesMore: ['  wheelRoomOf — 창의 줄 수로 상자의 높이를 정한다'],
     proofMore: ['  화면 두 장'],
@@ -94,7 +102,6 @@ test('wheel T3b 자세히에 단계 칸의 글이 더 붙는다 — 하는 일 �
     '하는 일 — wheelRoomOf · wrapToCells',
     '  wheelRoomOf — 창의 줄 수로 상자의',
     '  높이를 정한다',
-    '상태 — 끝남',
     '증거 — evidence/a.png · evidence/b.png',
     '  화면 두 장',
     '이 단계에서 한 일 — 새로 만듦 2 ·',
@@ -105,34 +112,53 @@ test('wheel T3b 자세히에 단계 칸의 글이 더 붙는다 — 하는 일 �
     '  선 색을 고르고 그 색을 줄과 점에',
     '  같이 쓴다',
   ])
-  // the row itself is no taller: the detail only shows when the row is pressed
+  // the row itself is no taller: these lines stand in the card under the list
   expect(row?.height).toBe(44)
-  const source = stepBoxSource(stepBoxRows([{ ...(STEPS[0] as StepBoxStep), ...extra }, ...STEPS.slice(1)], 40), { startAt: null, room: 120, isMoving: false })
+  expect(row?.detailPx).toBe((1 + 12) * 20 + 12)
+  const source = stepBoxSource(stepBoxRows([{ ...(STEPS[0] as StepBoxStep), ...extra }, ...STEPS.slice(1)], 40), { startAt: null, room: 120, card: 80, isMoving: false })
   expect(source).toContain('>  나눈다<')
   expect(source).toContain('white-space:pre')
-  expect(source).toMatch(/\.open\.d13~\.row\{transform:translateY\(272px\)\}/)
+  // a pressed row pushes no row: the list keeps its height
+  expect(source).not.toMatch(/~\.row\{transform/)
   // what the proof says shows only under a proof: a step with no proof file drops it
-  expect(stepBoxRows([{ ...(STEPS[0] as StepBoxStep), proofs: [], proofMore: ['  화면 두 장'] }], 40)[0]?.detail).toEqual(['하는 일 — wheelRoomOf · wrapToCells', '상태 — 끝남'])
+  expect(stepBoxRows([{ ...(STEPS[0] as StepBoxStep), proofs: [], proofMore: ['  화면 두 장'] }], 40)[0]?.detail).toEqual(['하는 일 — wheelRoomOf · wrapToCells'])
 })
 
-test('wheel T4 그림 글 — 스스로 도는 문서 · 줄마다 누르면 펼침 · 시작 자리 · 진행 중의 움직임, 앱이 지우는 것은 없다', () => {
+test('wheel T4 그림 글 — 스스로 도는 문서 · 목록 아래에 붙어 있는 단계 칸 · 줄을 누르면 그 칸이 그 단계로 · 시작 자리 · 진행 중의 움직임, 앱이 지우는 것은 없다', () => {
   const rows = stepBoxRows(STEPS, 40)
-  const source = stepBoxSource(rows, { startAt: 2, room: 120, isMoving: true })
-  // (1) the frame's own document scrolls, and is as tall as the list
+  const source = stepBoxSource(rows, { startAt: 2, room: 120, card: 80, isMoving: true })
+  // (1) the frame's own document scrolls, and is as tall as the list and the card under it
   expect(source).toContain('overflow-y:auto!important')
-  expect(source).toContain('body>svg{width:100%!important;height:216px!important}')
-  // (2) one press rule a row: a press puts 'open' on the row, a press anywhere in the list takes it off
-  expect((source.match(/<set /g) ?? []).length).toBe(4)
+  expect(source).toContain('body>svg{width:100%!important;height:296px!important}')
+  // (2) one press rule a row: a press marks the row, a press anywhere in the list takes the mark off. A pressed row
+  // opens nothing inside the list and pushes no row
+  expect((source.match(/ to="row( now)? open" /g) ?? []).length).toBe(4)
   for (const row of rows) expect(source).toContain(`begin="r${row.step}.click" end="all.click"`)
-  // (3) an open row shows its detail, moves the rows after it down and makes the document taller
-  expect(source).toContain('.open>.detail{display:inline}')
-  expect(source).toMatch(/\.open\.d3~\.row\{transform:translateY\(\d+px\)\}/)
-  expect(source).toMatch(/body>svg:has\(#all>\.open\.d3\)\{height:\d+px!important\}/)
+  expect(source).not.toContain('class="detail"')
+  expect(source).not.toMatch(/~\.row\{transform/)
+  expect(source).not.toMatch(/body>svg:has\(/)
+  // (3) the card: one for each step, under the list. It follows the scroll, so it stays at the box's lower edge
+  expect((source.match(/<g class="cd[^"]*" id="c\d+">/g) ?? []).length).toBe(4)
+  expect(source).toContain('#card{animation:pin linear both;animation-timeline:scroll(root)}')
+  expect(source).toContain('@keyframes pin{to{transform:translateY(176px)}}')
+  // a press on a row shows that step's card; with no row pressed the card is the step work stands at
+  for (const row of rows) expect(source).toMatch(new RegExp(`<g class="cd[^"]*" id="c${row.step}"><set attributeName="class" to="cd[^"]* on" begin="r${row.step}\\.click" end="all\\.click"/>`))
+  expect(source).toMatch(/<g class="cd now( cut)?" id="c2">/)
+  expect(source).toContain('<g class="row now" id="r2">')
+  expect((source.match(/class="(cd|row) now( cut)?"/g) ?? []).length).toBe(2)
+  expect(source).toContain('#card>.cd{display:none}#card>.on,#card:not(:has(>.on))>.now{display:inline}')
+  // the card says the step's title and lines
+  expect(source).toContain('>2. 줄들을 그림 글로 만든다 휠과 누르면<')
+  expect(source).toContain('>하는 일 — stepBoxSource<')
+  expect(source).toContain('>메모 — 그림 글 만드는 중<')
   // (4) the document starts where the step in progress is: one row of what came before stays in view
   expect(source).toContain('scroll-initial-target:nearest')
   expect(source).toContain('top:0px;')
-  expect(stepBoxSource(rows, { startAt: 3, room: 120, isMoving: true })).toContain('top:44px;')
-  expect(stepBoxSource(rows, { startAt: null, room: 120, isMoving: true })).not.toContain('scroll-initial-target')
+  expect(stepBoxSource(rows, { startAt: 3, room: 120, card: 80, isMoving: true })).toContain('top:44px;')
+  const top = stepBoxSource(rows, { startAt: null, room: 120, card: 80, isMoving: true })
+  expect(top).not.toContain('scroll-initial-target')
+  // with no step to start at, the card is the first step's
+  expect(top).toContain('<g class="cd now" id="c1">')
   // (5) the step in progress moves
   expect(source).toContain('animation:spread')
   // nothing the app takes out of a picture, and a name's own marks are written as text
@@ -144,12 +170,57 @@ test('wheel T4 그림 글 — 스스로 도는 문서 · 줄마다 누르면 펼
   expect(source.length).toBeLessThan(WHEEL_SOURCE_LIMIT)
 })
 
+test('wheel T25 상자와 단계 칸의 높이 — 상자는 창의 보이는 줄의 3분의 2, 그 안의 단계 칸은 상자의 45%. 가장 작게는 열네 줄과 여덟 줄', () => {
+  expect([54, 60, 30, 12, 0].map(stepFrameOf)).toEqual([
+    { room: 720, card: 320 },
+    { room: 800, card: 360 },
+    { room: 400, card: 180 },
+    { room: 280, card: 160 },
+    { room: 280, card: 160 },
+  ])
+})
+
+test('wheel T26 단계 칸의 자리와 크기 — 상자의 아래쪽. 글이 칸보다 길면 잘리고, 칸을 누르면 커졌다가 다시 누르면 돌아온다', () => {
+  const long = { doesMore: Array.from({ length: 9 }, (_, i) => `  fn${i} — 쓰임 ${i}`) }
+  const rows = stepBoxRows([{ ...(STEPS[0] as StepBoxStep), ...long }, ...STEPS.slice(1)], 40)
+  const source = stepBoxSource(rows, { startAt: 2, room: 400, card: 160, isMoving: false })
+  // the card stands in the box's last 160 px; pressed large, it leaves one row of the list in view
+  expect(source).toContain('#card>.cd>.sz>.bg{x:1px;y:241px;width:calc(100% - 2px);height:158px}')
+  expect(source).toContain('#card>.cd>.big>.bg{y:45px;height:354px}')
+  // a card whose lines fit: its lines stand in a window as tall as the card, and it has no press of its own
+  expect(source).toContain('<g class="cd now" id="c2">')
+  expect(source).toMatch(/id="c2">.*?<svg class="vp" x="4" y="244" height="152">/)
+  // step 1 has more lines than the card holds (12 lines, 252 px): it is cut and says so. A press on the card makes
+  // it large, a press on the large card makes it small again — two press places, because a press that both opens and
+  // closes leaves it open. A press on a row of the list makes it small too.
+  expect(rows[0]?.detailPx).toBe(252)
+  expect(source).toContain('<g class="cd cut" id="c1">')
+  const press = 'begin="m1.click" end="l1.click;all.click"'
+  expect(source).toContain(`<set attributeName="class" to="sz big" ${press}/>`)
+  expect(source).toContain(`<svg class="vp" x="4" y="244" height="132"><set attributeName="y" to="48" ${press}/><set attributeName="height" to="328" ${press}/>`)
+  expect(source).toContain('<g class="mo" id="m1"><rect class="ht" x="0" y="240" width="100%" height="160"/>')
+  expect(source).toContain('<g class="le" id="l1"><rect class="ht" x="0" y="44" width="100%" height="356"/>')
+  expect(source).toContain('>▾ 누르면 크게<')
+  expect(source).toContain('>▴ 누르면 작게<')
+  expect(source).toContain('#card>.cd>.sz>.le,#card>.cd>.big>.mo{display:none}#card>.cd>.big>.le{display:inline}')
+  expect((source.match(/ to="sz big" /g) ?? []).length).toBe(1)
+  expect((source.match(/ class="(mo|le)" /g) ?? []).length).toBe(2)
+  // the words are the pane's
+  const said = stepBoxSource(rows, { startAt: 2, room: 400, card: 160, isMoving: false, more: 'Press to enlarge', less: 'Press to shrink' })
+  expect(said).toContain('>▾ Press to enlarge<')
+  expect(said).toContain('>▴ Press to shrink<')
+  expect(said).not.toContain('누르면 크게')
+  expect(said).not.toContain('누르면 작게')
+  // a box too low for a large card: the card keeps its size
+  expect(stepBoxSource(rows, { startAt: 2, room: 180, card: 160, isMoving: false })).toContain('#card>.cd>.big>.bg{y:21px;height:158px}')
+})
+
 test('wheel T5 같은 값이면 글자까지 같은 그림 글이고, 값이 바뀌면 다른 글이다 — 움직임을 끄면 움직임 꾸밈이 없다', () => {
-  const draw = (steps: readonly StepBoxStep[], isMoving = true) => stepBoxSource(stepBoxRows(steps, 40), { startAt: 2, room: 120, isMoving })
+  const draw = (steps: readonly StepBoxStep[], isMoving = true) => stepBoxSource(stepBoxRows(steps, 40), { startAt: 2, room: 120, card: 80, isMoving })
   expect(draw(STEPS)).toBe(draw(STEPS.map(step => ({ ...step, proofs: [...step.proofs] }))))
   expect(draw(STEPS.map((step, i) => (i === 3 ? { ...step, shown: 'doing' as const } : step)))).not.toBe(draw(STEPS))
   const still = draw(STEPS, false)
-  expect(still).not.toContain('animation')
+  expect(still).not.toContain('animation:spread')
   expect(still).not.toBe(draw(STEPS))
 })
 
@@ -159,7 +230,7 @@ test('wheel T3c 그림 글이 한도를 넘을 때 쓰는 줄 — 단계 칸이 
   const lean = stepBoxRows(STEPS.map(step => stepBoxLean({ ...step, ...more })), 40)
   expect(lean).toEqual(stepBoxRows(STEPS, 40))
   expect(lean.map(row => row.height)).toEqual(full.map(row => row.height))
-  const sourceOf = (rows: typeof full) => stepBoxSource(rows, { startAt: null, room: 120, isMoving: false }).length
+  const sourceOf = (rows: typeof full) => stepBoxSource(rows, { startAt: null, room: 120, card: 80, isMoving: false }).length
   expect(sourceOf(lean)).toBeLessThan(sourceOf(full))
 })
 
@@ -214,7 +285,7 @@ test('wheel T16 SVG 증거 파일을 상자 안에 넣을 그림으로 다듬는
   expect(proofPictureOf('<svg viewBox="0 0 10 10"><g><svg viewBox="0 0 1 1"><rect/></svg><svg/></g></svg>', 'm')).not.toBeNull()
 })
 
-test('wheel T17 그림이 있는 단계의 자세히 — 증거 줄 바로 아래에 그림, 그 뒤의 줄은 그림 높이만큼 내려가고, 펼친 높이에 그림이 더해진다', () => {
+test('wheel T17 그림이 있는 단계의 칸 — 증거 줄 바로 아래에 그림, 그 뒤의 줄은 그림 높이만큼 내려가고, 칸의 내용 높이에 그림이 더해진다', () => {
   const wide = proofPictureOf(CHART, 'p1-0') as NonNullable<ReturnType<typeof proofPictureOf>>
   const tall = { head: 'class="proof p1-1" viewBox="0 0 10 20" preserveAspectRatio="xMinYMin meet"', inner: '<rect width="10" height="20"/>', ratio: 2 }
   const step: StepBoxStep = { ...(STEPS[0] as StepBoxStep), did: ['한 일 — 새로 만듦 1'], pictures: [wide, tall] }
@@ -225,29 +296,29 @@ test('wheel T17 그림이 있는 단계의 자세히 — 증거 줄 바로 아�
   expect(row?.pictures[1]?.height).toBe(220)
   expect(row?.pictures[1]?.width).toBe(110)
   expect((row?.pictures[0]?.width ?? 0) > 110).toBe(true)
-  // the pictures stand after the proof line (three lines), before what the step did
-  expect(row?.picturesAt).toBe(3)
-  expect(row?.detail).toHaveLength(4)
+  // the pictures stand after the proof line (two lines), before what the step did
+  expect(row?.picturesAt).toBe(2)
+  expect(row?.detail).toHaveLength(3)
   const picturesPx = (row?.pictures[0]?.height ?? 0) + 8 + 220 + 8
-  expect(row?.detailPx).toBe(4 * 20 + 12 + picturesPx)
-  // closed, the row is as tall as without pictures
+  expect(row?.detailPx).toBe((1 + 3) * 20 + 12 + picturesPx)
+  // the row is as tall as without pictures
   expect(rows.map(one => one.height)).toEqual(stepBoxRows(STEPS, 40).map(one => one.height))
-  const source = stepBoxSource(rows, { startAt: null, room: 120, isMoving: false })
-  // drawn inside the row's detail: under the third line, the second under the first
-  const firstTop = 44 + 6 + 3 * 20
-  expect(source).toContain(`<svg ${wide.head} x="44" y="${firstTop}" width="${row?.pictures[0]?.width}" height="${row?.pictures[0]?.height}">`)
-  expect(source).toContain(`<svg ${tall.head} x="44" y="${firstTop + (row?.pictures[0]?.height ?? 0) + 8}" width="110" height="220">`)
-  expect(source).toContain(`<text class="dl" x="44" y="${44 + 17 + 3 * 20 + picturesPx}">한 일 — 새로 만듦 1</text>`)
-  // the open row pushes the rows after it down by its lines and its pictures
-  expect(source).toContain(`<g class="row d4p${picturesPx}" id="r1">`)
-  expect(source).toContain(`<set attributeName="class" to="row d4p${picturesPx} open" begin="r1.click" end="all.click"/>`)
-  expect(source).toContain(`#all>.open.d4p${picturesPx}~.row{transform:translateY(${row?.detailPx}px)}`)
-  expect(source).toContain(`body>svg:has(#all>.open.d4p${picturesPx}){height:${stepBoxHeight(rows) + (row?.detailPx ?? 0)}px!important}`)
-  // the box's own rules name its rows from the list down, so none of them reaches into a picture
+  const source = stepBoxSource(rows, { startAt: null, room: 300, card: 160, isMoving: false })
+  // drawn inside the step's card: under the title and the two lines, the second under the first
+  const firstTop = 6 + (1 + 2) * 20
+  expect(source).toContain(`<svg ${wide.head} x="10" y="${firstTop}" width="${row?.pictures[0]?.width}" height="${row?.pictures[0]?.height}">`)
+  expect(source).toContain(`<svg ${tall.head} x="10" y="${firstTop + (row?.pictures[0]?.height ?? 0) + 8}" width="110" height="220">`)
+  expect(source).toContain(`<text class="dl" x="10" y="${18 + (1 + 2) * 20 + picturesPx}">한 일 — 새로 만듦 1</text>`)
+  // the list's row holds no picture and pushes no row
+  expect(source).toContain('<g class="row now" id="r1">')
+  expect(source).toContain('<set attributeName="class" to="row now open" begin="r1.click" end="all.click"/>')
+  expect(source).not.toMatch(/~\.row\{transform/)
+  expect(source).toContain(`body>svg{width:100%!important;height:${stepBoxHeight(rows) + 160}px!important}`)
+  // the box's own rules name its rows and its card from the top down, so none of them reaches into a picture
   const boxRules = source.slice(source.indexOf('<style>') + 7, source.indexOf('</style>'))
   expect(boxRules).not.toMatch(/(^|[},])(text|\.\w[\w-]*)\{/)
-  expect(boxRules).toContain('#all>.row>text,#all>.row>.detail>text{font:13px')
-  expect(boxRules).toContain('#all>.open>.detail{display:inline}')
+  expect(boxRules).toContain('#all>.row>text{font:13px')
+  expect(boxRules).toContain('#card>.cd>.sz>.vp>text{font:12px')
   // still nothing the app takes out, and within the limit
   for (const gone of ['<script', '<foreignObject', '<image', '<a ', 'javascript:']) expect(source).not.toContain(gone)
   expect([...source.matchAll(/href="([^"]*)"/g)].every(found => (found[1] ?? '').startsWith('#'))).toBe(true)
@@ -258,7 +329,7 @@ test('wheel T17 그림이 있는 단계의 자세히 — 증거 줄 바로 아�
   const plain = stepBoxRows([step, ...STEPS.slice(1)].map(stepBoxPlain), 40)
   expect(plain[0]?.pictures).toEqual([])
   expect(plain[0]?.detail).toEqual(row?.detail)
-  expect(plain[0]?.detailPx).toBe(4 * 20 + 12)
+  expect(plain[0]?.detailPx).toBe((1 + 3) * 20 + 12)
   expect(stepBoxRows([step].map(stepBoxLean), 40)[0]?.pictures).toEqual([])
 })
 
