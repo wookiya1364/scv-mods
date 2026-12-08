@@ -6200,6 +6200,19 @@ const WHEEL_ROW_PX = 44
 // The box's height: half of the lines the pane shows (a line is 20 px), six lines at least.
 export const wheelRoomOf = (bodyRows: number): number => Math.max(WHEEL_MIN_LINES, Math.floor((Number.isFinite(bodyRows) ? bodyRows : 0) / 2)) * WHEEL_LINE_PX
 
+const STEP_CARD_GAP_PX = 8
+const STEP_CARD_PAD_PX = 8
+// The step flow's picture: the list in a window as tall as a wheel box (list) and, under that window, the card of
+// the pressed step (card) — the place the step card always had, under the flow. The card is as tall as the plan's
+// tallest card (tallest: its content's height), whatever that is: every card shows whole, none is cut. room: the
+// whole picture — the window, a gap, the card.
+export const stepFrameOf = (bodyRows: number, tallest: number): { room: number; list: number; card: number } => {
+  const list = wheelRoomOf(Number.isFinite(bodyRows) ? bodyRows : 0)
+  const card = Math.max(WHEEL_LINE_PX * 2, Math.ceil(Number.isFinite(tallest) ? tallest : 0) + STEP_CARD_PAD_PX)
+
+  return { room: list + STEP_CARD_GAP_PX + card, list, card }
+}
+
 // One word cut into pieces that fit a width, a letter at least on each.
 const cutToCells = (word: string, cells: number): string[] => {
   const parts: string[] = []
@@ -6240,32 +6253,243 @@ export const wrapToCells = (text: string, cells: number): string[] => {
   return line === '' ? (lines.length === 0 ? [''] : lines) : [...lines, line]
 }
 
-// A step as the box draws it: a line of the list. word: the state line as the flow says it. look: what a person is
-// to look at ('' for none). step: its number when it is not its place in the list. What the step does, its proof and
-// what it did are not the box's: they stand in the step card the pane draws under the box.
-export type StepBoxStep = { name: string; shown: StageState; word: string; look: string; step?: number }
-export type StepBoxRow = { step: number; lines: string[]; tone: StageState; word: string; look: string[]; prev: StageState | null; next: StageState | null; height: number }
+// A step as the box draws it. word: the state line as the flow says it. look: what a person is to look at ('' for
+// none). state: the state as the card's title says it. step: its number when it is not its place in the list.
+// card · cardAfter: the lines of the step's card under the list, shown when the row is pressed — before and after
+// the proof pictures. pictures: the SVG proof pictures.
+export type StepBoxStep = {
+  name: string
+  shown: StageState
+  word: string
+  look: string
+  state: string
+  step?: number
+  card?: readonly StepCardLine[]
+  cardAfter?: readonly StepCardLine[]
+  pictures?: readonly ProofPicture[]
+}
 
-// The steps as the rows of the box: the number and the name cut into lines, the state line and what to look at. A
-// row with one name line is as tall as a row of the flow today (44 px); every line more adds a line's height.
+// One line of a step's card. look: how it is drawn — a part's title (head), plain text, a dim line, the title of
+// what the step made (made) or used (used), a warning (warn). The leading spaces are the line's indent and stay.
+// isExtra: a line the card drops first when the picture's text is over the app's limit.
+export type StepCardLook = 'head' | 'text' | 'dim' | 'made' | 'used' | 'warn'
+export type StepCardLine = { text: string; look: StepCardLook; isExtra?: true }
+// What a step's card says. builds: the functions the step's line names. fallback: what the step does when it names
+// none. proof: a finished step's proof — its files, what it says, its output; null for a step not finished.
+// done: what the step made and used; null when nothing was recorded; 'later' for a step not finished — its lists
+// grow while it runs, and a picture whose text changes opens again at its start, so they show once it has ended.
+export type StepCardInput = {
+  builds: readonly FunctionLine[]
+  fallback: string
+  note: string
+  proof: { files: readonly string[]; note: string; isMissing: boolean; output: string } | null
+  done: { made: readonly DoneFunction[]; used: readonly DoneFunction[] } | null | 'later'
+}
+
+// A step's card as lines, part by part as the step card under the flow always showed them: what it does (a bullet
+// per function with what the function is for under it), its note, its proof (the files, what the proof says), and
+// what it did — the functions it made and the functions it used, each list under its own title, a list with
+// nothing saying so. before: the lines above the proof pictures. after: the lines under them. say: the pane's
+// translation.
+export const stepCardLines = (one: StepCardInput, say: (text: string) => string = text => text): { before: StepCardLine[]; after: StepCardLine[] } => {
+  const gap: StepCardLine = { text: '', look: 'text' }
+  const does: StepCardLine[] = [
+    { text: say('하는 일'), look: 'head' },
+    ...(one.builds.length > 0
+      ? one.builds.flatMap((line): StepCardLine[] => [
+          { text: functionBullet(line.name, line.kind), look: 'text' },
+          ...(line.role ? [{ text: `    ${firstClause(line.role)}`, look: 'dim', isExtra: true } as const] : []),
+        ])
+      : ([
+          { text: say('순수함수 없음'), look: 'text' },
+          { text: `    ${one.fallback}`, look: 'dim' },
+        ] as const)),
+  ]
+  const note: StepCardLine[] = one.note === '' ? [] : [gap, { text: say('메모'), look: 'head' }, { text: one.note, look: 'text' }]
+  const proof: StepCardLine[] = one.proof === null ? [] : [gap, { text: say('증거'), look: 'head' }, ...one.proof.files.map((path): StepCardLine => ({ text: `▸ ${path}`, look: 'text' }))]
+  const firstOutput = one.proof?.output.split('\n').find(line => line.trim() !== '')?.trim() ?? ''
+  const said: StepCardLine[] =
+    one.proof === null
+      ? []
+      : [
+          ...(one.proof.note ? [{ text: say(one.proof.note), look: one.proof.isMissing ? 'warn' : 'text' } as const] : []),
+          ...(firstOutput ? [{ text: firstOutput, look: 'dim', isExtra: true } as const] : []),
+        ]
+  const list = (title: string, look: 'made' | 'used', found: readonly DoneFunction[]): StepCardLine[] => [
+    { text: say(`${title} ${found.length}`), look, isExtra: true },
+    ...(found.length === 0
+      ? [{ text: `  ${say('없음')}`, look: 'dim', isExtra: true } as const]
+      : found.flatMap((fn): StepCardLine[] => [
+          { text: `  ${functionBullet(fn.name)}`, look: 'text', isExtra: true },
+          ...(fn.detail ? [{ text: `      ${fn.detail}`, look: 'dim', isExtra: true } as const] : []),
+        ])),
+  ]
+  // the two lists are lines the card can do without, and their title goes with them
+  const did: StepCardLine[] =
+    one.done === 'later'
+      ? []
+      : one.done === null || one.done.made.length + one.done.used.length === 0
+      ? [gap, { text: say('이 단계에서 한 일'), look: 'head' }, { text: say('기록 없음 — Claude가 이 세션에서 단계 시작을 알린 뒤의 작업만 셉니다'), look: 'dim' }]
+      : [{ ...gap, isExtra: true }, { text: say('이 단계에서 한 일'), look: 'head', isExtra: true }, ...list('새로 만듦', 'made', one.done.made), ...list('가져다 씀', 'used', one.done.used)]
+
+  return { before: [...does, ...note, ...proof], after: [...said, ...did] }
+}
+
+// A line cut to a width with its indent (leading spaces) kept on every piece.
+const wrapIndented = (line: string, cells: number): string[] => {
+  const indent = line.match(/^ */)?.[0] ?? ''
+
+  return wrapToCells(line.slice(indent.length), Math.max(1, cells - indent.length)).map(piece => `${indent}${piece}`)
+}
+// A proof picture as the box draws it: an SVG file's own shapes, nested in the box's picture. head: the attributes of
+// its outer tag but for place and size. ratio: height over width.
+export type ProofPicture = { head: string; inner: string; ratio: number }
+// title · detail: the lines of the step's card — its title (number, name, state), then what it does, its note, its
+// proof and what it did, each cut to the card's width with its look. pictures: the proof pictures drawn after the
+// first picturesAt lines of the detail, each with the size it is drawn at. detailPx: how tall the card's content is.
+export type StepBoxRow = {
+  step: number
+  lines: string[]
+  tone: StageState
+  word: string
+  look: string[]
+  title: string[]
+  detail: { text: string; look: StepCardLook }[]
+  pictures: (ProofPicture & { width: number; height: number })[]
+  picturesAt: number
+  detailPx: number
+  prev: StageState | null
+  next: StageState | null
+  height: number
+}
+
+// The steps as the rows of the box: the number and the name cut into lines, the state line, and the lines of the
+// step's card. A row with one name line is as tall as a row of the flow today (44 px); every line more adds a line's
+// height. The card's title says the state, so the card's lines do not say it again.
 export const stepBoxRows = (steps: readonly StepBoxStep[], cells: number): StepBoxRow[] =>
   steps.map((step, i) => {
-    const lines = wrapToCells(`${step.step ?? i + 1}. ${step.name}`, cells)
+    const number = step.step ?? i + 1
+    const lines = wrapToCells(`${number}. ${step.name}`, cells)
     const look = step.look === '' ? [] : wrapToCells(step.look, cells)
+    const cut = (list: readonly StepCardLine[]) => list.flatMap(line => wrapIndented(line.text, Math.max(1, cells - 2)).map(text => ({ text, look: line.look })))
+    const title = wrapToCells(`${number}. ${step.name} — ${step.state}`, Math.max(1, cells - 2))
+    const before = cut(step.card ?? [])
+    const detail = [...before, ...cut(step.cardAfter ?? [])]
+    // A picture is as wide as the detail's lines and as tall as its own shape asks, up to a cap: past the cap it
+    // is drawn narrower, whole.
+    const room = Math.max(80, pxOfCells(cells) - 24)
+    const pictures = (step.pictures ?? []).map(one => {
+      const height = Math.max(24, Math.min(PROOF_PICTURE_PX, Math.round(room * one.ratio)))
+
+      return { ...one, width: Math.min(room, Math.max(1, Math.round(height / one.ratio))), height }
+    })
 
     return {
-      step: step.step ?? i + 1,
+      step: number,
       lines,
       tone: step.shown,
       word: step.word,
       look,
+      title,
+      detail,
+      pictures,
+      picturesAt: before.length,
+      detailPx: wheelDetailPx(title.length + detail.length) + pictures.reduce((sum, one) => sum + one.height + PROOF_GAP_PX, 0),
       prev: steps[i - 1]?.shown ?? null,
       next: steps[i + 1]?.shown ?? null,
       height: Math.max(WHEEL_ROW_PX, WHEEL_LINE_PX * (lines.length + 1 + look.length) + 4),
     }
   })
 
-// How tall the list is.
+// How tall the plan's tallest step card is: what the card under the list is sized by.
+export const stepCardTallest = (rows: readonly StepBoxRow[]): number => rows.reduce((most, row) => Math.max(most, row.detailPx), 0)
+
+// A step without the lines its card can do without: what the box draws when the picture text with those lines is
+// over the app's limit — the box stays, the card is shorter.
+export const stepBoxLean = (step: StepBoxStep): StepBoxStep => ({
+  ...step,
+  card: (step.card ?? []).filter(line => line.isExtra !== true),
+  cardAfter: (step.cardAfter ?? []).filter(line => line.isExtra !== true),
+  pictures: [],
+})
+
+// A step without its proof pictures: what the box tries first when the picture text is over the limit.
+export const stepBoxPlain = (step: StepBoxStep): StepBoxStep => ({ ...step, pictures: [] })
+
+// A proof picture the box holds: one SVG file no larger than this, and all of a box's pictures together no larger
+// than the room — the rest of the picture text's limit is for the rows.
+export const PROOF_PICTURE_BYTES = 24 * 1024
+export const PROOF_PICTURES_ROOM = 72 * 1024
+const PROOF_PICTURE_PX = 220
+const PROOF_GAP_PX = 8
+
+// Whether a proof file can be a picture inside the box: an SVG file, and a small one.
+export const isBoxPicture = (file: { path: string; size: number }): boolean => /\.svg$/i.test(file.path) && file.size <= PROOF_PICTURE_BYTES
+
+// The pictures the box holds, by step: in the order given, each one while the text of all of them fits the room. One
+// that does not fit is left out (it stays in the card under the box) and the ones after it still get their turn.
+export const proofPicturesWithin = (found: readonly { step: number; picture: ProofPicture }[], room: number = PROOF_PICTURES_ROOM): Map<number, ProofPicture[]> =>
+  found.reduce(
+    (kept, one) => {
+      const size = one.picture.head.length + one.picture.inner.length
+      if (size > kept.left) return kept
+
+      return { left: kept.left - size, bySteps: new Map([...kept.bySteps, [one.step, [...(kept.bySteps.get(one.step) ?? []), one.picture]]]) }
+    },
+    { left: room, bySteps: new Map<number, ProofPicture[]>() },
+  ).bySteps
+
+const isBalanced = (css: string): boolean => [...css].reduce((depth, letter) => (depth < 0 ? depth : letter === '{' ? depth + 1 : letter === '}' ? depth - 1 : depth), 0) === 0
+// Whether every <tag> in the markup closes, in order: no close before its open, none left open.
+const closesWell = (markup: string, tag: string): boolean =>
+  [...markup.matchAll(new RegExp(`<${tag}\\b(?:[^>"']|"[^"]*"|'[^']*')*?(/?)>|</${tag}\\s*>`, 'gi'))].reduce(
+    (depth, found) => (depth < 0 ? depth : found[0].startsWith('</') ? depth - 1 : found[1] === '/' ? depth : depth + 1),
+    0,
+  ) === 0
+
+// An SVG file as a picture nested in the box's own picture, or null when it cannot be: not one whole SVG, no size
+// to read, a photo or a page inside it (the app takes those out, so it would be drawn empty), or marks that do not
+// close. What the file brings is kept to itself: every name (id) and every use of one gets the mark in front, and
+// its style rules are put inside the mark's own class, so they reach nothing of the box. mark: a class name no
+// other picture of the box has.
+export const proofPictureOf = (text: string, mark: string): ProofPicture | null => {
+  const clean = text
+    .replace(/^\uFEFF/, '')
+    .replace(/<\?xml[\s\S]*?\?>/g, '')
+    .replace(/<!DOCTYPE[^>[]*(\[[\s\S]*?\])?[^>]*>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .trim()
+  const root = clean.match(/^<svg\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*)<\/svg>$/i)
+  if (!root) return null
+  const [, attrText = '', body = ''] = root
+  if (/<(image|foreignObject)\b/i.test(body)) return null
+  if (!closesWell(body, 'svg') || !closesWell(body, 'g')) return null
+  const attrs = [...attrText.matchAll(/([:\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)].map(found => [found[1] ?? '', found[2] ?? found[3] ?? ''] as const)
+  const valueOf = (name: string) => attrs.find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1] ?? ''
+  const lengthOf = (name: string) => Number(valueOf(name).match(/^\s*(\d+(?:\.\d+)?)(?:px)?\s*$/)?.[1] ?? Number.NaN)
+  const [minX = 0, minY = 0, boxWidth = Number.NaN, boxHeight = Number.NaN] = valueOf('viewBox').trim() === '' ? [0, 0, lengthOf('width'), lengthOf('height')] : valueOf('viewBox').trim().split(/[\s,]+/).map(Number)
+  if (![minX, minY, boxWidth, boxHeight].every(Number.isFinite) || boxWidth <= 0 || boxHeight <= 0) return null
+  const sheets = [...body.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map(found => found[1] ?? '')
+  if (sheets.some(css => !isBalanced(css.replace(/<!\[CDATA\[|\]\]>/g, '')) || /<(?!!\[CDATA\[)/.test(css))) return null
+  const ids = [...clean.matchAll(/\sid\s*=\s*(?:"([^"]+)"|'([^']+)')/g)].map(found => found[1] ?? found[2] ?? '')
+  // a name that reads as a colour (#abc) is left alone in the style rules: there it may be the colour
+  const ruleIds = ids.filter(id => !/^[0-9a-f]{3,8}$/i.test(id))
+  const renamed = (markup: string) =>
+    markup
+      .replace(/(\sid\s*=\s*["'])([^"']+)(["'])/g, `$1${mark}-$2$3`)
+      .replace(/url\(\s*["']?#([^)"'\s]+)["']?\s*\)/g, `url(#${mark}-$1)`)
+      .replace(/((?:xlink:)?href\s*=\s*["'])#([^"']+)(["'])/g, `$1#${mark}-$2$3`)
+  const scoped = (css: string) =>
+    `.${mark}{${ruleIds.reduce((rules, id) => rules.replace(new RegExp(`(?<!url\\(\\s*["']?)#${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'g'), `#${mark}-${id}`), css.replace(/<!\[CDATA\[|\]\]>/g, ''))}}`
+  const inner = renamed(body.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '\u0000')).split('\u0000').reduce((whole, part, i) => (i === 0 ? part : `${whole}<style>${renamed(scoped(sheets[i - 1] ?? ''))}</style>${part}`), '')
+  const gone = new Set(['width', 'height', 'x', 'y', 'viewbox', 'preserveaspectratio', 'class', 'id', 'version', 'baseprofile'])
+  const kept = attrs.filter(([key]) => !gone.has(key.toLowerCase()) && !key.toLowerCase().startsWith('xmlns')).map(([key, value]) => `${key}="${value.replace(/"/g, '&quot;')}"`)
+  const head = [`class="${['proof', mark, valueOf('class')].filter(Boolean).join(' ')}"`, `viewBox="${minX} ${minY} ${boxWidth} ${boxHeight}"`, 'preserveAspectRatio="xMinYMin meet"', ...kept].join(' ')
+
+  return { head: renamed(` ${head}`).trim(), inner, ratio: boxHeight / boxWidth }
+}
+
+// How tall the list is with every row closed.
 export const stepBoxHeight = (rows: readonly StepBoxRow[]): number => rows.reduce((sum, row) => sum + row.height, 0)
 
 // The rules that make the picture's own document scroll: the document is as tall as its content, not the frame.
@@ -6279,10 +6503,12 @@ const WHEEL_TEXT_X = 40
 const WHEEL_BASELINE = 18
 const WHEEL_LIGHT: Record<StageState, string> = { done: '#1a7f37', doing: '#9a6700', blocked: '#cf222e', waiting: '#6e7781', yourTurn: '#8250df', unsure: '#6e7781', review: '#0969da' }
 const WHEEL_STATES: readonly StageState[] = ['done', 'doing', 'blocked', 'waiting', 'yourTurn', 'unsure', 'review']
+const wheelDetailPx = (lines: number) => lines * WHEEL_LINE_PX + 12
 
 // One row of the box: the line from the step before, the node, the line to the next step, the name and the state
-// line. A row answers no press — a press inside the picture cannot reach the pane, so nothing in the row says it
-// can be pressed. isNow: the step work stands at, drawn on a faint ground.
+// line. The press rule: a press on the row puts 'open' on it, a press anywhere in the list takes it off — so a press
+// on another row moves the mark there. The row opens nothing inside the list: its step shows in the card under the
+// list. isNow: the step whose card shows while no row is pressed.
 const stepBoxRow = (row: StepBoxRow, top: number, isMoving: boolean, isNow: boolean): string => {
   const color = NODE_COLOR[row.tone]
   const y = top + WHEEL_NODE_Y
@@ -6299,52 +6525,119 @@ const stepBoxRow = (row: StepBoxRow, top: number, isMoving: boolean, isNow: bool
     `<text class="st s-${row.tone}" x="${WHEEL_TEXT_X}" y="${top + WHEEL_BASELINE + WHEEL_LINE_PX * row.lines.length}">${xmlText(row.word)}</text>`,
     ...row.look.map((line, i) => `<text class="lk" x="${WHEEL_TEXT_X}" y="${top + WHEEL_BASELINE + WHEEL_LINE_PX * (row.lines.length + 1 + i)}">${xmlText(line)}</text>`),
   ]
+  const name = isNow ? 'row now' : 'row'
 
   return [
-    `<g class="${isNow ? 'row now' : 'row'}" id="r${row.step}">`,
-    isNow ? `<rect class="hit" x="0" y="${top}" width="100%" height="${row.height}"/>` : '',
+    `<g class="${name}" id="r${row.step}">`,
+    `<rect class="hit" x="0" y="${top}" width="100%" height="${row.height}"/>`,
     row.prev === null ? '' : piece(top, y - 9, row.prev),
     row.next === null ? '' : piece(y + 9, bottom, row.tone),
     ring,
     `<circle cx="${WHEEL_NODE_X}" cy="${y}" r="7" fill="${row.tone === 'waiting' ? 'none' : color}" stroke="${color}" stroke-width="2"/>`,
     ...words,
+    `<set attributeName="class" to="${name} open" begin="r${row.step}.click" end="all.click"/>`,
     '</g>',
   ].join('')
 }
 
-// The rows as one picture text: the list and nothing more. The document is as tall as the list and scrolls by
-// itself; the pane does not move. The step's detail is not here: a press inside the picture cannot reach the pane,
-// so a person picks a step with the numbers the pane draws under the box, and the step card under them shows it.
-// startAt: the step (its number) the document shows first — one row of what came before stays in view — drawn on
-// a faint ground; null: the top, no row marked. room: the box's height. isMoving: whether the step in progress moves.
+// Where the step card stands in the picture. top: where the card begins — under the list's window and a gap. card:
+// its height.
+type StepCardPlace = { card: number; top: number }
+const STEP_CARD_TEXT_X = 12
+
+// One step's card: its title and lines (and proof pictures) in a window as tall as the card's room. The card of
+// step N shows while row N is pressed (the row's press puts 'on' on it, a press anywhere in the list takes it off).
+// The card itself is not pressed: nothing on it changes its size.
+const stepBoxCard = (row: StepBoxRow, place: StepCardPlace, isNow: boolean): string => {
+  const picturesPx = row.pictures.reduce((sum, one) => sum + one.height + PROOF_GAP_PX, 0)
+  const pictureTops = row.pictures.reduce<number[]>(
+    (list, _, k) => [...list, k === 0 ? 6 + WHEEL_LINE_PX * (row.title.length + row.picturesAt) : (list[k - 1] ?? 0) + (row.pictures[k - 1]?.height ?? 0) + PROOF_GAP_PX],
+    [],
+  )
+  const name = isNow ? 'cd now' : 'cd'
+
+  return [
+    `<g class="${name}" id="c${row.step}">`,
+    `<set attributeName="class" to="${name} on" begin="r${row.step}.click" end="all.click"/>`,
+    // the card's edge is as tall as what the card says, up to the card's room
+    `<rect class="bg" rx="8" y="${place.top + 0.5}" height="${Math.max(1, Math.min(place.card, row.detailPx + STEP_CARD_PAD_PX) - 1)}" stroke="${NODE_COLOR[row.tone]}"/>`,
+    `<svg class="vp" x="0" y="${place.top + 4}" height="${Math.max(1, place.card - STEP_CARD_PAD_PX)}">`,
+    ...row.title.map((line, i) => `<text class="tt s-${row.tone}" x="${STEP_CARD_TEXT_X}" y="${WHEEL_BASELINE + WHEEL_LINE_PX * i}">${xmlText(line)}</text>`),
+    ...row.detail.map(
+      (line, i) =>
+        `<text class="k-${line.look}" x="${STEP_CARD_TEXT_X}" y="${WHEEL_BASELINE + WHEEL_LINE_PX * (row.title.length + i) + (i >= row.picturesAt ? picturesPx : 0)}">${xmlText(line.text)}</text>`,
+    ),
+    ...row.pictures.map((one, k) => `<svg ${one.head} x="${STEP_CARD_TEXT_X}" y="${pictureTops[k] ?? 0}" width="${one.width}" height="${one.height}">${one.inner}</svg>`),
+    '</svg>',
+    '</g>',
+  ].join('')
+}
+
+// The rows as one picture text: the list in a window and, under the window, the card of one step — where the step
+// card of the flow always stood. A press on a row shows that step in the card; with no row pressed the card is the
+// step work stands at. The press and the card are in one picture because a press inside a picture cannot reach the
+// pane around it.
+// The document is taller than the picture by what the list has more than its window, so it scrolls by itself. The
+// picture is held to the frame — the document scrolls under it and the picture does not move — and the one move
+// tied to the document's scroll place is the rows inside the window, which go up by as much: the wheel rolls the
+// list and nothing else. (Letting the picture scroll and moving the window and the card back into place made the
+// card jump for single frames: two moves that the screen did not draw together.)
+// startAt: the step (its number) the list shows first — one row of what came before stays in view — and whose
+// card shows first; null: the top and the first step. room: the height of the list's window. card: the card's
+// height under it (0: no card) — stepFrameOf gives one that holds the tallest card whole. isMoving: whether the
+// step in progress moves.
 // The text holds nothing the app takes out of a picture (no script, no link, no image) and nothing that changes
 // by itself, so the same rows give the same text, letter for letter.
-export const stepBoxSource = (rows: readonly StepBoxRow[], opts: { startAt: number | null; room: number; isMoving: boolean }): string => {
+export const stepBoxSource = (rows: readonly StepBoxRow[], opts: { startAt: number | null; room: number; card: number; isMoving: boolean }): string => {
   const tops = rows.reduce<number[]>((list, row, i) => [...list, i === 0 ? 0 : (list[i - 1] ?? 0) + (rows[i - 1]?.height ?? 0)], [])
-  const whole = Math.max(1, stepBoxHeight(rows), opts.room)
+  const total = Math.max(1, stepBoxHeight(rows))
+  const window = Math.max(1, opts.room)
+  const card = Math.max(0, opts.card)
+  const frame = window + (card > 0 ? STEP_CARD_GAP_PX + card : 0)
+  const roll = Math.max(0, total - window)
+  const whole = frame + roll
   const startRow = opts.startAt === null ? -1 : rows.findIndex(row => row.step === opts.startAt)
-  const startTop = startRow < 0 ? null : (tops[Math.max(0, startRow - 1)] ?? 0)
-  const nowStep = startRow < 0 ? null : (rows[startRow]?.step ?? null)
+  const startTop = startRow < 0 ? null : Math.min(roll, tops[Math.max(0, startRow - 1)] ?? 0)
+  const nowStep = rows[Math.max(0, startRow)]?.step ?? null
+  const top = window + STEP_CARD_GAP_PX
+  const place: StepCardPlace = { card, top }
   const moves = opts.isMoving && rows.some(row => row.tone === 'doing')
   const ROW = '#all>.row'
+  const SIZE = '#card>.cd'
+  const INNER = `${SIZE}>.vp`
   const MONO = 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace'
   const stateFill = (state: StageState) => (NODE_COLOR[state] === NODE_COLOR.waiting ? '#8b949e' : NODE_COLOR[state])
   const style = [
     WHEEL_FRAME,
-    `body>svg{width:100%!important;height:${whole}px!important}`,
-    startTop === null ? '' : wheelStart(`${startTop}px`, `${Math.max(1, Math.min(opts.room, whole - startTop))}px`),
+    // the document has the height to scroll through; the picture is held to the frame and does not scroll with it
+    `body{height:${whole}px!important}`,
+    `body>svg{position:fixed!important;left:0!important;top:0!important;width:100%!important;height:${frame}px!important}`,
+    startTop === null ? '' : wheelStart(`${startTop}px`, `${frame}px`),
+    // the rows roll inside the window as the document scrolls — the one move tied to the wheel
+    '#all{animation:roll linear both;animation-timeline:scroll(root)}',
+    `@keyframes roll{to{transform:translateY(${-roll}px)}}`,
+    // every rule names the picture's own parts from the top down (#all>.row>…, #card>.cd>…): a proof picture nested
+    // in a card keeps its own letters and colours
     `${ROW}>text{font:13px ${MONO};fill:#c9d1d9}`,
-    `${ROW}>.hit{fill:#8b949e;fill-opacity:.12}`,
+    `${ROW}{cursor:pointer}${ROW}>.hit{fill:#8b949e;fill-opacity:0}${ROW}:hover>.hit{fill-opacity:.1}#all:not(:has(>.open))>.now>.hit{fill-opacity:.12}#all>.open>.hit{fill-opacity:.18}`,
     WHEEL_STATES.map(state => `${ROW}>.s-${state}{fill:${stateFill(state)}}`).join(''),
     `${ROW}>.lk{fill:#8b949e}`,
+    // one card shows at a time: the pressed row's, else the card of the step work stands at
+    '#card>.cd{display:none}#card>.on,#card:not(:has(>.on))>.now{display:inline}',
+    // the card's edge, as the step card under the flow has it: a round line in the step's colour, nothing behind
+    `${SIZE}>.bg{fill:none;stroke-width:1;x:.5px;width:calc(100% - 1px)}`,
+    `${INNER}>text{font:13px ${MONO};fill:#c9d1d9;white-space:pre}${INNER}>.tt,${INNER}>.k-head,${INNER}>.k-made,${INNER}>.k-used{font-weight:600}`,
+    `${INNER}>.k-dim{fill:#8b949e}${INNER}>.k-made{fill:#3fb950}${INNER}>.k-used{fill:#4f8cff}${INNER}>.k-warn{fill:#f85149}`,
+    WHEEL_STATES.map(state => `${INNER}>.s-${state}{fill:${stateFill(state)}}`).join(''),
     moves
       ? `@keyframes spread{from{transform:scale(1);opacity:.8}to{transform:scale(2);opacity:0}}${ROW}>.spread{transform-box:fill-box;transform-origin:center;animation:spread 1.6s ease-out infinite}@media (prefers-reduced-motion:reduce){${ROW}>.spread{animation:none;transform:scale(1.4);opacity:.5}}`
       : '',
-    `@media (prefers-color-scheme:light){${ROW}>text{fill:#24292f}${ROW}>.lk{fill:#57606a}${WHEEL_STATES.map(state => `${ROW}>.s-${state}{fill:${WHEEL_LIGHT[state]}}`).join('')}}`,
+    `@media (prefers-color-scheme:light){${ROW}>text,${INNER}>text{fill:#24292f}${ROW}>.lk,${INNER}>.k-dim{fill:#57606a}${INNER}>.k-made{fill:#1a7f37}${INNER}>.k-used{fill:#0969da}${INNER}>.k-warn{fill:#cf222e}${WHEEL_STATES.map(state => `${ROW}>.s-${state},${INNER}>.s-${state}{fill:${WHEEL_LIGHT[state]}}`).join('')}}`,
   ].join('')
   const list = rows.map((row, i) => stepBoxRow(row, tops[i] ?? 0, opts.isMoving, row.step === nowStep)).join('')
+  const cards = card > 0 ? rows.map(row => stepBoxCard(row, place, row.step === nowStep)).join('') : ''
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="${whole}"><style>${style}</style><g id="all">${list}</g></svg>`
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="${frame}"><style>${style}</style><svg class="lw" x="0" y="0" width="100%" height="${window}"><g id="all">${list}</g></svg><g id="card">${cards}</g></svg>`
 }
 
 // Whether a list is drawn as a wheel box: only in the desktop app (the terminal has no picture part, the editor
@@ -6353,8 +6646,8 @@ export const stepBoxSource = (rows: readonly StepBoxRow[], opts: { startAt: numb
 export const wheelBoxFit = (one: { surface: string; hasSvg: boolean; contentPx: number; roomPx: number; sourceLength: number }): boolean =>
   one.surface === 'desktop' && one.hasSvg && one.contentPx > one.roomPx && one.sourceLength <= WHEEL_SOURCE_LIMIT
 
-// The step the box shows first: the one given, else the step work stands at, else the first step not done yet,
-// else the last. Counted from 0; null for a plan without steps.
+// The step whose card stands under the box: the one a person went to, else the step work stands at, else the first
+// step not done yet, else the last. Counted from 0; null for a plan without steps.
 export const proofStepOf = (picked: number | null, stages: readonly Stage[]): number | null => {
   if (stages.length === 0) return null
   if (picked !== null && Number.isInteger(picked) && picked >= 0 && picked < stages.length) return picked

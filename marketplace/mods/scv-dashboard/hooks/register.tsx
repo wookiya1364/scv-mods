@@ -443,6 +443,14 @@ import {
   reviewHeightOf,
   reviewNodeTop,
   stepBoxHeight,
+  stepBoxLean,
+  stepBoxPlain,
+  stepCardLines,
+  stepCardTallest,
+  stepFrameOf,
+  isBoxPicture,
+  proofPictureOf,
+  proofPicturesWithin,
   stepBoxRows,
   stepBoxSource,
   WHEEL_SOURCE_LIMIT,
@@ -1138,6 +1146,9 @@ const stepLog = atom({ plugin: 'scv-dashboard', key: 'stepLog' } as const, {} as
 const stepFunctions = atom({ plugin: 'scv-dashboard', key: 'stepFunctions' } as const, {} as Record<string, StepFunctions>)
 // Whether a step's tool calls show under its functions (folded by default).
 const showCalls = atom({ plugin: 'scv-dashboard', key: 'showCalls' } as const, false)
+// Whether the proof files under the step flow's picture are open — the photos and the buttons that open a file,
+// which the picture cannot hold (closed by default).
+const proofOpen = atom({ plugin: 'scv-dashboard', key: 'proofOpen' } as const, false)
 // The steps this session said it started (scv_step doing) and has not yet said are done or blocked, oldest first;
 // its work goes to the last one. Steps worked on at the same time are all here.
 // The steps seen owning work behind the conversation (and not yet reported once it ended): the pane's memory for the
@@ -1201,6 +1212,19 @@ const readText = async ($: Api, path: string) => {
   } catch {
     return null
   }
+}
+
+// The SVG proof files already read for the wheel box, by path and size: a redraw does not read them again, and the
+// box's text stays the same to the letter (a changed text opens the box's document anew).
+const boxPictureTexts = new Map<string, string>()
+const boxPictureText = async ($: Api, full: string, size: number) => {
+  const key = `${full}#${size}`
+  const kept = boxPictureTexts.get(key)
+  if (kept !== undefined) return kept
+  const text = await readText($, full)
+  if (typeof text === 'string') boxPictureTexts.set(key, text)
+
+  return typeof text === 'string' ? text : null
 }
 
 const readPlans = async ($: Api, dir: string, isArchived: boolean, times: ReadonlyMap<string, string>): Promise<PlanFile[]> => {
@@ -5702,6 +5726,31 @@ export const register: Register = on => {
     const liveSource = focusedStage && isHere(focusedStage.state) && focusedSignal?.state !== 'done' ? focusedSignal?.source : undefined
     const liveView = liveSource?.log ? liveOf((await logTail($, fullOf(liveSource.log))) ?? '') : null
     const done = focusedView?.done ?? { made: [], used: [] }
+    // A running step's progress: the bar when a line of its log says how far, the log's last lines, and the button
+    // that opens the page showing it. Drawn the same in the step's card and under the step flow's picture.
+    const livePart = (source: typeof liveSource, view: typeof liveView) => (
+      <Box flexDirection="column">
+        {view && view.lines.length > 0 ? (
+          <Box flexDirection="column">
+            {view.ratio !== null ? (
+              <Box width="100%" height={1} backgroundColor="#21262d">
+                <Box width={`${Math.round(view.ratio * 100)}%`} height={1} backgroundColor="#4f8cff" />
+              </Box>
+            ) : null}
+            {view.lines.map(line => (
+              <Text dimColor>{line}</Text>
+            ))}
+          </Box>
+        ) : (
+          <Text dimColor>{source?.log ? `로그가 아직 비어 있음 — ${source.log}` : '진행 출처 없음 — 단계 시작 때 로그 파일이나 주소를 알리지 않았습니다'}</Text>
+        )}
+        {source?.url ? (
+          <Button key="live-url" plain onPress={() => void openThing($, source.url as string)}>
+            {`▸ 진행 화면 열기 — ${source.url}`}
+          </Button>
+        ) : null}
+      </Box>
+    )
     // 하는 일: one bullet per function, with what it does. 이 단계에서 한 일: the two lists, each with its count.
     // Drawn the same in a step's detail and on a finished step's line.
     const buildsPart = (lines: StepFunctionView['builds']) =>
@@ -5855,17 +5904,52 @@ export const register: Register = on => {
         return { stage, i, isSplitHere, isRecheck, isWaitHere, isHeld, shown }
       })
     // The wheel box: a step flow taller than half the pane is drawn as one picture which scrolls inside itself (the
-    // desktop app only). The picture is the list and nothing more. A press inside it cannot reach the pane, so a
-    // person picks a step with the numbers under the box, and the step card under them — the card the flow always
-    // had — shows that step. The picture's text holds no clock time and does not follow the step in focus, so a
-    // redraw and a pressed number keep the same document, where a person rolled it.
+    // desktop app only). The picture holds the list in a window and, under the window — where the flow's step card
+    // always stood — the card of the step a person pressed in the list. A press inside the picture cannot reach the
+    // pane, so the card that answers it is drawn in the picture too, and the pane's own step card is not drawn
+    // meanwhile. The picture's text holds no clock time and does not follow the step in focus, so a redraw keeps the
+    // same document — its place and the row a person pressed. What hangs under a step, and what a picture cannot
+    // hold (photos, the buttons that open a file, the progress of a running step), stand under the picture.
     const wheelRoom = paneRows > 0 ? wheelRoomOf(paneRows) : null
     const canBox = e.surface === 'desktop' && Boolean(Svg) && wheelRoom !== null && flowRows.length > 0
+    // The finished steps' SVG proof pictures, drawn in the step's card under its proof lines. A photo cannot stand
+    // in the picture (the app draws no photo there): it stays under the picture, with the buttons.
+    const boxPictureFiles = !canBox
+      ? []
+      : flowRows.flatMap(({ stage, i }) =>
+          stage.state !== 'done' ? [] : proofView(lastSignalOf(reported, plan.slug, i + 1)?.evidence, stage.refs).files.filter(isBoxPicture).map((file, k) => ({ step: i + 1, k, file })),
+        )
+    const boxPicturesRead = await Promise.all(
+      boxPictureFiles.map(async ({ step, k, file }) => {
+        const text = await boxPictureText($, fullOf(file.path), file.size)
+        const picture = text === null ? null : proofPictureOf(text, `p${step}-${k}`)
+
+        return picture ? [{ step, picture }] : []
+      }),
+    )
+    const boxPictures = proofPicturesWithin(boxPicturesRead.flat())
     const boxSteps: StepBoxStep[] = !canBox
       ? []
       : flowRows.map(({ stage, i, isSplitHere, isRecheck, isWaitHere, isHeld, shown }) => {
+          const functions = stepFunctionView(i, stages, plan.slug, plan.pipeline, catalog, functionLog)
+          const built = functions.builds
           const said = reported.find(one => one.plan === plan.slug && one.step === i + 1 && one.state !== 'done')
+          // What the step's card says, part by part as the pane's own step card says it: what it does, its note,
+          // a finished step's proof, and what the step made and used.
+          const proofOf = stage.state === 'done' ? proofView(lastSignalOf(reported, plan.slug, i + 1)?.evidence, stage.refs) : null
           const note = stage.note || said?.note || notes.get(i + 1)?.note || ''
+          const cardLines = stepCardLines(
+            {
+              builds: built,
+              fallback: stage.role ?? stage.name,
+              note,
+              proof: proofOf ? { files: proofOf.files.map(file => file.path), note: proofOf.note, isMissing: proofOf.isMissing, output: proofOf.output } : null,
+              // a step whose work has ended (done, or waiting for a person's look) says what it did; one still to
+              // run or running says it once it ends — its lists grow meanwhile
+              done: stage.state !== 'done' && stage.state !== 'review' ? 'later' : functions.done.made.length + functions.done.used.length > 0 ? functions.done : null,
+            },
+            say,
+          )
           const word = isSplitHere
             ? '두 일이 동시에 도는 중'
             : isRecheck
@@ -5876,13 +5960,58 @@ export const register: Register = on => {
                   : waitSay.held
                 : stateLine(wordOf(stage.state, i), isHere(stage.state), waitNow !== null)
 
-          return { step: i + 1, name: stage.name, shown, word: say(word), look: stage.state === 'review' ? say(reviewLookLine(note)) : '' }
+          return {
+            step: i + 1,
+            name: stage.name,
+            shown,
+            word: say(word),
+            look: stage.state === 'review' ? say(reviewLookLine(note)) : '',
+            state: say(isHeld ? '멈춘 단계' : wordOf(shown, i)),
+            card: cardLines.before,
+            cardAfter: cardLines.after,
+            pictures: boxPictures.get(i + 1) ?? [],
+          }
         })
-    const boxRows = stepBoxRows(boxSteps, Math.max(10, flowRoom - 5))
-    // The step the box shows first: the step work stands at, else the first step not done yet.
+    const boxRowsOf = (steps: readonly StepBoxStep[]) => stepBoxRows(steps, Math.max(10, flowRoom - 5))
+    // The picture's sizes: the list's window is a wheel box, the card under it is as tall as the plan's tallest card.
+    const boxFrameOf = (rows: ReturnType<typeof stepBoxRows>) => stepFrameOf(paneRows, stepCardTallest(rows))
+    const fullRows = boxRowsOf(boxSteps)
+    // The step the list shows first, and whose card stands under it until a person presses another row: the step
+    // work stands at, else the first step not done yet.
     const boxStart = proofStepOf(here >= 0 ? here : null, stages)
-    const boxText = canBox && stepBoxHeight(boxRows) > (wheelRoom ?? 0) ? stepBoxSource(boxRows, { startAt: boxStart === null ? null : boxStart + 1, room: wheelRoom ?? 0, isMoving }) : ''
-    const isBoxed = boxText !== '' && wheelBoxFit({ surface: e.surface, hasSvg: Boolean(Svg), contentPx: stepBoxHeight(boxRows), roomPx: wheelRoom ?? 0, sourceLength: boxText.length })
+    const boxSourceOf = (rows: ReturnType<typeof stepBoxRows>) => {
+      const frame = boxFrameOf(rows)
+
+      return canBox && stepBoxHeight(rows) > frame.list
+        ? stepBoxSource(rows, { startAt: boxStart === null ? null : boxStart + 1, room: frame.list, card: frame.card, isMoving })
+        : ''
+    }
+    const fullText = boxSourceOf(fullRows)
+    // Over the app's limit: the picture stays. Its step card first drops the proof pictures, then the lines it can
+    // do without.
+    const plainRows = fullText.length > WHEEL_SOURCE_LIMIT ? boxRowsOf(boxSteps.map(stepBoxPlain)) : fullRows
+    const plainText = plainRows === fullRows ? fullText : boxSourceOf(plainRows)
+    const boxRows = plainText.length > WHEEL_SOURCE_LIMIT ? boxRowsOf(boxSteps.map(stepBoxLean)) : plainRows
+    const boxText = boxRows === plainRows ? plainText : boxSourceOf(boxRows)
+    const boxFrame = boxFrameOf(boxRows)
+    const isBoxed = boxText !== '' && wheelBoxFit({ surface: e.surface, hasSvg: Boolean(Svg), contentPx: stepBoxHeight(boxRows), roomPx: boxFrame.list, sourceLength: boxText.length })
+    // What the picture cannot hold stands under it. The finished steps' proof files — photos and the buttons that
+    // open a file — are behind one line a person opens; the files are read only while it is open.
+    const boxProofs = !isBoxed
+      ? []
+      : flowRows.flatMap(({ stage, i }) => {
+          const files = stage.state === 'done' ? proofView(lastSignalOf(reported, plan.slug, i + 1)?.evidence, stage.refs).files : []
+
+          return files.length > 0 ? [{ i, name: stage.name, files }] : []
+        })
+    const isProofOpen = boxProofs.length > 0 && (await read($, proofOpen))
+    const boxProofPictures = !isProofOpen
+      ? []
+      : await Promise.all(boxProofs.map(one => Promise.all(one.files.map(file => (file.kind === 'image' ? evidencePicture($, fullOf(file.path), file.size) : Promise.resolve(null))))))
+    // The progress of the step work stands at, when that step named where its progress shows.
+    const hereSignal = isBoxed && here >= 0 ? lastSignalOf(reported, plan.slug, here + 1) : undefined
+    const hereSource = hereSignal && hereSignal.state !== 'done' && isHere(stages[here]?.state) ? hereSignal.source : undefined
+    const hereLive = hereSource?.log ? liveOf((await logTail($, fullOf(hereSource.log))) ?? '') : null
     // The flow's line outside the step pictures. railFill: the piece that takes whatever height is left (a row
     // taller than its picture, what hangs under a step), in the colour of the line that leaves that step.
     // hangRow: what hangs under a step, beside the line that runs on to the next step (after: the step the line
@@ -5988,17 +6117,7 @@ export const register: Register = on => {
             {originEl}
             {isBoxed && Svg ? (
               <Box key="step-box" flexDirection="column">
-                <Svg source={boxText} alt={`단계 흐름 상자 — ${flowRows.length}단계`} isInteractive width={4096} height={wheelRoom ?? 0} />
-                {/* The numbers right under the box: a press on one shows that step in the step card below, as a
-                    press on a step's name does in the flow that is not a box. Each has its step's colour. */}
-                <Box key="step-picker" flexDirection="row" flexWrap="wrap" alignItems="center">
-                  <Text dimColor>아래 칸에 볼 단계</Text>
-                  {flowRows.map(({ i, shown }) => (
-                    <Button key={`step-${i + 1}`} plain onPress={pressStep({ plan: plan.slug, step: i })}>
-                      <Text color={STATE_COLOR[shown]} {...(!isOther && i === focused ? { bold: true, inverse: true } : {})}>{` ${i + 1} `}</Text>
-                    </Button>
-                  ))}
-                </Box>
+                <Svg source={boxText} alt={`단계 흐름 상자 — ${flowRows.length}단계`} isInteractive width={4096} height={boxFrame.room} />
                 {lanesNow && lanesEl ? lanesEl : null}
                 {joinNow && joinEl ? joinEl : null}
                 {waitEl && waitUnder > 0 ? waitEl : null}
@@ -6006,6 +6125,49 @@ export const register: Register = on => {
                   <Box key="added-split" flexDirection="column">
                     <Text dimColor>{SPLIT_RULE}</Text>
                     <Text dimColor>{splitWords(splitNow, stages)}</Text>
+                  </Box>
+                ) : null}
+                {hereSource && here >= 0 ? (
+                  <Box key="step-live" flexDirection="column">
+                    <Text bold>{`지금 진행 — ${here + 1}. ${stages[here]?.name ?? ''}`}</Text>
+                    {livePart(hereSource, hereLive)}
+                  </Box>
+                ) : null}
+                {boxProofs.length > 0 ? (
+                  <Box key="proof-drawer" flexDirection="column">
+                    <Button key="proof-toggle" plain onPress={() => void update($, proofOpen, value => !value)}>
+                      {`${isProofOpen ? '▾' : '▸'} 증거 사진 · 파일 열기 — ${boxProofs.reduce((sum, one) => sum + one.files.length, 0)}개`}
+                    </Button>
+                    {isProofOpen
+                      ? boxProofs.map((one, at) => (
+                          <Box key={`proof-${one.i + 1}`} flexDirection="column" paddingLeft={2}>
+                            <Text bold color={STATE_COLOR.done}>{`${one.i + 1}. ${one.name}`}</Text>
+                            {one.files.map((file, k) => {
+                              const picture = boxProofPictures[at]?.[k]
+
+                              return (
+                                <Box flexDirection="column">
+                                  {picture ? <Svg source={picture} alt={`증거 그림 ${file.path}`} width={320} height={200} /> : null}
+                                  {picture ? (
+                                    <Button
+                                      key={`proof-big-${one.i + 1}-${k}`}
+                                      label="⤢ 크게 보기"
+                                      onPress={() => {
+                                        void update($, focusLane, () => null)
+                                        void update($, focusStep, () => one.i)
+                                        void update($, bigProof, () => ({ plan: plan.slug, step: one.i, index: k }))
+                                      }}
+                                    />
+                                  ) : null}
+                                  <Button key={`proof-open-${one.i + 1}-${k}`} plain onPress={() => void openThing($, fullOf(file.path))}>
+                                    {`▸ ${file.path} 열기`}
+                                  </Button>
+                                </Box>
+                              )
+                            })}
+                          </Box>
+                        ))
+                      : null}
                   </Box>
                 ) : null}
               </Box>
@@ -6076,7 +6238,7 @@ export const register: Register = on => {
             {returnEl}
             {isNowFirst ? null : nowEl}
             <Text dimColor>{countLine(stages, heldAt)}</Text>
-            {focusedStage && focused !== null ? (
+            {focusedStage && focused !== null && (!isBoxed || isOther) ? (
               <Box key="step-detail" flexDirection="column" borderStyle="round" borderColor={STATE_COLOR[isFocusHeld ? HELD_LOOK : focusedStage.state]} paddingX={1} marginTop={1}>
                 {subjectLane ? (
                   <Box flexDirection="row" gap={1} alignItems="center">
@@ -6117,25 +6279,7 @@ export const register: Register = on => {
                 {focusedStage && isHere(focusedStage.state) ? (
                   <Box flexDirection="column" marginTop={1}>
                     <Text bold>지금 진행</Text>
-                    {liveView && liveView.lines.length > 0 ? (
-                      <Box flexDirection="column">
-                        {liveView.ratio !== null ? (
-                          <Box width="100%" height={1} backgroundColor="#21262d">
-                            <Box width={`${Math.round(liveView.ratio * 100)}%`} height={1} backgroundColor="#4f8cff" />
-                          </Box>
-                        ) : null}
-                        {liveView.lines.map(line => (
-                          <Text dimColor>{line}</Text>
-                        ))}
-                      </Box>
-                    ) : (
-                      <Text dimColor>{liveSource?.log ? `로그가 아직 비어 있음 — ${liveSource.log}` : '진행 출처 없음 — 단계 시작 때 로그 파일이나 주소를 알리지 않았습니다'}</Text>
-                    )}
-                    {liveSource?.url ? (
-                      <Button key="live-url" plain onPress={() => void openThing($, liveSource.url as string)}>
-                        {`▸ 진행 화면 열기 — ${liveSource.url}`}
-                      </Button>
-                    ) : null}
+                    {livePart(liveSource, liveView)}
                   </Box>
                 ) : null}
                 <Box marginTop={1}>
