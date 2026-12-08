@@ -15937,6 +15937,9 @@ test('wheel T34 단계를 고르는 것은 그림 안의 줄 누름뿐이다 —
     expect(source).toContain(`id="r${step}"><rect class="hit" `)
     expect(source).toContain(` on" begin="r${step}.click" end="all.click"/>`)
   }
+  // …and the card itself is not pressed: the rows' press rules are the only ones, and no word asks for a press
+  expect((source.match(/<set /g) ?? []).length).toBe(80)
+  for (const gone of ['누르면 크게', '누르면 작게', 'class="mo"', 'class="le"']) expect(source).not.toContain(gone)
   await ui.unmount()
 })
 
@@ -16225,8 +16228,6 @@ test('wheel T14 영어 · 일본어를 고르면 새 단추와 상자 안의 글
     '가져다 씀 1',
     '없음',
     '기록 없음 — Claude가 이 세션에서 단계 시작을 알린 뒤의 작업만 셉니다',
-    '누르면 크게',
-    '누르면 작게',
     '▸ 증거 사진 · 파일 열기 — 2개',
     '▾ 증거 사진 · 파일 열기 — 2개',
     '지금 진행 — 21. step 21',

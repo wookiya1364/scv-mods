@@ -6204,11 +6204,11 @@ const STEP_CARD_GAP_PX = 8
 const STEP_CARD_PAD_PX = 8
 // The step flow's picture: the list in a window as tall as a wheel box (list) and, under that window, the card of
 // the pressed step (card) — the place the step card always had, under the flow. The card is as tall as the plan's
-// tallest card (tallest: its content's height), up to the window's own height: a card with more than that is cut
-// and pressed large. room: the whole picture — the window, a gap, the card.
+// tallest card (tallest: its content's height), whatever that is: every card shows whole, none is cut. room: the
+// whole picture — the window, a gap, the card.
 export const stepFrameOf = (bodyRows: number, tallest: number): { room: number; list: number; card: number } => {
   const list = wheelRoomOf(Number.isFinite(bodyRows) ? bodyRows : 0)
-  const card = Math.max(WHEEL_LINE_PX * 2, Math.min(list, Math.ceil(Number.isFinite(tallest) ? tallest : 0) + STEP_CARD_PAD_PX))
+  const card = Math.max(WHEEL_LINE_PX * 2, Math.ceil(Number.isFinite(tallest) ? tallest : 0) + STEP_CARD_PAD_PX)
 
   return { room: list + STEP_CARD_GAP_PX + card, list, card }
 }
@@ -6541,39 +6541,27 @@ const stepBoxRow = (row: StepBoxRow, top: number, isMoving: boolean, isNow: bool
 }
 
 // Where the step card stands in the picture. top: where the card begins — under the list's window and a gap. card:
-// its height. room: the whole picture's height: a card pressed large takes all of it, and the list is put away
-// meanwhile.
-type StepCardPlace = { room: number; card: number; top: number; more: string; less: string }
+// its height.
+type StepCardPlace = { card: number; top: number }
 const STEP_CARD_TEXT_X = 12
 
-// One step's card: its title and lines (and proof pictures) in a window that cuts what does not fit. The card of
+// One step's card: its title and lines (and proof pictures) in a window as tall as the card's room. The card of
 // step N shows while row N is pressed (the row's press puts 'on' on it, a press anywhere in the list takes it off).
-// A card with more lines than it holds says so and has two press places — one over the small card that makes it
-// large, one over the large card that makes it small again. They are two places because a press that both opens and
-// closes leaves it open.
+// The card itself is not pressed: nothing on it changes its size.
 const stepBoxCard = (row: StepBoxRow, place: StepCardPlace, isNow: boolean): string => {
-  const isCut = row.detailPx > place.card - STEP_CARD_PAD_PX
   const picturesPx = row.pictures.reduce((sum, one) => sum + one.height + PROOF_GAP_PX, 0)
   const pictureTops = row.pictures.reduce<number[]>(
     (list, _, k) => [...list, k === 0 ? 6 + WHEEL_LINE_PX * (row.title.length + row.picturesAt) : (list[k - 1] ?? 0) + (row.pictures[k - 1]?.height ?? 0) + PROOF_GAP_PX],
     [],
   )
-  const name = ['cd', isNow ? 'now' : '', isCut ? 'cut' : ''].filter(Boolean).join(' ')
-  const press = `begin="m${row.step}.click" end="l${row.step}.click;all.click"`
-  // pressed large, the card is as tall as what it says and its last line (the press that makes it small), up to
-  // the whole picture
-  const big = Math.min(place.room, row.detailPx + STEP_CARD_PAD_PX + 24)
-  const hint = (said: string, bottom: number) => `<text x="${STEP_CARD_TEXT_X}" y="${bottom - 8}">${xmlText(said)}</text>`
+  const name = isNow ? 'cd now' : 'cd'
 
   return [
     `<g class="${name}" id="c${row.step}">`,
     `<set attributeName="class" to="${name} on" begin="r${row.step}.click" end="all.click"/>`,
-    '<g class="sz">',
-    isCut ? `<set attributeName="class" to="sz big" ${press}/>` : '',
     // the card's edge is as tall as what the card says, up to the card's room
-    `<rect class="bg" rx="8" y="${place.top + 0.5}" height="${Math.max(1, Math.min(place.card, row.detailPx + STEP_CARD_PAD_PX) - 1)}" stroke="${NODE_COLOR[row.tone]}">${isCut ? `<set attributeName="y" to="0.5" ${press}/><set attributeName="height" to="${big - 1}" ${press}/>` : ''}</rect>`,
-    `<svg class="vp" x="0" y="${place.top + 4}" height="${place.card - (isCut ? 28 : 8)}">`,
-    isCut ? `<set attributeName="y" to="4" ${press}/><set attributeName="height" to="${big - 32}" ${press}/>` : '',
+    `<rect class="bg" rx="8" y="${place.top + 0.5}" height="${Math.max(1, Math.min(place.card, row.detailPx + STEP_CARD_PAD_PX) - 1)}" stroke="${NODE_COLOR[row.tone]}"/>`,
+    `<svg class="vp" x="0" y="${place.top + 4}" height="${Math.max(1, place.card - STEP_CARD_PAD_PX)}">`,
     ...row.title.map((line, i) => `<text class="tt s-${row.tone}" x="${STEP_CARD_TEXT_X}" y="${WHEEL_BASELINE + WHEEL_LINE_PX * i}">${xmlText(line)}</text>`),
     ...row.detail.map(
       (line, i) =>
@@ -6581,13 +6569,6 @@ const stepBoxCard = (row: StepBoxRow, place: StepCardPlace, isNow: boolean): str
     ),
     ...row.pictures.map((one, k) => `<svg ${one.head} x="${STEP_CARD_TEXT_X}" y="${pictureTops[k] ?? 0}" width="${one.width}" height="${one.height}">${one.inner}</svg>`),
     '</svg>',
-    isCut
-      ? [
-          `<g class="mo" id="m${row.step}"><rect class="ht" x="0" y="${place.top}" width="100%" height="${place.card}"/>${hint(`▾ ${place.more}`, place.room)}</g>`,
-          `<g class="le" id="l${row.step}"><rect class="ht" x="0" y="0" width="100%" height="${place.room}"/>${hint(`▴ ${place.less}`, big)}</g>`,
-        ].join('')
-      : '',
-    '</g>',
     '</g>',
   ].join('')
 }
@@ -6601,11 +6582,11 @@ const stepBoxCard = (row: StepBoxRow, place: StepCardPlace, isNow: boolean): str
 // so they stay where they are to the eye; the rows inside the window move up by as much, so the list rolls.
 // startAt: the step (its number) the list shows first — one row of what came before stays in view — and whose
 // card shows first; null: the top and the first step. room: the height of the list's window. card: the card's
-// height under it (0: no card). isMoving: whether the step in progress moves. more · less: the words of a long
-// card's press.
+// height under it (0: no card) — stepFrameOf gives one that holds the tallest card whole. isMoving: whether the
+// step in progress moves.
 // The text holds nothing the app takes out of a picture (no script, no link, no image) and nothing that changes
 // by itself, so the same rows give the same text, letter for letter.
-export const stepBoxSource = (rows: readonly StepBoxRow[], opts: { startAt: number | null; room: number; card: number; isMoving: boolean; more?: string; less?: string }): string => {
+export const stepBoxSource = (rows: readonly StepBoxRow[], opts: { startAt: number | null; room: number; card: number; isMoving: boolean }): string => {
   const tops = rows.reduce<number[]>((list, row, i) => [...list, i === 0 ? 0 : (list[i - 1] ?? 0) + (rows[i - 1]?.height ?? 0)], [])
   const total = Math.max(1, stepBoxHeight(rows))
   const window = Math.max(1, opts.room)
@@ -6617,10 +6598,10 @@ export const stepBoxSource = (rows: readonly StepBoxRow[], opts: { startAt: numb
   const startTop = startRow < 0 ? null : Math.min(roll, tops[Math.max(0, startRow - 1)] ?? 0)
   const nowStep = rows[Math.max(0, startRow)]?.step ?? null
   const top = window + STEP_CARD_GAP_PX
-  const place: StepCardPlace = { room: frame, card, top, more: opts.more ?? '누르면 크게', less: opts.less ?? '누르면 작게' }
+  const place: StepCardPlace = { card, top }
   const moves = opts.isMoving && rows.some(row => row.tone === 'doing')
   const ROW = '#all>.row'
-  const SIZE = '#card>.cd>.sz'
+  const SIZE = '#card>.cd'
   const INNER = `${SIZE}>.vp`
   const MONO = 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace'
   const stateFill = (state: StageState) => (NODE_COLOR[state] === NODE_COLOR.waiting ? '#8b949e' : NODE_COLOR[state])
@@ -6641,17 +6622,13 @@ export const stepBoxSource = (rows: readonly StepBoxRow[], opts: { startAt: numb
     '#card>.cd{display:none}#card>.on,#card:not(:has(>.on))>.now{display:inline}',
     // the card's edge, as the step card under the flow has it: a round line in the step's colour, nothing behind
     `${SIZE}>.bg{fill:none;stroke-width:1;x:.5px;width:calc(100% - 1px)}`,
-    // a card pressed large takes the whole picture, and the list is put away meanwhile
-    '#pin:has(.big)>.lw{display:none}',
     `${INNER}>text{font:13px ${MONO};fill:#c9d1d9;white-space:pre}${INNER}>.tt,${INNER}>.k-head,${INNER}>.k-made,${INNER}>.k-used{font-weight:600}`,
     `${INNER}>.k-dim{fill:#8b949e}${INNER}>.k-made{fill:#3fb950}${INNER}>.k-used{fill:#4f8cff}${INNER}>.k-warn{fill:#f85149}`,
     WHEEL_STATES.map(state => `${INNER}>.s-${state}{fill:${stateFill(state)}}`).join(''),
-    `#card>.cut{cursor:pointer}${SIZE}>.mo>.ht,${SIZE}>.le>.ht{fill:#8b949e;fill-opacity:0}${SIZE}>.mo>text,${SIZE}>.le>text{font:11px ${MONO};fill:#8b949e}`,
-    `${SIZE}>.le,#card>.cd>.big>.mo{display:none}#card>.cd>.big>.le{display:inline}`,
     moves
       ? `@keyframes spread{from{transform:scale(1);opacity:.8}to{transform:scale(2);opacity:0}}${ROW}>.spread{transform-box:fill-box;transform-origin:center;animation:spread 1.6s ease-out infinite}@media (prefers-reduced-motion:reduce){${ROW}>.spread{animation:none;transform:scale(1.4);opacity:.5}}`
       : '',
-    `@media (prefers-color-scheme:light){${ROW}>text,${INNER}>text{fill:#24292f}${ROW}>.lk,${INNER}>.k-dim,${SIZE}>.mo>text,${SIZE}>.le>text{fill:#57606a}${INNER}>.k-made{fill:#1a7f37}${INNER}>.k-used{fill:#0969da}${INNER}>.k-warn{fill:#cf222e}${WHEEL_STATES.map(state => `${ROW}>.s-${state},${INNER}>.s-${state}{fill:${WHEEL_LIGHT[state]}}`).join('')}}`,
+    `@media (prefers-color-scheme:light){${ROW}>text,${INNER}>text{fill:#24292f}${ROW}>.lk,${INNER}>.k-dim{fill:#57606a}${INNER}>.k-made{fill:#1a7f37}${INNER}>.k-used{fill:#0969da}${INNER}>.k-warn{fill:#cf222e}${WHEEL_STATES.map(state => `${ROW}>.s-${state},${INNER}>.s-${state}{fill:${WHEEL_LIGHT[state]}}`).join('')}}`,
   ].join('')
   const list = rows.map((row, i) => stepBoxRow(row, tops[i] ?? 0, opts.isMoving, row.step === nowStep)).join('')
   const cards = card > 0 ? rows.map(row => stepBoxCard(row, place, row.step === nowStep)).join('') : ''

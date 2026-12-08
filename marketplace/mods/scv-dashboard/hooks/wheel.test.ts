@@ -151,9 +151,9 @@ test('wheel T4 그림 글 — 스스로 도는 문서 · 창 안에서 도는 �
   // step work stands at
   expect((source.match(/<g class="cd[^"]*" id="c\d+">/g) ?? []).length).toBe(4)
   for (const row of rows) expect(source).toMatch(new RegExp(`<g class="cd[^"]*" id="c${row.step}"><set attributeName="class" to="cd[^"]* on" begin="r${row.step}\\.click" end="all\\.click"/>`))
-  expect(source).toMatch(/<g class="cd now( cut)?" id="c2">/)
+  expect(source).toContain('<g class="cd now" id="c2">')
   expect(source).toContain('<g class="row now" id="r2">')
-  expect((source.match(/class="(cd|row) now( cut)?"/g) ?? []).length).toBe(2)
+  expect((source.match(/class="(cd|row) now"/g) ?? []).length).toBe(2)
   expect(source).toContain('#card>.cd{display:none}#card>.on,#card:not(:has(>.on))>.now{display:inline}')
   // the card says the step's title and lines, each line with its look
   expect(source).toContain('>2. 줄들을 그림 글로 만든다 휠과 누르면<')
@@ -168,7 +168,7 @@ test('wheel T4 그림 글 — 스스로 도는 문서 · 창 안에서 도는 �
   const top = stepBoxSource(rows, { startAt: null, room: 120, card: 80, isMoving: true })
   expect(top).not.toContain('scroll-initial-target')
   // with no step to start at, the card is the first step's
-  expect(top).toMatch(/<g class="cd now( cut)?" id="c1">/)
+  expect(top).toContain('<g class="cd now" id="c1">')
   // (6) the step in progress moves
   expect(source).toContain('animation:spread')
   // nothing the app takes out of a picture, and a name's own marks are written as text
@@ -207,7 +207,7 @@ test('wheel T35 단계 칸은 목록 창의 아래에 선다 — 어느 단계�
   expect(bare).toContain('body>svg{width:100%!important;height:216px!important}')
 })
 
-test('wheel T25 그림의 높이 — 목록 창은 창의 보이는 줄의 절반, 단계 칸은 가장 긴 칸만큼(목록 창의 높이까지, 가장 작게는 두 줄), 그림은 둘과 틈의 합', () => {
+test('wheel T25 그림의 높이 — 목록 창은 창의 보이는 줄의 절반, 단계 칸은 가장 긴 칸만큼(위로는 끝이 없고, 가장 작게는 두 줄), 그림은 둘과 틈의 합', () => {
   expect(
     [
       [42, 500],
@@ -218,52 +218,52 @@ test('wheel T25 그림의 높이 — 목록 창은 창의 보이는 줄의 절�
       [0, 0],
     ].map(([bodyRows, tallest]) => stepFrameOf(bodyRows ?? 0, tallest ?? 0)),
   ).toEqual([
-    { room: 848, list: 420, card: 420 },
+    // a card taller than the list's window keeps its whole height: nothing of it is cut
+    { room: 936, list: 420, card: 508 },
     { room: 636, list: 420, card: 208 },
     { room: 716, list: 600, card: 108 },
-    { room: 608, list: 300, card: 300 },
+    { room: 1316, list: 300, card: 1008 },
     { room: 168, list: 120, card: 40 },
     { room: 168, list: 120, card: 40 },
   ])
 })
 
-test('wheel T26 단계 칸의 크기 — 테두리는 칸의 글만큼. 글이 칸보다 길면 잘리고, 칸을 누르면 그림 전체로 커졌다가(목록은 비켜남) 다시 누르면 돌아온다', () => {
+test('wheel T26 단계 칸의 크기 — 테두리는 칸의 글만큼이고, 글은 칸만큼 높은 창 안에 선다', () => {
   const more = Array.from({ length: 9 }, (_, i) => line(`    fn${i} 쓰임 ${i}`, 'dim'))
   const rows = stepBoxRows([{ ...(STEPS[0] as StepBoxStep), card: [...(STEPS[0]?.card ?? []), ...more] }, ...STEPS.slice(1)], 40)
-  const source = stepBoxSource(rows, { startAt: 2, room: 400, card: 160, isMoving: false })
-  // the picture: the window (400), a gap (8), the card (160). A card whose lines fit has no press of its own, and
-  // its lines stand in a window as tall as the card
+  // the card is as tall as the plan's tallest card (step 1: 19 lines and its title, 412 px) and its edge's room
+  expect(rows[0]?.detailPx).toBe(412)
+  expect(stepCardTallest(rows)).toBe(412)
+  const frame = stepFrameOf(40, stepCardTallest(rows))
+  expect(frame).toEqual({ room: 828, list: 400, card: 420 })
+  const source = stepBoxSource(rows, { startAt: 2, room: frame.list, card: frame.card, isMoving: false })
+  // every card's lines stand in a window as tall as the card: the longest card's last line is inside it
+  expect((source.match(/<svg class="vp" x="0" y="412" height="412">/g) ?? []).length).toBe(4)
+  // an edge is as tall as what its card says
+  expect(source).toMatch(/id="c1">.*?<rect class="bg" rx="8" y="408\.5" height="419" stroke="[^"]+"\/><svg class="vp" /)
   expect(rows[1]?.detailPx).toBe(152)
-  expect(source).toContain('<g class="cd now" id="c2">')
-  expect(source).toMatch(/id="c2">.*?<rect class="bg" rx="8" y="408\.5" height="159" stroke="[^"]+"><\/rect><svg class="vp" x="0" y="412" height="152">/)
-  // a short card's edge is as tall as what it says
+  expect(source).toMatch(/id="c2">.*?<rect class="bg" rx="8" y="408\.5" height="159" stroke="[^"]+"\/><svg class="vp" /)
   expect(rows[3]?.detailPx).toBe(92)
   expect(source).toMatch(/id="c4">.*?<rect class="bg" rx="8" y="408\.5" height="99" /)
-  // step 1 has more lines than the card holds (19 lines and its title: 412 px): it is cut and says so. A press on
-  // the card makes it large — as tall as what it says and the line of its second press — and a press on the large
-  // card makes it small again: two press places, because a press that both opens and closes leaves it open. A press
-  // on a row of the list makes it small too.
-  expect(rows[0]?.detailPx).toBe(412)
-  expect(source).toContain('<g class="cd cut" id="c1">')
-  const press = 'begin="m1.click" end="l1.click;all.click"'
-  expect(source).toContain(`<set attributeName="class" to="sz big" ${press}/>`)
-  expect(source).toMatch(new RegExp(`<rect class="bg" rx="8" y="408\\.5" height="159" stroke="[^"]+"><set attributeName="y" to="0\\.5" ${press}/><set attributeName="height" to="443" ${press}/></rect>`))
-  expect(source).toContain(`<svg class="vp" x="0" y="412" height="132"><set attributeName="y" to="4" ${press}/><set attributeName="height" to="412" ${press}/>`)
-  expect(source).toContain('<g class="mo" id="m1"><rect class="ht" x="0" y="408" width="100%" height="160"/><text x="12" y="560">▾ 누르면 크게</text></g>')
-  expect(source).toContain('<g class="le" id="l1"><rect class="ht" x="0" y="0" width="100%" height="568"/><text x="12" y="436">▴ 누르면 작게</text></g>')
-  expect(source).toContain('#card>.cd>.sz>.le,#card>.cd>.big>.mo{display:none}#card>.cd>.big>.le{display:inline}')
-  // while a card is large the list is put away
-  expect(source).toContain('#pin:has(.big)>.lw{display:none}')
-  expect((source.match(/ to="sz big" /g) ?? []).length).toBe(1)
-  expect((source.match(/ class="(mo|le)" /g) ?? []).length).toBe(2)
-  // the words are the pane's
-  const said = stepBoxSource(rows, { startAt: 2, room: 400, card: 160, isMoving: false, more: 'Press to enlarge', less: 'Press to shrink' })
-  expect(said).toContain('>▾ Press to enlarge<')
-  expect(said).toContain('>▴ Press to shrink<')
-  expect(said).not.toContain('누르면 크게')
-  expect(said).not.toContain('누르면 작게')
-  // a large card is never taller than the picture
-  expect(stepBoxSource(rows, { startAt: 2, room: 120, card: 80, isMoving: false })).toContain(`<set attributeName="height" to="207" ${press}/>`)
+})
+
+test('wheel T39 단계 칸은 누르는 것이 아니다 — 칸을 크게 · 작게 하는 누름 규칙도 안내 글도 없고, 누름 규칙은 줄의 것뿐이다. 칸의 자리는 가장 긴 칸을 다 담는다', () => {
+  const more = Array.from({ length: 30 }, (_, i) => line(`    fn${i} 쓰임 ${i}`, 'dim'))
+  const rows = stepBoxRows([{ ...(STEPS[0] as StepBoxStep), card: [...(STEPS[0]?.card ?? []), ...more] }, ...STEPS.slice(1)], 40)
+  // whatever the pane's height, the card's room holds the tallest card whole (its content and the edge's room)
+  for (const bodyRows of [12, 42, 60]) {
+    const frame = stepFrameOf(bodyRows, stepCardTallest(rows))
+    for (const row of rows) expect(frame.card).toBeGreaterThanOrEqual(row.detailPx + 8)
+    const source = stepBoxSource(rows, { startAt: 2, room: frame.list, card: frame.card, isMoving: false })
+    // the press rules: one that marks the row and one that shows its card, for each step — and no other
+    expect((source.match(/<set /g) ?? []).length).toBe(rows.length * 2)
+    expect((source.match(/ begin="r\d+\.click" end="all\.click"\/>/g) ?? []).length).toBe(rows.length * 2)
+    // nothing of the card is pressed: no press place, no word that asks for a press, no large card
+    for (const gone of ['누르면 크게', '누르면 작게', '▾', '▴', 'class="mo"', 'class="le"', 'class="ht"', ' big', '.big', ' cut', '.cut', 'class="sz"']) expect(source).not.toContain(gone)
+    expect(source).not.toMatch(/#card[^{}]*\{[^{}]*cursor:pointer/)
+    // the list is never put away
+    expect(source).not.toContain('>.lw{display:none}')
+  }
 })
 
 test('wheel T5 같은 값이면 글자까지 같은 그림 글이고, 값이 바뀌면 다른 글이다 — 움직임을 끄면 움직임 꾸밈이 없다', () => {
@@ -446,7 +446,7 @@ test('wheel T17 그림이 있는 단계의 칸 — 증거 줄 바로 아래에 �
   const boxRules = source.slice(source.indexOf('<style>') + 7, source.indexOf('</style>'))
   expect(boxRules).not.toMatch(/(^|[},])(text|\.\w[\w-]*)\{/)
   expect(boxRules).toContain('#all>.row>text{font:13px')
-  expect(boxRules).toContain('#card>.cd>.sz>.vp>text{font:13px')
+  expect(boxRules).toContain('#card>.cd>.vp>text{font:13px')
   // still nothing the app takes out, and within the limit
   for (const gone of ['<script', '<foreignObject', '<image', '<a ', 'javascript:']) expect(source).not.toContain(gone)
   expect([...source.matchAll(/href="([^"]*)"/g)].every(found => (found[1] ?? '').startsWith('#'))).toBe(true)

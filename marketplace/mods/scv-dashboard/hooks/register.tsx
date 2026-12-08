@@ -5983,7 +5983,7 @@ export const register: Register = on => {
       const frame = boxFrameOf(rows)
 
       return canBox && stepBoxHeight(rows) > frame.list
-        ? stepBoxSource(rows, { startAt: boxStart === null ? null : boxStart + 1, room: frame.list, card: frame.card, isMoving, more: say('누르면 크게'), less: say('누르면 작게') })
+        ? stepBoxSource(rows, { startAt: boxStart === null ? null : boxStart + 1, room: frame.list, card: frame.card, isMoving })
         : ''
     }
     const fullText = boxSourceOf(fullRows)
