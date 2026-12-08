@@ -975,6 +975,17 @@ const DOCUMENT_EXT = /\.(html|pdf)$/i
 export const evidenceKind = (path: string): EvidenceFile['kind'] | null =>
   IMAGE_EXT.test(path) ? 'image' : VIDEO_EXT.test(path) ? 'video' : DOCUMENT_EXT.test(path) ? 'document' : null
 
+// A photo: a picture file that is not an SVG. The step flow's box cannot draw one (the app lets its picture load no
+// image) and a press inside the box opens nothing, so each photo proof gets a button of its own under the box.
+const PHOTO_EXT = /\.(png|jpe?g|gif|webp)$/i
+export type PhotoOpener = { step: number; index: number; path: string; label: string }
+// The buttons under the step flow's box that open a finished step's photo proofs, in the steps' order. step: the
+// step's number. index: the file's place among that step's proof files. label: the number and the file's name.
+export const photoOpeners = (proofs: readonly { step: number; files: readonly { path: string }[] }[]): PhotoOpener[] =>
+  proofs.flatMap(one =>
+    one.files.flatMap((file, index) => (PHOTO_EXT.test(file.path) ? [{ step: one.step, index, path: file.path, label: `${one.step} ▸ ${file.path.split('/').pop() ?? file.path}` }] : [])),
+  )
+
 // A command output is kept to this many characters: enough to see the result, not the whole log.
 const OUTPUT_ROOM = 1200
 
@@ -6295,7 +6306,8 @@ export type StepCardInput = {
   builds: readonly FunctionLine[]
   fallback: string
   note: string
-  proof: { files: readonly string[]; note: string; isMissing: boolean; output: string } | null
+  // openAt: the step's number when buttons under the box open its photos — the card then says so under each photo
+  proof: { files: readonly string[]; note: string; isMissing: boolean; output: string; openAt?: number } | null
   done: { made: readonly DoneFunction[]; used: readonly DoneFunction[] } | null | 'later'
 }
 
@@ -6319,7 +6331,20 @@ export const stepCardLines = (one: StepCardInput, say: (text: string) => string 
         ] as const)),
   ]
   const note: StepCardLine[] = one.note === '' ? [] : [gap, { text: say('메모'), look: 'head' }, { text: one.note, look: 'text' }]
-  const proof: StepCardLine[] = one.proof === null ? [] : [gap, { text: say('증거'), look: 'head' }, ...one.proof.files.map((path): StepCardLine => ({ text: `▸ ${path}`, look: 'text' }))]
+  // a photo cannot be drawn or pressed in the card: the line under its path says which button under the box opens
+  // it — by the name of the line that holds the buttons, the same words whether that line is open or closed
+  const openAt = one.proof?.openAt
+  const proof: StepCardLine[] =
+    one.proof === null
+      ? []
+      : [
+          gap,
+          { text: say('증거'), look: 'head' },
+          ...one.proof.files.flatMap((path): StepCardLine[] => [
+            { text: `▸ ${path}`, look: 'text' },
+            ...(openAt !== undefined && PHOTO_EXT.test(path) ? [{ text: `    ${say(`↓ 아래 "증거 열기"의 ${openAt}번 단추로 열기`)}`, look: 'dim' } as const] : []),
+          ]),
+        ]
   const firstOutput = one.proof?.output.split('\n').find(line => line.trim() !== '')?.trim() ?? ''
   const said: StepCardLine[] =
     one.proof === null
@@ -6600,9 +6625,13 @@ const stepBoxCard = (row: StepBoxRow, place: StepCardPlace, isNow: boolean): str
 // card sets (--w, --c): the step work stands at first, then the pressed row's.
 // A card that says more than its room holds turns inside the room: a place laid over the room scrolls by itself,
 // and the card's lines go up by as much. So each wheel turns what it is on — the list's rows over the list, the
-// card's lines over such a card — and neither moves the other. While the pointer is on such a card the document
-// does not scroll: at the card's end the wheel goes on to the pane, not to the list. A press on a row puts that
-// place away for the time of the press, so the next card begins at its top.
+// card's lines over such a card — and neither moves the other. The card is a scroll section of its own: while the
+// pointer is on a card, long or short, the document does not scroll. A wheel over a card that fits its room moves
+// nothing in the picture, and at a long card's end the wheel goes on to the pane, not to the list. A press on a
+// row puts that place away for the time of the press, so the next card begins at its top.
+// The list's scroll bar stands by the list alone. The document's own bar is not shown — it would run the whole
+// picture, down the card's side too, and the two sections would read as one. A drawn bar at the window's right
+// edge goes down as the list goes up, as long as the window's share of the list; it takes no press.
 // startAt: the step (its number) the list shows first — one row of what came before stays in view — and whose
 // card shows first; null: the top and the first step. room: the least height of the list's window. card: the most
 // a card takes under it (0: no card, the list alone) — stepFrameOf gives both. isMoving: whether the step in
@@ -6633,10 +6662,9 @@ export const stepBoxSource = (rows: readonly StepBoxRow[], opts: { startAt: numb
   const hasLead = startRow > 0 && (rows[startRow - 1]?.height ?? 0) + (rows[startRow]?.height ?? 0) <= window
   const startTop = startRow < 0 ? null : Math.min(roll, tops[hasLead ? startRow - 1 : startRow] ?? 0)
   const windowPx = hasCard ? 'var(--w)' : `${least}px`
-  // the steps whose card says more than the most a card takes: a pressed one by its card, the step work stands at
-  // also by "no row pressed"
-  const long = rows.filter((_, i) => (places[i]?.whole ?? 0) > most)
-  const held = hasCard ? [...long.map(row => `:has(#c${row.step}.on)`), ...(long.some(row => row.step === nowStep) ? [':not(:has(#card>.on))'] : [])] : []
+  // the length of the list's bar in a window: the window's share of the list, 24 at least — nothing when the list
+  // does not roll in that window
+  const barOf = (one: number) => (total > one ? Math.min(one, Math.max(24, Math.round((one * one) / total))) : 0)
   const moves = opts.isMoving && rows.some(row => row.tone === 'doing')
   const ROW = '#all>.row'
   const SIZE = '#card>.cd'
@@ -6663,7 +6691,14 @@ export const stepBoxSource = (rows: readonly StepBoxRow[], opts: { startAt: numb
           'html:has(#all>.row:active) body::after{display:none}',
           `${INNER}{animation:turn linear both;animation-timeline:--cd}`,
           `@keyframes turn{to{transform:translateY(min(0px,${frame - STEP_CARD_GAP_PX}px - var(--w) - var(--c)))}}`,
-          held.length > 0 ? `html{scrollbar-gutter:stable}html:is(${held.join(',')}):has(body:hover):not(:has(svg:hover)){overflow-y:hidden!important}` : '',
+          // the card is a scroll section of its own: while the pointer is on that place the document does not
+          // scroll, whichever card shows — a wheel there turns a card longer than its room and never the list
+          'html:has(body:hover):not(:has(svg:hover)){overflow-y:hidden!important}',
+          // the list's bar stands by the list alone: the document's own bar would run the whole picture, down the
+          // card's side too, so it is not shown; a drawn bar at the window's right edge goes down as the list goes up
+          `html{scrollbar-width:none}html{--t:${barOf(window)}px}${rows.map((row, i) => `html:has(#c${row.step}.on){--t:${barOf(places[i]?.window ?? least)}px}`).join('')}`,
+          '#bar{height:var(--t);fill:#8b949e;fill-opacity:.5;pointer-events:none;animation:bar linear both;animation-timeline:scroll(root)}',
+          '@keyframes bar{to{transform:translateY(calc(var(--w) - var(--t)))}}',
         ].join('')
       : '',
     // every rule names the picture's own parts from the top down (#all>.row>…, #card>.cd>…): a proof picture nested
@@ -6687,7 +6722,7 @@ export const stepBoxSource = (rows: readonly StepBoxRow[], opts: { startAt: numb
   const list = rows.map((row, i) => stepBoxRow(row, tops[i] ?? 0, opts.isMoving, row.step === nowStep)).join('')
   const cards = hasCard ? rows.map((row, i) => stepBoxCard(row, places[i] as StepCardPlace, row.step === nowStep)).join('') : ''
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="${frame}"><style>${style}</style><clipPath id="lw"><rect x="0" y="0" width="100%" height="${window}"/></clipPath><g clip-path="url(#lw)"><g id="all">${list}</g></g><g id="card">${cards}</g></svg>`
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="${frame}"><style>${style}</style><clipPath id="lw"><rect x="0" y="0" width="100%" height="${window}"/></clipPath><g clip-path="url(#lw)"><g id="all">${list}</g></g><g id="card">${cards}</g>${hasCard ? '<g transform="translate(-6 0)"><rect id="bar" x="100%" y="0" width="4" rx="2"/></g>' : ''}</svg>`
 }
 
 // Whether a list is drawn as a wheel box: only in the desktop app (the terminal has no picture part, the editor

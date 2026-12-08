@@ -9,6 +9,7 @@ import {
   reviewPaint,
   PROOF_PICTURE_BYTES,
   isBoxPicture,
+  photoOpeners,
   proofPictureOf,
   proofPicturesWithin,
   stepBoxHeight,
@@ -322,9 +323,9 @@ test('wheel T40 휠은 제 자리의 것만 움직인다 — 목록 위의 휠�
     for (const isMoving of [true, false]) {
       const source = stepBoxSource(rows, { startAt: 2, room: frame.list, card: frame.card, isMoving })
       const rules = source.slice(source.indexOf('<style>') + 7, source.indexOf('</style>'))
-      // two moves tied to a wheel, each to its own scroll: the list's rows to the document's, a card's lines to the
-      // scroll of the place laid over the card
-      expect((rules.match(/animation-timeline/g) ?? []).length).toBe(2)
+      // three moves tied to a wheel, each to its own scroll: the list's rows and the list's bar to the document's, a
+      // card's lines to the scroll of the place laid over the card
+      expect((rules.match(/animation-timeline/g) ?? []).length).toBe(3)
       expect(rules).toContain('#all{animation:roll linear both;animation-timeline:scroll(root)}')
       expect(rules).toContain('#card>.cd>.vp>.in{animation:turn linear both;animation-timeline:--cd}')
       expect(rules).toContain(`@keyframes turn{to{transform:translateY(min(0px,${frame.room - 8}px - var(--w) - var(--c)))}}`)
@@ -339,25 +340,83 @@ test('wheel T40 휠은 제 자리의 것만 움직인다 — 목록 위의 휠�
       expect(rules).toContain(`body>svg{position:fixed!important;left:0!important;top:0!important;width:100%!important;height:${frame.room}px!important}`)
       // nothing moves a part back into place: no such part, no such rule, no move downwards
       for (const gone of ['id="pin"', '#pin', 'keyframes pin']) expect(source).not.toContain(gone)
-      expect(rules).not.toMatch(/translateY\((?!min\(0px,)/)
+      // (the list's bar is the one part that goes down as the list goes up)
+      expect(rules.replace(/@keyframes bar\{[^{}]*\{[^{}]*\}\}/, '')).not.toMatch(/translateY\((?!min\(0px,)/)
       expect(rules).not.toMatch(/(#card>\.cd|#card>\.cd>\.vp|#card>\.cd>\.bg|#lw>rect|body>svg)\{[^{}]*(animation|transform)/)
       // the list's window and the card are the picture's own parts, side by side
       expect(source).toMatch(/<\/style><clipPath id="lw"><rect [^>]*\/><\/clipPath><g clip-path="url\(#lw\)"><g id="all">/)
       expect(source).toContain('</g></g><g id="card">')
     }
   }
-  // while the pointer is on a card longer than its room, the document does not scroll: the wheel there turns the
-  // card and, at the card's end, goes on to the pane — never to the list. The rule names the steps with such a card:
-  // a pressed one by its card, the step work stands at by "no row pressed"
-  const frame = stepFrameOf(42, rows)
-  expect(frame.card).toBe(136)
-  const lock =(startAt: number) => /html:is\(([^{}]*)\):has\(body:hover\):not\(:has\(svg:hover\)\)\{overflow-y:hidden!important\}/.exec(stepBoxSource(rows, { startAt, room: frame.list, card: frame.card, isMoving: false }))?.[1]
-  // steps 1 and 2 (160) say more than 136; steps 3 (120) and 4 (100) do not
-  expect(lock(2)).toBe(':has(#c1.on),:has(#c2.on),:not(:has(#card>.on))')
-  expect(lock(3)).toBe(':has(#c1.on),:has(#c2.on)')
-  // no card longer than its room: no such rule
+})
+
+const CARD_LOCK = 'html:has(body:hover):not(:has(svg:hover)){overflow-y:hidden!important}'
+
+test('wheel T42 칸은 목록과 다른 스크롤 구역이다 — 포인터가 칸 자리 위에 있으면 문서가 구르지 않는다는 규칙이 칸이 있는 그림에 늘 하나 있고, 어느 단계의 칸이 보이는지를 따지지 않는다', () => {
+  const countOf = (source: string, part: string) => source.split(part).length - 1
+  // every card fits its room (steps 3 and 4: 120 and 100 at most): the rule is there all the same — a wheel over
+  // such a card moves nothing in the picture and goes on to the pane, never to the list
   const short = stepBoxRows(STEPS.slice(2), 40)
-  expect(stepBoxSource(short, { startAt: null, room: 120, card: 120, isMoving: false })).not.toContain('overflow-y:hidden')
+  for (const startAt of [null, 1, 2]) {
+    const source = stepBoxSource(short, { startAt, room: 120, card: 120, isMoving: false })
+    expect(countOf(source, CARD_LOCK)).toBe(1)
+    expect(countOf(source, 'overflow-y:hidden')).toBe(1)
+    expect(countOf(source, 'scrollbar-gutter')).toBe(0)
+    expect(source).not.toContain('html:is(')
+  }
+  // cards longer than their room (steps 1 and 2 say more than 136): the same one rule, with no step named in it —
+  // the wheel there turns the card's lines by the scroll of the place laid over the card
+  const more = Array.from({ length: 30 }, (_, i) => line(`    fn${i} 쓰임 ${i}`, 'dim'))
+  const long = stepBoxRows([{ ...(STEPS[0] as StepBoxStep), card: [...(STEPS[0]?.card ?? []), ...more] }, ...STEPS.slice(1)], 40)
+  const frame = stepFrameOf(42, long)
+  expect(frame.card).toBe(136)
+  const ruleOf = (startAt: number) => /html:has\(body:hover\)[^{}]*\{overflow-y:hidden!important\}/.exec(stepBoxSource(long, { startAt, room: frame.list, card: frame.card, isMoving: false }))?.[0]
+  expect(ruleOf(2)).toBe(CARD_LOCK)
+  expect(ruleOf(3)).toBe(CARD_LOCK)
+  for (const startAt of [2, 3]) {
+    const source = stepBoxSource(long, { startAt, room: frame.list, card: frame.card, isMoving: false })
+    expect(countOf(source, 'overflow-y:hidden')).toBe(1)
+    expect(countOf(source, 'animation-timeline')).toBe(3)
+    expect(source).not.toContain('html:is(')
+  }
+  // a box with no card (the list alone): no such rule, no place laid over a card, no room kept for a scroll bar
+  for (const rows of [short, long]) {
+    const bare = stepBoxSource(rows, { startAt: 2, room: 120, card: 0, isMoving: false })
+    for (const gone of ['overflow-y:hidden', 'body::after', 'scrollbar-gutter', 'body:hover']) expect(bare).not.toContain(gone)
+  }
+})
+
+test('wheel T43 목록의 스크롤 막대는 목록 창 옆에만 있다 — 문서의 막대는 숨기고, 목록이 구른 만큼 내려가는 막대를 목록 창의 오른쪽에 그린다. 막대는 칸 옆까지 내려오지 않는다', () => {
+  const more = Array.from({ length: 30 }, (_, i) => line(`    fn${i} 쓰임 ${i}`, 'dim'))
+  const rows = stepBoxRows([{ ...(STEPS[0] as StepBoxStep), card: [...(STEPS[0]?.card ?? []), ...more] }, ...STEPS.slice(1)], 40)
+  const total = stepBoxHeight(rows)
+  for (const bodyRows of [12, 42]) {
+    const frame = stepFrameOf(bodyRows, rows)
+    const source = stepBoxSource(rows, { startAt: 2, room: frame.list, card: frame.card, isMoving: false })
+    // the document's own bar runs the whole picture, the card's side too: it is not shown
+    expect(source).toContain('html{scrollbar-width:none}')
+    // the drawn bar: one part at the window's right edge, from the window's top, that takes no press
+    expect(source.split('<rect id="bar"').length - 1).toBe(1)
+    expect(source).toContain('<g transform="translate(-6 0)"><rect id="bar" x="100%" y="0" width="4" rx="2"/></g></svg>')
+    expect(source).toContain('#bar{height:var(--t);fill:#8b949e;fill-opacity:.5;pointer-events:none;animation:bar linear both;animation-timeline:scroll(root)}')
+    // it goes down by what the window has more than the bar while the list goes through its whole scroll: its end
+    // never passes the window's end
+    expect(source).toContain('@keyframes bar{to{transform:translateY(calc(var(--w) - var(--t)))}}')
+    // its length by the card that shows: the window's share of the list (24 at least), nothing when the list does
+    // not roll in that window
+    const lengths = [...source.matchAll(/html:has\(#c(\d+)\.on\)\{--t:(\d+)px\}/g)].map(found => [Number(found[1]), Number(found[2])] as const)
+    expect(lengths.length).toBe(rows.length)
+    for (const [step, length] of lengths) {
+      const window = Number(new RegExp(`html:has\\(#c${step}\\.on\\)\\{--w:(\\d+)px;`).exec(source)?.[1])
+      expect(length).toBe(total > window ? Math.min(window, Math.max(24, Math.round((window * window) / total))) : 0)
+      expect(length).toBeLessThanOrEqual(window)
+    }
+    const first = Number(/html\{--t:(\d+)px\}/.exec(source)?.[1])
+    expect(first).toBe(lengths.find(([step]) => step === 2)?.[1] ?? -1)
+  }
+  // a box with no card: the list is the whole picture and the document's own bar stays
+  const bare = stepBoxSource(rows, { startAt: 2, room: 120, card: 0, isMoving: false })
+  for (const gone of ['id="bar"', '#bar', '--t:', 'scrollbar-width:none']) expect(bare).not.toContain(gone)
 })
 
 test('wheel T5 같은 값이면 글자까지 같은 그림 글이고, 값이 바뀌면 다른 글이다 — 움직임을 끄면 움직임 꾸밈이 없다', () => {
@@ -637,4 +696,40 @@ test('wheel T12a 검토 그림 — 지금 칸의 위쪽 자리를 읽고, 그 �
   expect(reviewBoxSource(painted, { top: null, width: 900, room: 600 })?.source).toContain('body>svg{width:600px!important')
   // a picture the pane could not size is left alone
   expect(reviewBoxSource('<svg><rect/></svg>', { top: null, width: 460, room: 600 })).toBeNull()
+})
+
+test('wheel T44 상자 아래의 사진 여는 단추 — 끝난 단계의 사진 증거(PNG · JPG)마다 "단계 번호 ▸ 파일 이름" 하나, SVG · 영상 · 문서는 빠진다. 칸의 사진 경로 아래에는 그 단추를 가리키는 줄이 선다', () => {
+  // a photo cannot be drawn in the box's picture and a press there opens nothing, so each photo has a button under
+  // the box: the step's number and the file's name; index is the file's place among the step's proof files
+  expect(
+    photoOpeners([
+      { step: 3, files: [{ path: 'shot.png' }, { path: 'page.html' }] },
+      { step: 13, files: [{ path: 'evidence/step-13.svg' }, { path: 'evidence/Step-13.JPG' }, { path: '/abs/dir/photo.jpeg' }] },
+      { step: 18, files: [{ path: 'clip.mp4' }, { path: 'paper.pdf' }] },
+    ]),
+  ).toEqual([
+    { step: 3, index: 0, path: 'shot.png', label: '3 ▸ shot.png' },
+    { step: 13, index: 1, path: 'evidence/Step-13.JPG', label: '13 ▸ Step-13.JPG' },
+    { step: 13, index: 2, path: '/abs/dir/photo.jpeg', label: '13 ▸ photo.jpeg' },
+  ])
+  expect(photoOpeners([])).toEqual([])
+  expect(photoOpeners([{ step: 2, files: [{ path: 'only.svg' }] }])).toEqual([])
+  // the card: under a photo's path, the line that says where it opens; an SVG file (drawn in the card) has none
+  const proof = { files: ['evidence/a.png', 'evidence/b.svg', 'c.jpg'], note: '', isMissing: false, output: '' }
+  const hinted = stepCardLines({ ...FULL, proof: { ...proof, openAt: 13 } })
+  expect(hinted.before.slice(-6)).toEqual([
+    line('증거', 'head'),
+    line('▸ evidence/a.png'),
+    line('    ↓ 아래 "증거 열기"의 13번 단추로 열기', 'dim'),
+    line('▸ evidence/b.svg'),
+    line('▸ c.jpg'),
+    line('    ↓ 아래 "증거 열기"의 13번 단추로 열기', 'dim'),
+  ])
+  // the line stays when the card is cut to the lines it cannot do without: it is the only way to the photo
+  expect(hinted.before.filter(one => one.isExtra !== true).filter(one => one.text.includes('단추로 열기'))).toHaveLength(2)
+  // a card that is not told of buttons (no box under which they stand) says the paths alone, as before
+  expect(stepCardLines({ ...FULL, proof }).before.slice(-4)).toEqual([line('증거', 'head'), line('▸ evidence/a.png'), line('▸ evidence/b.svg'), line('▸ c.jpg')])
+  // the pane's language reaches the line; the path stays as written
+  const english = stepCardLines({ ...FULL, proof: { ...proof, openAt: 13 } }, text => (text === '↓ 아래 "증거 열기"의 13번 단추로 열기' ? '↓ open with button 13 below' : text))
+  expect(english.before.slice(-2)).toEqual([line('▸ c.jpg'), line('    ↓ open with button 13 below', 'dim')])
 })

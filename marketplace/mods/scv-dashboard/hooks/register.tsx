@@ -449,6 +449,7 @@ import {
   stepFrameOf,
   isBoxPicture,
   proofPictureOf,
+  photoOpeners,
   proofPicturesWithin,
   stepBoxRows,
   stepBoxSource,
@@ -1148,6 +1149,9 @@ const showCalls = atom({ plugin: 'scv-dashboard', key: 'showCalls' } as const, f
 // Whether the proof files under the step flow's picture are open — the photos and the buttons that open a file,
 // which the picture cannot hold (closed by default).
 const proofOpen = atom({ plugin: 'scv-dashboard', key: 'proofOpen' } as const, false)
+// Whether the row of buttons that open the photo proofs, right under the step flow's picture, is open (closed by
+// default: a plan with many photos would make the pane long).
+const photoOpen = atom({ plugin: 'scv-dashboard', key: 'photoOpen' } as const, false)
 // The steps this session said it started (scv_step doing) and has not yet said are done or blocked, oldest first;
 // its work goes to the last one. Steps worked on at the same time are all here.
 // The steps seen owning work behind the conversation (and not yet reported once it ended): the pane's memory for the
@@ -5942,7 +5946,8 @@ export const register: Register = on => {
               builds: built,
               fallback: stage.role ?? stage.name,
               note,
-              proof: proofOf ? { files: proofOf.files.map(file => file.path), note: proofOf.note, isMissing: proofOf.isMissing, output: proofOf.output } : null,
+              // openAt: the buttons under the box that open this step's photos carry its number
+              proof: proofOf ? { files: proofOf.files.map(file => file.path), note: proofOf.note, isMissing: proofOf.isMissing, output: proofOf.output, openAt: i + 1 } : null,
               // a step whose work has ended (done, or waiting for a person's look) says what it did; one still to
               // run or running says it once it ends — its lists grow meanwhile
               done: stage.state !== 'done' && stage.state !== 'review' ? 'later' : functions.done.made.length + functions.done.used.length > 0 ? functions.done : null,
@@ -6005,6 +6010,11 @@ export const register: Register = on => {
 
           return files.length > 0 ? [{ i, name: stage.name, files }] : []
         })
+    // A photo proof (PNG · JPG) cannot be drawn in the picture, and a press on its path there opens nothing: each
+    // has a button right under the picture that opens the file. The buttons are behind one line a person opens
+    // (closed at first: many photos would make the pane long).
+    const photoOpens = photoOpeners(boxProofs.map(one => ({ step: one.i + 1, files: one.files })))
+    const isPhotoOpen = photoOpens.length > 0 && (await read($, photoOpen))
     const isProofOpen = boxProofs.length > 0 && (await read($, proofOpen))
     const boxProofPictures = !isProofOpen
       ? []
@@ -6119,6 +6129,20 @@ export const register: Register = on => {
             {isBoxed && Svg ? (
               <Box key="step-box" flexDirection="column">
                 <Svg source={boxText} alt={`단계 흐름 상자 — ${flowRows.length}단계`} isInteractive width={4096} height={boxFrame.room} />
+                {photoOpens.length > 0 ? (
+                  <Box key="photo-opens" flexDirection="column">
+                    <Button key="photo-toggle" plain onPress={() => void update($, photoOpen, value => !value)}>
+                      {`${isPhotoOpen ? '▾' : '▸'} 증거 열기 — 사진 ${photoOpens.length}개`}
+                    </Button>
+                    {isPhotoOpen ? (
+                      <Box flexDirection="row" flexWrap="wrap" gap={1}>
+                        {photoOpens.map(one => (
+                          <Button key={`photo-open-${one.step}-${one.index}`} label={one.label} onPress={() => void openThing($, fullOf(one.path))} />
+                        ))}
+                      </Box>
+                    ) : null}
+                  </Box>
+                ) : null}
                 {lanesNow && lanesEl ? lanesEl : null}
                 {joinNow && joinEl ? joinEl : null}
                 {waitEl && waitUnder > 0 ? waitEl : null}
