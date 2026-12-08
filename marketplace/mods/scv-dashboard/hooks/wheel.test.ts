@@ -17,7 +17,6 @@ import {
   stepBoxRows,
   stepBoxSource,
   stepCardLines,
-  stepCardTallest,
   stepFrameOf,
   wheelBoxFit,
   wheelRoomOf,
@@ -100,9 +99,6 @@ test('wheel T3 단계를 상자의 줄로 바꾼다 — 번호 · 이름 줄들 
   // how tall the card's content is: a line is 20 px, 12 px around
   expect(rows.map(row => row.detailPx)).toEqual(rows.map(row => (row.title.length + row.detail.length) * 20 + 12))
   expect(rows[0]?.detailPx).toBe(232)
-  // the card under the list is sized by the plan's tallest card
-  expect(stepCardTallest(rows)).toBe(232)
-  expect(stepCardTallest([])).toBe(0)
   // the line to the next step takes the colour of the step it leaves: each row knows its neighbours
   expect(rows.map(row => [row.prev, row.next])).toEqual([[null, 'doing'], ['done', 'review'], ['doing', 'waiting'], ['review', null]])
   // one name line and a state line: 44. One more line (a second name line, a line of what to look at): 64.
@@ -132,16 +128,21 @@ test('wheel T4 그림 글 — 스스로 도는 문서 · 창 안에서 도는 �
   const rows = stepBoxRows(STEPS, 40)
   const source = stepBoxSource(rows, { startAt: 2, room: 120, card: 80, isMoving: true })
   // (1) the frame's own document scrolls. It is taller than the picture (the list's window, a gap, the card: 208)
-  // by what the list has more than its window (216 - 120). The picture itself is held to the frame: the document
-  // scrolls under it
+  // by what the list (216) has more than its window — the window's height is a value the shown card sets (--w).
+  // The picture itself is held to the frame: the document scrolls under it
   expect(source).toContain('overflow-y:auto!important')
-  expect(source).toContain('body{height:304px!important}')
+  expect(source).toContain('body{height:calc(208px + max(0px,216px - var(--w)))!important}')
   expect(source).toContain('body>svg{position:fixed!important;left:0!important;top:0!important;width:100%!important;height:208px!important}')
   expect(source.startsWith('<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="208"><style>')).toBe(true)
-  // (2) the list rolls inside its window: its rows move up as far as the document has scrolled. Nothing else moves
-  expect(source).toContain('</style><svg class="lw" x="0" y="0" width="100%" height="120"><g id="all">')
+  // (2) the list rolls inside its window: its rows move up as far as the document has scrolled
+  expect(source).toContain('</style><clipPath id="lw"><rect x="0" y="0" width="100%" height="120"/></clipPath><g clip-path="url(#lw)"><g id="all">')
+  expect(source).toContain('#lw>rect{height:var(--w)}')
   expect(source).toContain('#all{animation:roll linear both;animation-timeline:scroll(root)}')
-  expect(source).toContain('@keyframes roll{to{transform:translateY(-96px)}}')
+  expect(source).toContain('@keyframes roll{to{transform:translateY(min(0px,var(--w) - 216px))}}')
+  // the window and the card's whole height, by the card that shows: the step work stands at first, then the
+  // pressed row's (every card here is longer than the most a card takes, 80: the window stays 120)
+  expect(source).toContain('html{timeline-scope:--cd;--w:120px;--c:160px}')
+  expect(source).toContain('html:has(#c1.on){--w:120px;--c:240px}html:has(#c2.on){--w:120px;--c:160px}html:has(#c3.on){--w:120px;--c:120px}html:has(#c4.on){--w:120px;--c:100px}')
   // (3) one press rule a row: a press marks the row, a press anywhere in the list takes the mark off. A pressed row
   // opens nothing inside the list and pushes no row
   expect((source.match(/ to="row( now)? open" /g) ?? []).length).toBe(4)
@@ -166,7 +167,10 @@ test('wheel T4 그림 글 — 스스로 도는 문서 · 창 안에서 도는 �
   // (5) the document starts where the step in progress is: one row of what came before stays in view
   expect(source).toContain('scroll-initial-target:nearest')
   expect(source).toContain('top:0px;')
-  expect(stepBoxSource(rows, { startAt: 3, room: 120, card: 80, isMoving: true })).toContain('top:44px;')
+  expect(stepBoxSource(rows, { startAt: 3, room: 160, card: 80, isMoving: true })).toContain('top:44px;')
+  // a window too small for the row before and the step together (64 + 64 over 120): the document starts at the
+  // step itself — here as far as the list rolls (96) — so the step is not cut at the window's end
+  expect(stepBoxSource(rows, { startAt: 3, room: 120, card: 80, isMoving: true })).toContain('top:96px;')
   const top = stepBoxSource(rows, { startAt: null, room: 120, card: 80, isMoving: true })
   expect(top).not.toContain('scroll-initial-target')
   // with no step to start at, the card is the first step's
@@ -182,16 +186,24 @@ test('wheel T4 그림 글 — 스스로 도는 문서 · 창 안에서 도는 �
   expect(source.length).toBeLessThan(WHEEL_SOURCE_LIMIT)
 })
 
-test('wheel T35 단계 칸은 목록 창의 아래에 선다 — 어느 단계의 칸도 창의 끝과 틈(8) 뒤에서 시작하고, 목록 창 안에는 칸의 글이 없다', () => {
+test('wheel T35 단계 칸은 목록 창의 아래에 선다 — 어느 단계의 칸도 그 칸이 보일 때의 창의 끝과 틈(8) 뒤에서 시작해 그림의 끝에서 끝나고, 목록 창 안에는 칸의 글이 없다', () => {
   const rows = stepBoxRows(STEPS, 40)
+  // the cards with their edges' room: 240 · 160 · 120 · 100. A card takes what it says, up to the most (160);
+  // what a shorter card leaves, the list's window takes
+  const takes = [160, 160, 120, 100]
   for (const room of [120, 300, 420]) {
     const source = stepBoxSource(rows, { startAt: 2, room, card: 160, isMoving: false })
-    // every card's edge and every card's lines begin under the window
-    expect((source.match(new RegExp(`<rect class="bg" rx="8" y="${room + 8.5}" `, 'g')) ?? []).length).toBe(4)
-    expect((source.match(new RegExp(`<svg class="vp" x="0" y="${room + 12}" `, 'g')) ?? []).length).toBe(4)
+    const frame = room + 8 + 160
+    rows.forEach((row, i) => {
+      const top = frame - (takes[i] ?? 0)
+      // the card's edge and lines begin under its window and end where the picture ends: no room is left empty
+      expect(source).toContain(`<rect class="bg" rx="8" y="${top + 0.5}" height="${(takes[i] ?? 0) - 1}" `)
+      expect(source).toMatch(new RegExp(`id="c${row.step}"><set [^>]*/><rect class="bg" rx="8" y="${top}\\.5" [^>]*/><svg class="vp" x="0" y="${top + 4}" height="${(takes[i] ?? 0) - 8}"><g class="in">`))
+      expect(source).toContain(`html:has(#c${row.step}.on){--w:${top - 8}px;`)
+    })
     expect((source.match(/<rect class="bg" /g) ?? []).length).toBe(4)
     // the window holds the rows only: the cards come after it closes, and no card line is inside it
-    const windowText = source.slice(source.indexOf('<svg class="lw"'), source.indexOf('<g id="card">'))
+    const windowText = source.slice(source.indexOf('<g clip-path="url(#lw)">'), source.indexOf('<g id="card">'))
     expect(windowText).toContain('<g class="row now" id="r2">')
     expect(windowText).not.toContain('class="cd')
     expect(windowText).not.toContain('하는 일')
@@ -206,57 +218,90 @@ test('wheel T35 단계 칸은 목록 창의 아래에 선다 — 어느 단계�
   // with no room for a card the picture is the list alone
   const bare = stepBoxSource(rows, { startAt: 2, room: 120, card: 0, isMoving: false })
   expect(bare).toContain('<g id="card"></g>')
-  expect(bare).toContain('body{height:216px!important}')
+  expect(bare).toContain('body{height:calc(120px + max(0px,216px - 120px))!important}')
   expect(bare).toContain('width:100%!important;height:120px!important}')
+  expect(bare).toContain('@keyframes roll{to{transform:translateY(min(0px,120px - 216px))}}')
+  for (const gone of ['body::after', '--w', '--c', 'timeline-scope']) expect(bare).not.toContain(gone)
 })
 
-test('wheel T25 그림의 높이 — 목록 창은 창의 보이는 줄의 절반, 단계 칸은 가장 긴 칸만큼(위로는 끝이 없고, 가장 작게는 두 줄), 그림은 둘과 틈의 합', () => {
-  expect(
-    [
-      [42, 500],
-      [42, 200],
-      [60, 100],
-      [30, 1000],
-      [4, 10],
-      [0, 0],
-    ].map(([bodyRows, tallest]) => stepFrameOf(bodyRows ?? 0, tallest ?? 0)),
-  ).toEqual([
-    // a card taller than the list's window keeps its whole height: nothing of it is cut
-    { room: 936, list: 420, card: 508 },
-    { room: 636, list: 420, card: 208 },
-    { room: 716, list: 600, card: 108 },
-    { room: 1316, list: 300, card: 1008 },
+// Rows with only what the frame reads: each card's content height, and the list's height on the first row.
+const sized = (cards: readonly number[], list: number) => cards.map((detailPx, i) => ({ detailPx, height: i === 0 ? list : 0 }))
+
+test('wheel T25 그림의 높이 — 그림은 창의 보이는 줄의 2/3 까지(가장 작게는 열두 줄). 목록 창은 그 1/3 이 가장 작고(여섯 줄부터), 칸은 가장 긴 칸만큼 — 남은 자리까지만', () => {
+  expect([
+    // 42 lines: the picture has 28 lines (560), the list 9 at least (180), a card 372 at most
+    stepFrameOf(42, sized([492, 92], 900)),
+    // no card is longer than 200: the picture is as tall as the list's least and that card
+    stepFrameOf(42, sized([192, 92], 900)),
+    stepFrameOf(60, sized([92], 2000)),
+    stepFrameOf(30, sized([992, 60], 400)),
+    stepFrameOf(4, sized([2], 500)),
+    stepFrameOf(0, []),
+    stepFrameOf(Number.NaN, sized([92], 500)),
+  ]).toEqual([
+    { room: 560, list: 180, card: 372 },
+    { room: 388, list: 180, card: 200 },
+    { room: 368, list: 260, card: 100 },
+    { room: 400, list: 120, card: 272 },
     { room: 168, list: 120, card: 40 },
     { room: 168, list: 120, card: 40 },
+    { room: 228, list: 120, card: 100 },
   ])
 })
 
-test('wheel T26 단계 칸의 크기 — 테두리는 칸의 글만큼이고, 글은 칸만큼 높은 창 안에 선다', () => {
-  const more = Array.from({ length: 9 }, (_, i) => line(`    fn${i} 쓰임 ${i}`, 'dim'))
-  const rows = stepBoxRows([{ ...(STEPS[0] as StepBoxStep), card: [...(STEPS[0]?.card ?? []), ...more] }, ...STEPS.slice(1)], 40)
-  // the card is as tall as the plan's tallest card (step 1: 19 lines and its title, 412 px) and its edge's room
-  expect(rows[0]?.detailPx).toBe(412)
-  expect(stepCardTallest(rows)).toBe(412)
-  const frame = stepFrameOf(40, stepCardTallest(rows))
-  expect(frame).toEqual({ room: 828, list: 400, card: 420 })
-  const source = stepBoxSource(rows, { startAt: 2, room: frame.list, card: frame.card, isMoving: false })
-  // every card's lines stand in a window as tall as the card: the longest card's last line is inside it
-  expect((source.match(/<svg class="vp" x="0" y="412" height="412">/g) ?? []).length).toBe(4)
-  // an edge is as tall as what its card says
-  expect(source).toMatch(/id="c1">.*?<rect class="bg" rx="8" y="408\.5" height="419" stroke="[^"]+"\/><svg class="vp" /)
-  expect(rows[1]?.detailPx).toBe(152)
-  expect(source).toMatch(/id="c2">.*?<rect class="bg" rx="8" y="408\.5" height="159" stroke="[^"]+"\/><svg class="vp" /)
-  expect(rows[3]?.detailPx).toBe(92)
-  expect(source).toMatch(/id="c4">.*?<rect class="bg" rx="8" y="408\.5" height="99" /)
+test('wheel T41 그림에 빈 자리가 없다 — 어느 단계의 칸이 보여도 목록 창과 틈과 칸이 그림을 다 채우고, 목록은 제 창보다 짧지 않다', () => {
+  // a list a little longer than the box's least, a very long card and a very short one: the picture is no taller
+  // than the list and the shortest card together, so the list fills its window while the shortest card shows
+  expect(stepFrameOf(30, sized([992, 60], 200))).toEqual({ room: 276, list: 120, card: 148 })
+  const more = Array.from({ length: 30 }, (_, i) => line(`    fn${i} 쓰임 ${i}`, 'dim'))
+  const many = Array.from({ length: 12 }, (_, i) => ({ ...(STEPS[i % 4] as StepBoxStep), ...(i === 5 ? { card: [...(STEPS[0]?.card ?? []), ...more] } : {}) }))
+  for (const steps of [STEPS, many]) {
+    const rows = stepBoxRows(steps, 40)
+    const total = stepBoxHeight(rows)
+    for (const bodyRows of [12, 30, 42, 60]) {
+      const frame = stepFrameOf(bodyRows, rows)
+      // the picture is never taller than two thirds of the pane's lines (twelve lines at least)
+      expect(frame.room).toBeLessThanOrEqual(Math.max(12, Math.floor((bodyRows * 2) / 3)) * 20)
+      expect(frame.room).toBe(frame.list + 8 + frame.card)
+      if (total <= frame.list) continue
+      const source = stepBoxSource(rows, { startAt: 2, room: frame.list, card: frame.card, isMoving: false })
+      expect(source.startsWith(`<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="${frame.room}">`)).toBe(true)
+      for (const row of rows) {
+        const takes = Math.min(row.detailPx + 8, frame.card)
+        const window = frame.room - 8 - takes
+        // the window, the gap and the card are the whole picture, and the list has rows for all of its window
+        expect(source).toContain(`html:has(#c${row.step}.on){--w:${window}px;--c:${row.detailPx + 8}px}`)
+        expect(source).toMatch(new RegExp(`id="c${row.step}"><set [^>]*/><rect class="bg" rx="8" y="${window + 8}\\.5" height="${takes - 1}" `))
+        expect(total).toBeGreaterThanOrEqual(window)
+      }
+    }
+  }
 })
 
-test('wheel T39 단계 칸은 누르는 것이 아니다 — 칸을 크게 · 작게 하는 누름 규칙도 안내 글도 없고, 누름 규칙은 줄의 것뿐이다. 칸의 자리는 가장 긴 칸을 다 담는다', () => {
+test('wheel T26 단계 칸의 크기 — 테두리는 칸이 차지한 자리만큼이고, 글은 그 자리만큼 높은 창 안에 선다', () => {
+  const more = Array.from({ length: 9 }, (_, i) => line(`    fn${i} 쓰임 ${i}`, 'dim'))
+  const rows = stepBoxRows([{ ...(STEPS[0] as StepBoxStep), card: [...(STEPS[0]?.card ?? []), ...more] }, ...STEPS.slice(1)], 40)
+  // step 1 says 19 lines and its title (412 px, 420 with its edge's room): more than the most a card takes here
+  expect(rows[0]?.detailPx).toBe(412)
+  const frame = stepFrameOf(40, rows)
+  expect(frame).toEqual({ room: 324, list: 160, card: 156 })
+  const source = stepBoxSource(rows, { startAt: 2, room: frame.list, card: frame.card, isMoving: false })
+  // a card longer than the most: its edge is the most, its lines stand in a window that tall, under the least list
+  expect(source).toMatch(/id="c1">.*?<rect class="bg" rx="8" y="168\.5" height="155" stroke="[^"]+"\/><svg class="vp" x="0" y="172" height="148"><g class="in">/)
+  expect(rows[1]?.detailPx).toBe(152)
+  expect(source).toMatch(/id="c2">.*?<rect class="bg" rx="8" y="168\.5" height="155" stroke="[^"]+"\/><svg class="vp" x="0" y="172" height="148"><g class="in">/)
+  // a shorter card: its edge is as tall as what it says, and it stands lower — the list's window is taller by as much
+  expect(rows[3]?.detailPx).toBe(92)
+  expect(source).toMatch(/id="c4">.*?<rect class="bg" rx="8" y="224\.5" height="99" stroke="[^"]+"\/><svg class="vp" x="0" y="228" height="92"><g class="in">/)
+  expect(source).toContain('html:has(#c1.on){--w:160px;--c:420px}')
+  expect(source).toContain('html:has(#c4.on){--w:216px;--c:100px}')
+})
+
+test('wheel T39 단계 칸은 누르는 것이 아니다 — 칸을 크게 · 작게 하는 누름 규칙도 안내 글도 없고, 누름 규칙은 줄의 것뿐이다', () => {
   const more = Array.from({ length: 30 }, (_, i) => line(`    fn${i} 쓰임 ${i}`, 'dim'))
   const rows = stepBoxRows([{ ...(STEPS[0] as StepBoxStep), card: [...(STEPS[0]?.card ?? []), ...more] }, ...STEPS.slice(1)], 40)
-  // whatever the pane's height, the card's room holds the tallest card whole (its content and the edge's room)
   for (const bodyRows of [12, 42, 60]) {
-    const frame = stepFrameOf(bodyRows, stepCardTallest(rows))
-    for (const row of rows) expect(frame.card).toBeGreaterThanOrEqual(row.detailPx + 8)
+    const frame = stepFrameOf(bodyRows, rows)
     const source = stepBoxSource(rows, { startAt: 2, room: frame.list, card: frame.card, isMoving: false })
     // the press rules: one that marks the row and one that shows its card, for each step — and no other
     expect((source.match(/<set /g) ?? []).length).toBe(rows.length * 2)
@@ -269,28 +314,50 @@ test('wheel T39 단계 칸은 누르는 것이 아니다 — 칸을 크게 · �
   }
 })
 
-test('wheel T40 휠은 목록만 움직인다 — 휠에 묶인 움직임은 목록의 줄 하나뿐이고, 그림은 틀에 붙박여 있어 단계 칸과 목록 창은 휠로 움직이지 않는다', () => {
+test('wheel T40 휠은 제 자리의 것만 움직인다 — 목록 위의 휠은 목록의 줄을, 자리보다 긴 칸 위의 휠은 그 칸의 글을. 그림은 틀에 붙박여 있어 칸의 테두리와 목록 창은 휠로 움직이지 않는다', () => {
   const more = Array.from({ length: 30 }, (_, i) => line(`    fn${i} 쓰임 ${i}`, 'dim'))
   const rows = stepBoxRows([{ ...(STEPS[0] as StepBoxStep), card: [...(STEPS[0]?.card ?? []), ...more] }, ...STEPS.slice(1)], 40)
   for (const bodyRows of [12, 42, 60]) {
-    const frame = stepFrameOf(bodyRows, stepCardTallest(rows))
+    const frame = stepFrameOf(bodyRows, rows)
     for (const isMoving of [true, false]) {
       const source = stepBoxSource(rows, { startAt: 2, room: frame.list, card: frame.card, isMoving })
       const rules = source.slice(source.indexOf('<style>') + 7, source.indexOf('</style>'))
-      // one move tied to the wheel, and it is the list's rows
-      expect((rules.match(/animation-timeline/g) ?? []).length).toBe(1)
+      // two moves tied to a wheel, each to its own scroll: the list's rows to the document's, a card's lines to the
+      // scroll of the place laid over the card
+      expect((rules.match(/animation-timeline/g) ?? []).length).toBe(2)
       expect(rules).toContain('#all{animation:roll linear both;animation-timeline:scroll(root)}')
+      expect(rules).toContain('#card>.cd>.vp>.in{animation:turn linear both;animation-timeline:--cd}')
+      expect(rules).toContain(`@keyframes turn{to{transform:translateY(min(0px,${frame.room - 8}px - var(--w) - var(--c)))}}`)
+      // that place: over the card's room, as tall as the room, with the card's whole height to scroll through. It
+      // has a scroll only when the card is longer than its room
+      expect(rules).toContain(
+        `body::after{content:"x";color:transparent;font-size:1px;user-select:none;position:fixed;left:0;top:calc(var(--w) + 8px);width:100%;height:calc(${frame.room - 8}px - var(--w));line-height:var(--c);overflow-x:hidden;overflow-y:auto;scrollbar-width:thin;scroll-timeline:--cd block}`,
+      )
+      // a press on a row puts that place away for the time of the press: the next card begins at its top
+      expect(rules).toContain('html:has(#all>.row:active) body::after{display:none}')
       // the picture does not scroll with its document: it is held to the frame, as tall as the frame
       expect(rules).toContain(`body>svg{position:fixed!important;left:0!important;top:0!important;width:100%!important;height:${frame.room}px!important}`)
-      // nothing moves the card or the list's window back into place: no such part, no such rule, no move downwards
+      // nothing moves a part back into place: no such part, no such rule, no move downwards
       for (const gone of ['id="pin"', '#pin', 'keyframes pin']) expect(source).not.toContain(gone)
-      expect(rules).not.toMatch(/translateY\([1-9]/)
-      expect(rules).not.toMatch(/(#card|\.lw|\.cd|\.vp)[^{}]*\{[^{}]*(animation|transform)/)
-      // the card and the list's window are the picture's own parts, side by side
-      expect(source).toMatch(/<\/style><svg class="lw" [^>]*><g id="all">/)
-      expect(source).toContain('</g></svg><g id="card">')
+      expect(rules).not.toMatch(/translateY\((?!min\(0px,)/)
+      expect(rules).not.toMatch(/(#card>\.cd|#card>\.cd>\.vp|#card>\.cd>\.bg|#lw>rect|body>svg)\{[^{}]*(animation|transform)/)
+      // the list's window and the card are the picture's own parts, side by side
+      expect(source).toMatch(/<\/style><clipPath id="lw"><rect [^>]*\/><\/clipPath><g clip-path="url\(#lw\)"><g id="all">/)
+      expect(source).toContain('</g></g><g id="card">')
     }
   }
+  // while the pointer is on a card longer than its room, the document does not scroll: the wheel there turns the
+  // card and, at the card's end, goes on to the pane — never to the list. The rule names the steps with such a card:
+  // a pressed one by its card, the step work stands at by "no row pressed"
+  const frame = stepFrameOf(42, rows)
+  expect(frame.card).toBe(136)
+  const lock =(startAt: number) => /html:is\(([^{}]*)\):has\(body:hover\):not\(:has\(svg:hover\)\)\{overflow-y:hidden!important\}/.exec(stepBoxSource(rows, { startAt, room: frame.list, card: frame.card, isMoving: false }))?.[1]
+  // steps 1 and 2 (160) say more than 136; steps 3 (120) and 4 (100) do not
+  expect(lock(2)).toBe(':has(#c1.on),:has(#c2.on),:not(:has(#card>.on))')
+  expect(lock(3)).toBe(':has(#c1.on),:has(#c2.on)')
+  // no card longer than its room: no such rule
+  const short = stepBoxRows(STEPS.slice(2), 40)
+  expect(stepBoxSource(short, { startAt: null, room: 120, card: 120, isMoving: false })).not.toContain('overflow-y:hidden')
 })
 
 test('wheel T5 같은 값이면 글자까지 같은 그림 글이고, 값이 바뀌면 다른 글이다 — 움직임을 끄면 움직임 꾸밈이 없다', () => {
@@ -468,13 +535,13 @@ test('wheel T17 그림이 있는 단계의 칸 — 증거 줄 바로 아래에 �
   expect(source).toContain('<set attributeName="class" to="row now open" begin="r1.click" end="all.click"/>')
   expect(source).not.toMatch(/~\.row\{transform/)
   // the list (216) is shorter than its window here: the document is the picture — the window, the gap, the card
-  expect(source).toContain('body{height:468px!important}')
+  expect(source).toContain('body{height:calc(468px + max(0px,216px - var(--w)))!important}')
   expect(source).toContain('width:100%!important;height:468px!important}')
   // the box's own rules name its rows and its card from the top down, so none of them reaches into a picture
   const boxRules = source.slice(source.indexOf('<style>') + 7, source.indexOf('</style>'))
   expect(boxRules).not.toMatch(/(^|[},])(text|\.\w[\w-]*)\{/)
   expect(boxRules).toContain('#all>.row>text{font:13px')
-  expect(boxRules).toContain('#card>.cd>.vp>text{font:13px')
+  expect(boxRules).toContain('#card>.cd>.vp>.in>text{font:13px')
   // still nothing the app takes out, and within the limit
   for (const gone of ['<script', '<foreignObject', '<image', '<a ', 'javascript:']) expect(source).not.toContain(gone)
   expect([...source.matchAll(/href="([^"]*)"/g)].every(found => (found[1] ?? '').startsWith('#'))).toBe(true)
