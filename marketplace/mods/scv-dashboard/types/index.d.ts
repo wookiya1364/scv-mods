@@ -96,8 +96,9 @@ export type StepSignal = {
 
 export type WorkEntry = { tool: string; target: string; at: number }
 
-// The project's pure-function dictionary (scv/core/catalog/pure/*.md), by function name: its role and kind.
-export type Catalog = Record<string, { role: string; kind: string }>
+// The project's pure-function dictionary (scv/core/catalog/pure/*.md), by function name: its role and kind, and the
+// types its example calls it on ("Point::new" → Point), when it has any.
+export type Catalog = Record<string, { role: string; kind: string; owners?: string[] }>
 
 // A function a step wrote under an @pure / @deterministic marker, with what its comment says.
 export type MadeFunction = { name: string; tier: 'pure' | 'deterministic'; role: string; kind: string }
