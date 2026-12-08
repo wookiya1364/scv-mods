@@ -442,15 +442,7 @@ import {
   reviewBoxSource,
   reviewHeightOf,
   reviewNodeTop,
-  shiftStep,
   stepBoxHeight,
-  stepBoxLean,
-  stepBoxPlain,
-  stepDidLines,
-  stepFrameOf,
-  isBoxPicture,
-  proofPictureOf,
-  proofPicturesWithin,
   stepBoxRows,
   stepBoxSource,
   WHEEL_SOURCE_LIMIT,
@@ -1146,8 +1138,6 @@ const stepLog = atom({ plugin: 'scv-dashboard', key: 'stepLog' } as const, {} as
 const stepFunctions = atom({ plugin: 'scv-dashboard', key: 'stepFunctions' } as const, {} as Record<string, StepFunctions>)
 // Whether a step's tool calls show under its functions (folded by default).
 const showCalls = atom({ plugin: 'scv-dashboard', key: 'showCalls' } as const, false)
-// Whether the step's card under the wheel box is open (the long step flow drawn as a box: closed by default).
-const proofOpen = atom({ plugin: 'scv-dashboard', key: 'proofOpen' } as const, false)
 // The steps this session said it started (scv_step doing) and has not yet said are done or blocked, oldest first;
 // its work goes to the last one. Steps worked on at the same time are all here.
 // The steps seen owning work behind the conversation (and not yet reported once it ended): the pane's memory for the
@@ -1211,19 +1201,6 @@ const readText = async ($: Api, path: string) => {
   } catch {
     return null
   }
-}
-
-// The SVG proof files already read for the wheel box, by path and size: a redraw does not read them again, and the
-// box's text stays the same to the letter (a changed text opens the box's document anew).
-const boxPictureTexts = new Map<string, string>()
-const boxPictureText = async ($: Api, full: string, size: number) => {
-  const key = `${full}#${size}`
-  const kept = boxPictureTexts.get(key)
-  if (kept !== undefined) return kept
-  const text = await readText($, full)
-  if (typeof text === 'string') boxPictureTexts.set(key, text)
-
-  return typeof text === 'string' ? text : null
 }
 
 const readPlans = async ($: Api, dir: string, isArchived: boolean, times: ReadonlyMap<string, string>): Promise<PlanFile[]> => {
@@ -5878,48 +5855,16 @@ export const register: Register = on => {
         return { stage, i, isSplitHere, isRecheck, isWaitHere, isHeld, shown }
       })
     // The wheel box: a step flow taller than half the pane is drawn as one picture which scrolls inside itself (the
-    // desktop app only). The picture holds the list and, under the list, the card of the step a person pressed — a
-    // press inside the picture cannot reach the pane, so the card that answers it stands inside the picture too.
-    // Its text holds no clock time and does not follow the step in focus, so a redraw keeps the same document — its
-    // place and the row a person pressed. What hangs under a step, and what a picture cannot hold (photos, the
-    // buttons that open a file, the progress of a running step), stand under the box.
+    // desktop app only). The picture is the list and nothing more. A press inside it cannot reach the pane, so a
+    // person picks a step with the numbers under the box, and the step card under them — the card the flow always
+    // had — shows that step. The picture's text holds no clock time and does not follow the step in focus, so a
+    // redraw and a pressed number keep the same document, where a person rolled it.
     const wheelRoom = paneRows > 0 ? wheelRoomOf(paneRows) : null
-    const stepFrame = paneRows > 0 ? stepFrameOf(paneRows) : null
-    const canBox = e.surface === 'desktop' && Boolean(Svg) && wheelRoom !== null && stepFrame !== null && flowRows.length > 0
-    // The finished steps' SVG proof pictures, drawn inside the box under the step's proof line. A photo cannot stand
-    // in the box (the app draws no photo there): it stays in the card under the box, with the buttons.
-    const boxPictureFiles = !canBox
-      ? []
-      : flowRows.flatMap(({ stage, i }) =>
-          stage.state !== 'done' ? [] : proofView(lastSignalOf(reported, plan.slug, i + 1)?.evidence, stage.refs).files.filter(isBoxPicture).map((file, k) => ({ step: i + 1, k, file })),
-        )
-    const boxPicturesRead = await Promise.all(
-      boxPictureFiles.map(async ({ step, k, file }) => {
-        const text = await boxPictureText($, fullOf(file.path), file.size)
-        const picture = text === null ? null : proofPictureOf(text, `p${step}-${k}`)
-
-        return picture ? [{ step, picture }] : []
-      }),
-    )
-    const boxPictures = proofPicturesWithin(boxPicturesRead.flat())
+    const canBox = e.surface === 'desktop' && Boolean(Svg) && wheelRoom !== null && flowRows.length > 0
     const boxSteps: StepBoxStep[] = !canBox
       ? []
       : flowRows.map(({ stage, i, isSplitHere, isRecheck, isWaitHere, isHeld, shown }) => {
-          const functions = stepFunctionView(i, stages, plan.slug, plan.pipeline, catalog, functionLog)
-          const built = functions.builds
           const said = reported.find(one => one.plan === plan.slug && one.step === i + 1 && one.state !== 'done')
-          // What the step's card says, as text: what each function is for, and — once the step is done, so the
-          // list no longer grows while a person reads — the proof's line and what the step made and used.
-          const isDone = stage.state === 'done'
-          const proofOf = isDone ? proofView(lastSignalOf(reported, plan.slug, i + 1)?.evidence, stage.refs) : null
-          const made = isDone ? functions.done.made : []
-          const used = isDone ? functions.done.used : []
-          const doesMore = built.filter(one => one.role).map(one => `  ${one.name} — ${firstClause(one.role)}`)
-          const proofMore = [
-            ...(proofOf?.note ? [`  ${say(proofOf.note)}`] : []),
-            ...(proofOf?.output ? [`  ${proofOf.output.split('\n').find(line => line.trim() !== '')?.trim() ?? ''}`] : []),
-          ]
-          const did = stepDidLines({ made, used }, say)
           const note = stage.note || said?.note || notes.get(i + 1)?.note || ''
           const word = isSplitHere
             ? '두 일이 동시에 도는 중'
@@ -5931,53 +5876,13 @@ export const register: Register = on => {
                   : waitSay.held
                 : stateLine(wordOf(stage.state, i), isHere(stage.state), waitNow !== null)
 
-          return {
-            step: i + 1,
-            name: stage.name,
-            shown,
-            word: say(word),
-            look: stage.state === 'review' ? say(reviewLookLine(note)) : '',
-            does: built.length > 0 ? built.map(one => `${one.name}${one.kind ? ` (${one.kind})` : ''}`).join(' · ') : (stage.role ?? stage.name),
-            state: say(isHeld ? '멈춘 단계' : wordOf(shown, i)),
-            note,
-            proofs: proofOf ? proofOf.files.map(file => file.path) : [],
-            doesMore,
-            proofMore,
-            did,
-            pictures: boxPictures.get(i + 1) ?? [],
-          }
+          return { step: i + 1, name: stage.name, shown, word: say(word), look: stage.state === 'review' ? say(reviewLookLine(note)) : '' }
         })
-    const boxHeads = { does: say('하는 일'), note: say('메모'), proof: say('증거') }
-    const boxRowsOf = (steps: readonly StepBoxStep[]) => stepBoxRows(steps, Math.max(10, flowRoom - 5), boxHeads)
-    const fullRows = boxRowsOf(boxSteps)
-    // The step the box shows first, and whose card stands under it unless a person went to another: the step work
-    // stands at, else the first step not done yet.
+    const boxRows = stepBoxRows(boxSteps, Math.max(10, flowRoom - 5))
+    // The step the box shows first: the step work stands at, else the first step not done yet.
     const boxStart = proofStepOf(here >= 0 ? here : null, stages)
-    const boxSourceOf = (rows: ReturnType<typeof stepBoxRows>) =>
-      canBox && stepFrame && stepBoxHeight(rows) > (wheelRoom ?? 0)
-        ? stepBoxSource(rows, { startAt: boxStart === null ? null : boxStart + 1, room: stepFrame.room, card: stepFrame.card, isMoving, more: say('누르면 크게'), less: say('누르면 작게') })
-        : ''
-    const fullText = boxSourceOf(fullRows)
-    // Over the app's limit: the box stays. Its step card first drops the proof pictures, then the lines it adds.
-    const plainRows = fullText.length > WHEEL_SOURCE_LIMIT ? boxRowsOf(boxSteps.map(stepBoxPlain)) : fullRows
-    const plainText = plainRows === fullRows ? fullText : boxSourceOf(plainRows)
-    const boxRows = plainText.length > WHEEL_SOURCE_LIMIT ? boxRowsOf(boxSteps.map(stepBoxLean)) : plainRows
-    const boxText = boxRows === plainRows ? plainText : boxSourceOf(boxRows)
+    const boxText = canBox && stepBoxHeight(boxRows) > (wheelRoom ?? 0) ? stepBoxSource(boxRows, { startAt: boxStart === null ? null : boxStart + 1, room: wheelRoom ?? 0, isMoving }) : ''
     const isBoxed = boxText !== '' && wheelBoxFit({ surface: e.surface, hasSvg: Boolean(Svg), contentPx: stepBoxHeight(boxRows), roomPx: wheelRoom ?? 0, sourceLength: boxText.length })
-    const proofAt = proofStepOf(ownFocus ?? (here >= 0 ? here : null), stages)
-    const isProofShown = (await read($, proofOpen)) && !isOther && focused !== null && focused === proofAt
-    const moveProof = (by: number) => () => {
-      if (proofAt === null) return
-      void update($, focusLane, () => null)
-      void update($, focusStep, () => shiftStep(proofAt, by, stages.length))
-      void update($, proofOpen, () => true)
-    }
-    const toggleProof = () => {
-      if (isProofShown) return void update($, proofOpen, () => false)
-      void update($, focusLane, () => null)
-      void update($, focusStep, () => proofAt)
-      void update($, proofOpen, () => true)
-    }
     // The flow's line outside the step pictures. railFill: the piece that takes whatever height is left (a row
     // taller than its picture, what hangs under a step), in the colour of the line that leaves that step.
     // hangRow: what hangs under a step, beside the line that runs on to the next step (after: the step the line
@@ -6083,7 +5988,17 @@ export const register: Register = on => {
             {originEl}
             {isBoxed && Svg ? (
               <Box key="step-box" flexDirection="column">
-                <Svg source={boxText} alt={`단계 흐름 상자 — ${flowRows.length}단계`} isInteractive width={4096} height={stepFrame?.room ?? 0} />
+                <Svg source={boxText} alt={`단계 흐름 상자 — ${flowRows.length}단계`} isInteractive width={4096} height={wheelRoom ?? 0} />
+                {/* The numbers right under the box: a press on one shows that step in the step card below, as a
+                    press on a step's name does in the flow that is not a box. Each has its step's colour. */}
+                <Box key="step-picker" flexDirection="row" flexWrap="wrap" alignItems="center">
+                  <Text dimColor>아래 칸에 볼 단계</Text>
+                  {flowRows.map(({ i, shown }) => (
+                    <Button key={`step-${i + 1}`} plain onPress={pressStep({ plan: plan.slug, step: i })}>
+                      <Text color={STATE_COLOR[shown]} {...(!isOther && i === focused ? { bold: true, inverse: true } : {})}>{` ${i + 1} `}</Text>
+                    </Button>
+                  ))}
+                </Box>
                 {lanesNow && lanesEl ? lanesEl : null}
                 {joinNow && joinEl ? joinEl : null}
                 {waitEl && waitUnder > 0 ? waitEl : null}
@@ -6093,15 +6008,6 @@ export const register: Register = on => {
                     <Text dimColor>{splitWords(splitNow, stages)}</Text>
                   </Box>
                 ) : null}
-                {proofAt === null ? null : (
-                  <Box key="proof-row" flexDirection="row" gap={1} alignItems="center">
-                    <Button key="proof-prev" label="이전" onPress={moveProof(-1)} />
-                    <Button key="proof-toggle" plain onPress={toggleProof}>
-                      {`${isProofShown ? '▾' : '▸'} 사진 · 파일 열기 — ${proofAt + 1}. ${stages[proofAt]?.name ?? ''}`}
-                    </Button>
-                    <Button key="proof-next" label="다음" onPress={moveProof(1)} />
-                  </Box>
-                )}
               </Box>
             ) : (
             <Box flexDirection="column">
@@ -6170,7 +6076,7 @@ export const register: Register = on => {
             {returnEl}
             {isNowFirst ? null : nowEl}
             <Text dimColor>{countLine(stages, heldAt)}</Text>
-            {focusedStage && focused !== null && (!isBoxed || isOther || isProofShown) ? (
+            {focusedStage && focused !== null ? (
               <Box key="step-detail" flexDirection="column" borderStyle="round" borderColor={STATE_COLOR[isFocusHeld ? HELD_LOOK : focusedStage.state]} paddingX={1} marginTop={1}>
                 {subjectLane ? (
                   <Box flexDirection="row" gap={1} alignItems="center">

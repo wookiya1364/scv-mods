@@ -359,8 +359,6 @@ declare module 'claude-code' {
       stepLog: Record<string, WorkEntry[]>
       stepFunctions: Record<string, StepFunctions>
       showCalls: boolean
-      // the step's card under the wheel box of a long step flow is open
-      proofOpen: boolean
       startedSteps: { plan: string; step: number }[]
       // steps seen owning work behind the conversation whose end is not yet reported (this session only)
       behindMemory: { plan: string; step: number }[]
