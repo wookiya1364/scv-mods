@@ -5977,8 +5977,8 @@ export const register: Register = on => {
           }
         })
     const boxRowsOf = (steps: readonly StepBoxStep[]) => stepBoxRows(steps, Math.max(10, flowRoom - 5))
-    // The picture's sizes: one height for the list's window and the card under it — the card takes what it says,
-    // the window the rest. A list no longer than a wheel box (half of the pane's lines) is not a picture.
+    // The picture's sizes: one height for the list's window and one for the card's room under it, whichever step's
+    // card shows. A list no longer than a wheel box (half of the pane's lines) is not a picture.
     const boxFrameOf = (rows: ReturnType<typeof stepBoxRows>) => stepFrameOf(paneRows, rows)
     const boxLeast = wheelRoomOf(paneRows)
     const fullRows = boxRowsOf(boxSteps)
