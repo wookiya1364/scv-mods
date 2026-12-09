@@ -6219,20 +6219,17 @@ const stepCardPx = (row: { detailPx: number }): number => Math.max(WHEEL_LINE_PX
 // The step flow's picture: the list in a window and, under that window, the card of the pressed step — the place
 // the step card always had, under the flow. The picture has one height whatever row is pressed (a press inside a
 // picture cannot reach the pane, so the pane cannot make the picture taller or shorter): two thirds of the lines
-// the pane shows at most, twelve lines at least. Inside it a card takes what it says and the list's window takes
-// the rest, so no room is left empty. list: the least the window keeps — a third of the picture's lines, six at
-// least. card: the most a card takes — the plan's tallest card, up to what the picture has left; a longer card
-// turns inside that room. The most is also no more than what the list has over its least window and the shortest
-// card together: the list then fills its window even while the shortest card shows. room: the whole picture — the
-// least window, a gap, the most a card takes.
+// the pane shows at most, twelve lines at least. Inside it the card's room and the list's window have one height
+// each, whatever row is pressed: the card stands at one place and never comes up over the list. card: the card's
+// room — a third of the picture's lines, no more than the plan's tallest card; a longer card turns inside that
+// room, a shorter one leaves the room's end empty. list: the window — what the picture has left above the card and
+// the gap, no more than the list itself. room: the whole picture — the window, a gap, the card's room.
 export const stepFrameOf = (bodyRows: number, rows: readonly { detailPx: number; height: number }[]): { room: number; list: number; card: number } => {
   const lines = Math.max(WHEEL_MIN_LINES * 2, Math.floor(((Number.isFinite(bodyRows) ? bodyRows : 0) * 2) / 3))
-  const list = Math.max(WHEEL_MIN_LINES, Math.floor(lines / 3)) * WHEEL_LINE_PX
-  const cards = rows.map(stepCardPx)
-  const tallest = cards.reduce((most, one) => Math.max(most, one), WHEEL_LINE_PX * 2)
-  const shortest = cards.reduce((least, one) => Math.min(least, one), tallest)
+  const tallest = rows.map(stepCardPx).reduce((most, one) => Math.max(most, one), WHEEL_LINE_PX * 2)
   const content = rows.reduce((sum, row) => sum + row.height, 0)
-  const card = Math.max(WHEEL_LINE_PX * 2, Math.min(tallest, lines * WHEEL_LINE_PX - STEP_CARD_GAP_PX - list, content - list + shortest))
+  const card = Math.min(tallest, Math.floor(lines / 3) * WHEEL_LINE_PX)
+  const list = Math.max(WHEEL_LINE_PX, Math.min(lines * WHEEL_LINE_PX - STEP_CARD_GAP_PX - card, content))
 
   return { room: list + STEP_CARD_GAP_PX + card, list, card }
 }
@@ -6578,7 +6575,7 @@ const stepBoxRow = (row: StepBoxRow, top: number, isMoving: boolean, isNow: bool
 // Where one step's card stands in the picture. top: where the card begins — under the list's window and a gap.
 // card: the room it takes, down to the picture's end. window: how tall the list's window is while this card shows.
 // whole: how tall the card is with all it says.
-type StepCardPlace = { card: number; top: number; window: number; whole: number }
+type StepCardPlace = { card: number; top: number }
 const STEP_CARD_TEXT_X = 12
 
 // One step's card: its title and lines (and proof pictures) in a window as tall as the card's room. The card of
@@ -6596,8 +6593,8 @@ const stepBoxCard = (row: StepBoxRow, place: StepCardPlace, isNow: boolean): str
   return [
     `<g class="${name}" id="c${row.step}">`,
     `<set attributeName="class" to="${name} on" begin="r${row.step}.click" end="all.click"/>`,
-    // the card's edge is as tall as what the card says, up to the card's room
-    `<rect class="bg" rx="8" y="${place.top + 0.5}" height="${Math.max(1, Math.min(place.card, row.detailPx + STEP_CARD_PAD_PX) - 1)}" stroke="${NODE_COLOR[row.tone]}"/>`,
+    // the card's edge goes round the whole of the card's room, however much the card says: every card has one place
+    `<rect class="bg" rx="8" y="${place.top + 0.5}" height="${Math.max(1, place.card - 1)}" stroke="${NODE_COLOR[row.tone]}"/>`,
     `<svg class="vp" x="0" y="${place.top + 4}" height="${Math.max(1, place.card - STEP_CARD_PAD_PX)}"><g class="in">`,
     ...row.title.map((line, i) => `<text class="tt s-${row.tone}" x="${STEP_CARD_TEXT_X}" y="${WHEEL_BASELINE + WHEEL_LINE_PX * i}">${xmlText(line)}</text>`),
     ...row.detail.map(
@@ -6619,10 +6616,11 @@ const stepBoxCard = (row: StepBoxRow, place: StepCardPlace, isNow: boolean): str
 // the document's scroll place is the rows inside the window, which go up by as much. (Letting the picture scroll
 // and moving the window and the card back into place made the card jump for single frames: two moves that the
 // screen did not draw together.)
-// The picture has one height. Inside it the card that shows takes what it says — up to the most a card takes —
-// and stands at the picture's end; the list's window is what is left above it, so the window is taller under a
-// short card and no room is left empty. The window's height and the card's whole height are two values the shown
-// card sets (--w, --c): the step work stands at first, then the pressed row's.
+// The picture has one height, and so have the list's window and the card's room under it: whichever row is
+// pressed, the card stands at one place — it never comes up over the list. The card's edge goes round the whole
+// room; a card that says less leaves the room's end empty. The window's height is one value (--w); the whole
+// height of what the shown card says is a value that card sets (--c): the step work stands at first, then the
+// pressed row's.
 // A card that says more than its room holds turns inside the room: a place laid over the room scrolls by itself,
 // and the card's lines go up by as much. So each wheel turns what it is on — the list's rows over the list, the
 // card's lines over such a card — and neither moves the other. The card is a scroll section of its own: while the
@@ -6633,8 +6631,8 @@ const stepBoxCard = (row: StepBoxRow, place: StepCardPlace, isNow: boolean): str
 // picture, down the card's side too, and the two sections would read as one. A drawn bar at the window's right
 // edge goes down as the list goes up, as long as the window's share of the list; it takes no press.
 // startAt: the step (its number) the list shows first — one row of what came before stays in view — and whose
-// card shows first; null: the top and the first step. room: the least height of the list's window. card: the most
-// a card takes under it (0: no card, the list alone) — stepFrameOf gives both. isMoving: whether the step in
+// card shows first; null: the top and the first step. room: the height of the list's window. card: the height of
+// the card's room under it (0: no card, the list alone) — stepFrameOf gives both. isMoving: whether the step in
 // progress moves.
 // The text holds nothing the app takes out of a picture (no script, no link, no image) and nothing that changes
 // by itself, so the same rows give the same text, letter for letter.
@@ -6645,18 +6643,14 @@ export const stepBoxSource = (rows: readonly StepBoxRow[], opts: { startAt: numb
   const most = Math.max(0, opts.card)
   const hasCard = most > 0
   const frame = least + (hasCard ? STEP_CARD_GAP_PX + most : 0)
-  const places = rows.map((row): StepCardPlace => {
-    const whole = stepCardPx(row)
-    const card = Math.min(whole, most)
-    const window = frame - STEP_CARD_GAP_PX - card
-
-    return { card, top: window + STEP_CARD_GAP_PX, window, whole }
-  })
+  // every card stands at one place, as tall as the card's room: under the window and the gap
+  const place: StepCardPlace = { card: most, top: least + STEP_CARD_GAP_PX }
+  const wholes = rows.map(stepCardPx)
   const startRow = opts.startAt === null ? -1 : rows.findIndex(row => row.step === opts.startAt)
   const nowAt = Math.max(0, startRow)
   const nowStep = rows[nowAt]?.step ?? null
-  // the list's window as the document opens: what the first card leaves
-  const window = hasCard ? (places[nowAt]?.window ?? least) : least
+  // the list's window: one height, whichever card shows
+  const window = least
   const roll = Math.max(0, total - window)
   // one row of what came before stays in view — unless the window cannot hold that row and the step together
   const hasLead = startRow > 0 && (rows[startRow - 1]?.height ?? 0) + (rows[startRow]?.height ?? 0) <= window
@@ -6673,8 +6667,8 @@ export const stepBoxSource = (rows: readonly StepBoxRow[], opts: { startAt: numb
   const stateFill = (state: StageState) => (NODE_COLOR[state] === NODE_COLOR.waiting ? '#8b949e' : NODE_COLOR[state])
   const style = [
     WHEEL_FRAME,
-    // the list's window and the card's whole height, by the card that shows
-    hasCard ? `html{timeline-scope:--cd;--w:${window}px;--c:${places[nowAt]?.whole ?? 0}px}${rows.map((row, i) => `html:has(#c${row.step}.on){--w:${places[i]?.window ?? least}px;--c:${places[i]?.whole ?? 0}px}`).join('')}` : '',
+    // the list's window, and the whole height of the card that shows
+    hasCard ? `html{timeline-scope:--cd;--w:${window}px;--c:${wholes[nowAt] ?? 0}px}${rows.map((row, i) => `html:has(#c${row.step}.on){--c:${wholes[i] ?? 0}px}`).join('')}` : '',
     // the document has the height to scroll through; the picture is held to the frame and does not scroll with it
     `body{height:calc(${frame}px + max(0px,${total}px - ${windowPx}))!important}`,
     `body>svg{position:fixed!important;left:0!important;top:0!important;width:100%!important;height:${frame}px!important}`,
@@ -6696,7 +6690,7 @@ export const stepBoxSource = (rows: readonly StepBoxRow[], opts: { startAt: numb
           'html:has(body:hover):not(:has(svg:hover)){overflow-y:hidden!important}',
           // the list's bar stands by the list alone: the document's own bar would run the whole picture, down the
           // card's side too, so it is not shown; a drawn bar at the window's right edge goes down as the list goes up
-          `html{scrollbar-width:none}html{--t:${barOf(window)}px}${rows.map((row, i) => `html:has(#c${row.step}.on){--t:${barOf(places[i]?.window ?? least)}px}`).join('')}`,
+          `html{scrollbar-width:none}html{--t:${barOf(window)}px}`,
           '#bar{height:var(--t);fill:#8b949e;fill-opacity:.5;pointer-events:none;animation:bar linear both;animation-timeline:scroll(root)}',
           '@keyframes bar{to{transform:translateY(calc(var(--w) - var(--t)))}}',
         ].join('')
@@ -6720,7 +6714,7 @@ export const stepBoxSource = (rows: readonly StepBoxRow[], opts: { startAt: numb
     `@media (prefers-color-scheme:light){${ROW}>text,${INNER}>text{fill:#24292f}${ROW}>.lk,${INNER}>.k-dim{fill:#57606a}${INNER}>.k-made{fill:#1a7f37}${INNER}>.k-used{fill:#0969da}${INNER}>.k-warn{fill:#cf222e}${WHEEL_STATES.map(state => `${ROW}>.s-${state},${INNER}>.s-${state}{fill:${WHEEL_LIGHT[state]}}`).join('')}}`,
   ].join('')
   const list = rows.map((row, i) => stepBoxRow(row, tops[i] ?? 0, opts.isMoving, row.step === nowStep)).join('')
-  const cards = hasCard ? rows.map((row, i) => stepBoxCard(row, places[i] as StepCardPlace, row.step === nowStep)).join('') : ''
+  const cards = hasCard ? rows.map(row => stepBoxCard(row, place, row.step === nowStep)).join('') : ''
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="${frame}"><style>${style}</style><clipPath id="lw"><rect x="0" y="0" width="100%" height="${window}"/></clipPath><g clip-path="url(#lw)"><g id="all">${list}</g></g><g id="card">${cards}</g>${hasCard ? '<g transform="translate(-6 0)"><rect id="bar" x="100%" y="0" width="4" rx="2"/></g>' : ''}</svg>`
 }
