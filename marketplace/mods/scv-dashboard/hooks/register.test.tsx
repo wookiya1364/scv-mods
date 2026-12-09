@@ -162,7 +162,8 @@ const engine = (
   const toasts: string[] = []
   const notify = { isSent: true }
   const processes: string[][] = []
-  const proc = { stdout: '' }
+  // what every command answers; `live` (when a test sets it) is what SCV's fixed-folder engine answers instead
+  const proc: { stdout: string; live: string | null } = { stdout: '', live: null }
   // what the pane's own commands were started with (working folder · standard input · time limit) and how they end
   const runs: { argv: string[]; cwd?: string; stdin?: string; timeoutMs?: number }[] = []
   const procEnd = { exitCode: 0, stderr: '' }
@@ -291,7 +292,8 @@ const engine = (
     if (isGear) gearCalls.push(`run ${e.argv.slice(2).join(' ')}`)
     const asked = isGear && e.argv[2] === 'ask' ? asks[e.argv[3] ?? ''] : undefined
     const tag = isGear && e.argv[2] === 'confirm' ? /\[기어 확인 ([0-9a-f]{8}:[0-9]+)\]/.exec(e.argv[4] ?? '')?.[1] : undefined
-    const stdout = asked ?? (tag ? `${e.argv[6] === '실행' ? 'GEAR_CONFIRMED' : 'GEAR_DECLINED'}: ${tag}\n` : proc.stdout)
+    const liveSaid = e.argv[1]?.endsWith('/scripts/live.sh') === true ? proc.live : null
+    const stdout = asked ?? (tag ? `${e.argv[6] === '실행' ? 'GEAR_CONFIRMED' : 'GEAR_DECLINED'}: ${tag}\n` : (liveSaid ?? proc.stdout))
     // SCV's own settings command writes one key of the project's settings file (when the command ends well)
     const settingsAt = e.argv[1]?.endsWith('/scripts/settings-set.sh') === true && procEnd.exitCode === 0 ? Object.keys(extra).find(end => end.endsWith('scv/scv_settings.json')) : undefined
     const [settingsKey, ...settingsValue] = (e.argv[2] ?? '').split('=')
@@ -16344,6 +16346,157 @@ test('wheel T14 영어 · 일본어를 고르면 새 단추와 상자 안의 글
   ]) {
     expect(en(said)).not.toMatch(/[가-힣]/)
     expect(ja(said)).not.toMatch(/[가-힣]/)
+  }
+})
+
+// ── after pane 0.32.0: an update that reaches every open session by itself is not followed by a reload ──
+
+import { LIVE_ON_NOTE, applyOutcome, liveArgv, liveRow } from './model'
+
+// The row's label as the drawn tree carries it, and what SCV's fixed-folder engine answers.
+const LIVE_LABEL = '["자동 적용"]'
+const LIVE_OFF = 'LIVE: scv-dashboard off\n'
+const LIVE_ON = 'LIVE: scv-dashboard on /home/u/.claude/scv-live/scv-dashboard\nNEXT: 세션을 한 번 새로 열면 그때부터 듣는다\n'
+const liveRuns = (kit: { runs: { argv: string[] }[] }, op: string) => kit.runs.filter(one => one.argv[1]?.endsWith('/scripts/live.sh') && one.argv[2] === op)
+
+test('live-folder T7 업데이트 뒤 — 올라간 SCV 가 넘김으로 바로 적용되면 다시 불러오지 않고, 버전 줄이 새 판을 읽는다', async ($, on) => {
+  const kit = versionKit(on, { scvLatest: '0.113.0', more: 'RESULT: scv updated 0.112.0 -> 0.113.0 [user]\nRESULT: scv-dashboard up-to-date 0.12.0\nRELAY: same\n' })
+  const { fills } = promptEngine(on)
+  await start($)
+  await settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  let open = () => undefined as void
+  kit.procGate.wait = new Promise<void>(done => (open = done))
+  const held = ui.press({ key: 'version-update' })
+  await settle()
+  // the update installs the new version into a folder of its own while it runs
+  const newDir = CORE_DIR.replace('0.102.0', '0.113.0')
+  const panelKey = '.claude-plugin/plugin.json'
+  const panel = kit.extra[panelKey]!
+  delete kit.extra[panelKey]
+  kit.extra[`${newDir}/.claude-plugin/plugin.json`] = JSON.stringify({ name: 'scv', version: '0.113.0' })
+  kit.extra[panelKey] = panel
+  kit.extra['.claude/plugins/installed_plugins.json'] = JSON.stringify({ plugins: { 'scv@scv-claude-code': [{ scope: 'user', installPath: newDir }] } })
+  open()
+  await held
+  await settle()
+
+  expect(kit.updates()).toHaveLength(1)
+  expect(kit.commands).toEqual([])
+  expect(fills).toEqual([])
+  expect(await text(ui, /^올림/)).toBe('올림: scv 0.112.0 → 0.113.0 · 열린 세션 모두에 적용됨')
+  const drawn = await drawnText($)
+  expect(drawn).toContain('scv 0.113.0 · panel 0.12.0')
+  expect(drawn).not.toContain('scv 0.112.0 → 0.113.0 · panel')
+  expect(applyOutcome(kit.proc.stdout, false)).toBe('applied')
+  await ui.unmount()
+})
+
+test('live-folder T8 업데이트 뒤 — 넘김이 바뀌었거나 그 줄이 없으면 지금처럼 다시 불러오기로 이어진다', async ($, on) => {
+  const kit = versionKit(on, { scvLatest: '0.113.0', more: 'RESULT: scv updated 0.112.0 -> 0.113.0 [user]\nRELAY: changed\n' })
+  kit.reload.text = REFUSAL
+  const { fills } = promptEngine(on)
+  await start($)
+  await settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'version-update' })
+  await settle()
+
+  expect(kit.commands).toEqual(['reload-plugins'])
+  expect(fills).toEqual([{ text: '/reload-plugins', mode: 'replace' }])
+  expect(await text(ui, /^올림/)).toBe('올림: scv 0.112.0 → 0.113.0 · 입력 칸에 /reload-plugins 를 넣었습니다 — Enter 를 누르면 갱신됩니다')
+  // a mod written into the fixed folder reaches only a session that reads its mods from there — this one does not
+  expect(applyOutcome('RESULT: scv-dashboard updated 0.12.0 -> 0.13.0\nLIVE: scv-dashboard synced 0.13.0\n', false)).toBe('reload')
+  await ui.unmount()
+})
+
+test('live-folder T9 자동 적용 줄 — 꺼져 있으면 버전 줄 아래에 단추와 함께 서고, 누르면 엔진이 한 번 켠다', async ($, on) => {
+  // the test answers the clock itself, so the start looks the versions up once — and asks the engine once with it
+  mock.clock(on, { now: 1_000_000 })
+  const kit = versionKit(on, { isClockMocked: true })
+  kit.proc.live = LIVE_OFF
+  await start($)
+  await settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const drawn = await drawnText($)
+
+  expect(kit.checks()).toHaveLength(2)
+  expect(liveRuns(kit, 'status').map(one => one.argv)).toEqual([liveArgv(CORE_DIR, 'status')])
+  expect(drawn.indexOf(VERSION_LABEL)).toBeLessThan(drawn.indexOf(LIVE_LABEL))
+  expect(drawn.indexOf(LIVE_LABEL)).toBeLessThan(drawn.indexOf('["폴더"]'))
+  expect(drawn).toContain('"꺼짐"')
+  expect(await labelOf(ui, 'live-on')).toBe('켜기')
+  expect(await text(ui, /^켜면 업데이트가/)).toBe('켜면 업데이트가 열린 세션 모두에 입력 없이 적용됨 — 설정 파일에 두 줄을 더함')
+  kit.proc.live = LIVE_ON
+  await ui.press({ key: 'live-on' })
+  await settle()
+
+  expect(liveRuns(kit, 'on').map(one => one.argv)).toEqual([liveArgv(CORE_DIR, 'on')])
+  expect(await drawnText($)).toContain('"새 세션부터"')
+  expect(await labelOf(ui, 'live-on')).toBeUndefined()
+  expect(await text(ui, /^켰습니다/)).toBe('켰습니다 — 세션을 한 번 새로 열면 그때부터 적용됩니다')
+  await ui.unmount()
+})
+
+test('live-folder T10 자동 적용 줄 — 켜지 못하면 꺼짐으로 남고 엔진이 알려 준 할 일을 보인다', async ($, on) => {
+  const kit = versionKit(on)
+  kit.proc.live = LIVE_OFF
+  await start($)
+  await settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  kit.proc.live = 'LIVE: scv-dashboard failed settings-unreadable\nNEXT: 설정 파일의 꼴을 읽지 못해 손대지 않았다 — 두 줄을 직접 더한다\n'
+  await ui.press({ key: 'live-on' })
+  await settle()
+
+  expect(liveRuns(kit, 'on')).toHaveLength(1)
+  expect(await labelOf(ui, 'live-on')).toBe('켜기')
+  expect(await text(ui, /^설정 파일의 꼴/)).toBe('설정 파일의 꼴을 읽지 못해 손대지 않았다 — 두 줄을 직접 더한다')
+  await ui.unmount()
+})
+
+test('live-folder T11 자동 적용 줄 — 엔진이 없는 옛 SCV 에는 줄이 없다', async ($, on) => {
+  // an SCV without the engine answers with no line of its own (here: the other commands' text)
+  const old = versionKit(on)
+  await start($)
+  await settle()
+  const drawn = await drawnText($)
+
+  expect(drawn).toContain(VERSION_LABEL)
+  expect(drawn).not.toContain(LIVE_LABEL)
+  expect(liveRuns(old, 'status').length).toBeGreaterThan(0)
+})
+
+test('live-folder T11b 버전을 읽지 못한 세션은 엔진에 묻지도 않는다', async ($, on) => {
+  const kit = versionKit(on, { isRead: false })
+  kit.proc.live = LIVE_OFF
+  await start($)
+  await settle()
+
+  expect(await drawnText($)).not.toContain(LIVE_LABEL)
+  expect(liveRuns(kit, 'status')).toHaveLength(0)
+})
+
+test('live-folder T12 거울(보는 세션)에는 자동 적용 줄이 없다 — 일하는 세션의 창에서만 켠다', async ($, on) => {
+  const env = await startViewer($, on)
+  env.proc.live = LIVE_OFF
+  await hostSends($, HOST_STATE({ version: HOST_VERSION() }))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const drawn = await drawnText($)
+
+  expect(drawn).toContain(VERSION_LABEL)
+  expect(drawn).not.toContain(LIVE_LABEL)
+  expect(await labelOf(ui, 'live-on')).toBeUndefined()
+  await ui.unmount()
+})
+
+test('live-folder T13 영어 · 일본어를 고르면 자동 적용 줄의 글에 한글이 남지 않는다', () => {
+  const en = toLang(PACKS.english ?? null)
+  const ja = toLang(PACKS.japanese ?? null)
+  for (const row of [liveRow('off', false), liveRow('on', false), liveRow('none', true)]) {
+    for (const said of ['자동 적용', row?.word ?? '', row?.button ?? '', row?.hint ?? '', LIVE_ON_NOTE, '켜지 못함 — 명령이 돌지 않음']) {
+      expect(en(said)).not.toMatch(/[가-힣]/)
+      expect(ja(said)).not.toMatch(/[가-힣]/)
+    }
   }
 })
 

@@ -627,6 +627,18 @@ export const WORDS: Readonly<Record<string, readonly [english: string, japanese:
   '버전 — 새 판 확인': ['Version — look for a new release', 'バージョン — 新しい版を確認'],
   '버전 — 업데이트': ['Version — update', 'バージョン — アップデート'],
   '버전 — 새로고침': ['Version — reload', 'バージョン — 再読み込み'],
+  // the row under the version row (after 0.32.0): updates that reach every open session with no reload
+  '자동 적용': ['Auto-apply', '自動適用'],
+  켜짐: ['on', 'オン'],
+  '새 세션부터': ['from new sessions', '新しいセッションから'],
+  '이 세션은 켜기 전에 열려 지금은 다시 불러와야 함': ['This session was opened before it was turned on, so it still needs a reload', 'このセッションはオンにする前に開かれたため、今は再読み込みが必要'],
+  '켜면 업데이트가 열린 세션 모두에 입력 없이 적용됨 — 설정 파일에 두 줄을 더함': [
+    'When on, an update reaches every open session with nothing to type — adds two lines to the settings file',
+    'オンにすると、アップデートが開いているすべてのセッションに入力なしで適用される — 設定ファイルに 2 行を追加',
+  ],
+  '켰습니다 — 세션을 한 번 새로 열면 그때부터 적용됩니다': ['Turned on — it applies from the next session you open', 'オンにしました — セッションを一度開き直すと、そこから適用されます'],
+  '켜지 못함 — 명령이 돌지 않음': ['Could not turn on — the command did not run', 'オンにできず — コマンドが実行されなかった'],
+  '{0} · 열린 세션 모두에 적용됨': ['{0} · applied to every open session', '{0} · 開いているすべてのセッションに適用済み'],
   '기어 실행 — {0}': ['Run gear — {0}', 'ギアを実行 — {0}'],
   '기어 값 정해 실행 — {0}': ['Run gear with values — {0}', '値を決めてギアを実行 — {0}'],
   '기어 확인 — {0}: {1}': ['Gear confirmation — {0}: {1}', 'ギアの確認 — {0}: {1}'],

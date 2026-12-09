@@ -458,6 +458,8 @@ import {
   wheelRoomOf,
 } from './model'
 import type { StepBoxStep } from './model'
+import { APPLIED_LINE, LIVE_IMPORT_KEY, LIVE_ON_NOTE, applyOutcome, importPlan, isLiveRoot, liveArgv, liveRow, liveStoreDir, parseLive, storeFileOf } from './model'
+import type { LiveState } from './model'
 import type { AskMode, BranchNow, ClearKept, CompactState, Talk, Visual, Gallery, GalleryItem, GalleryOpened, GalleryPublished, GalleryRow, GalleryShelf, GalleryWire, ReviewMode, ReviewData, ReviewWire, FoldFacts, FoldId, Folds, VersionWire, ConfirmStop, Flight, FlowEnd, FlowScene, GearRunRow, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
 
 const PANE = 'scv-dashboard'
@@ -613,6 +615,9 @@ const placeNote = atom({ plugin: 'scv-dashboard', key: 'placeNote' } as const, n
 // SCV's and the pane's versions (the ones running, and the newest released), and what the update button is doing.
 const versions = atom({ plugin: 'scv-dashboard', key: 'versions' } as const, NO_VERSIONS as Versions)
 const updateRun = atom({ plugin: 'scv-dashboard', key: 'updateRun' } as const, NO_UPDATE_RUN as UpdateRun)
+// The fixed folder (updates reach every open session with no reload): what SCV's engine said of it, the line under
+// its row, and whether its button is running.
+const liveFolder = atom({ plugin: 'scv-dashboard', key: 'liveFolder' } as const, { state: 'none', note: null, isBusy: false } as { state: LiveState; note: string | null; isBusy: boolean })
 // The mark of the newer release the person was last told of, kept across sessions: a release is announced once.
 const NOTICE_KEY = 'scv-dashboard:versionNotice'
 const lightRun = { pending: false, kind: 'summary' as 'records' | 'summary', lastAt: 0, isClearing: false, isCleared: false }
@@ -1636,6 +1641,8 @@ const checkLatest = async ($: Api) => {
   const was = await read($, versions)
   if (isUnread(was)) return was
   const core = (await read($, snapshot)).core
+  // the row under the version row is read at the same times, and only where there is a version row
+  void readLive($).catch(() => undefined)
   const [scvRan, panelRan] = await Promise.all([
     was.scv.now && core ? $.process.run(updateCheckArgv(core), { timeoutMs: VERSION_READ_TIMEOUT_MS }).catch(() => undefined) : undefined,
     was.panel.now ? $.process.run(panelTagsArgv(), { timeoutMs: VERSION_READ_TIMEOUT_MS }).catch(() => undefined) : undefined,
@@ -1737,10 +1744,48 @@ const pressUpdate = async ($: Api) => {
     const ran = await $.process.run(updateArgv(core), { timeoutMs: UPDATE_TIMEOUT_MS }).catch(() => undefined)
     const result = parseUpdateResult(ran)
     await update($, updateRun, () => ({ state: 'idle' as const, note: result.line }))
-    if (result.isChanged) await reloadNow($, result.line)
+    if (!result.isChanged) return
+    // Every part that went up reaches the open sessions by itself (a relay, the fixed folder): nothing to reload.
+    if (applyOutcome(ran?.stdout ?? '', isLiveRoot($.plugin.root)) !== 'applied') return void (await reloadNow($, result.line))
+    await update($, updateRun, () => ({ state: 'idle' as const, note: `${result.line} · ${APPLIED_LINE}` }))
+    // no reload starts this mod again: the refresh finds where SCV is installed now, and the row reads that version
+    await refresh($).catch(() => undefined)
   } finally {
     updateBusy.isOn = false
   }
+}
+
+// The fixed folder's state, as SCV's engine reads it from the settings file — looked up whenever the newest versions
+// are (the session's start, then each check). A session whose pane already runs from that folder asks nothing (it is
+// on), and so does one with no SCV found.
+const readLive = async ($: Api) => {
+  const core = (await read($, snapshot)).core
+  if (!core || isLiveRoot($.plugin.root)) return
+  const said = parseLive(await $.process.run(liveArgv(core, 'status'), { timeoutMs: VERSION_READ_TIMEOUT_MS }).catch(() => undefined))
+  await update($, liveFolder, one => ({ ...one, state: said.state }))
+}
+
+// The row's button: SCV's engine makes the fixed folder and adds its two lines to the settings file. A second press
+// while it runs starts nothing.
+const pressLiveOn = async ($: Api) => {
+  const core = (await read($, snapshot)).core
+  if (!core || (await read($, liveFolder)).isBusy) return
+  await update($, liveFolder, one => ({ ...one, isBusy: true }))
+  const said = parseLive(await $.process.run(liveArgv(core, 'on'), { timeoutMs: UPDATE_TIMEOUT_MS }).catch(() => undefined))
+  await update($, liveFolder, one => ({ state: said.state === 'none' ? one.state : said.state, note: said.state === 'on' ? LIVE_ON_NOTE : (said.line ?? '켜지 못함 — 명령이 돌지 않음'), isBusy: false }))
+}
+
+// The values the installed copy kept, carried into the fixed folder's own store once (the engine keeps a store file
+// per place a mod is read from). A step that fails writes no mark, so the next start tries again; no file to carry
+// from is a finished move.
+const importStore = async ($: Api) => {
+  const dir = liveStoreDir($.plugin.root)
+  if (!dir) return
+  const have = await $.store.keys()
+  if (have.includes(LIVE_IMPORT_KEY)) return
+  const file = storeFileOf((await $.fs.list(dir)).filter(one => one.kind === 'file').map(one => one.name))
+  if (file) for (const [key, value] of importPlan(JSON.parse(await $.fs.read(`${dir}/${file}`)) as unknown, have)) await $.store.set(key, value)
+  await $.store.set(LIVE_IMPORT_KEY, await $.clock.now())
 }
 
 // ── the agent card's toasts ───────────────────────────────────────────────────
@@ -3353,6 +3398,8 @@ export const register: Register = on => {
     // … and whether that install makes review material is looked up anew too
     reviewSeen.core = null
     await update($, snapshot, value => ({ ...value, cwd: project, root, core: installed ?? value.core }))
+    // before the first stored value is read: a pane first run from the fixed folder takes over what the installed one kept
+    await importStore($).catch(() => undefined)
     const kept = await $.store.get(runsKey(project)).catch(() => undefined)
     if (Array.isArray(kept)) await update($, runs, () => kept as TestRun[])
     await loadSignals($, project)
@@ -3413,6 +3460,7 @@ export const register: Register = on => {
     await checkGalleryTool($).catch(() => undefined)
     await readVersionsNow($).catch(() => undefined)
     void checkLatest($).catch(() => undefined)
+    await update($, liveFolder, one => ({ ...one, note: null, isBusy: false }))
     // Claude Code's compaction: the saved mark back into the environment, then the first read — behind the start.
     void startCompact($).catch(() => undefined)
     $.clock.every(VERSION_CHECK_MS, () => void checkLatest($).catch(() => undefined))
@@ -4583,6 +4631,10 @@ export const register: Register = on => {
     const verRow = mirrored ? (hostVer ? versionRow(hostVer.versions, hostVer.run) : null) : versionRow(await read($, versions), await read($, updateRun))
     const pressVersion = async (press: 'check' | 'update' | 'reload') =>
       mirrored ? void (await pressAct('limits', { do: 'version', press })) : press === 'update' ? pressUpdate($) : press === 'reload' ? pressReload($) : pressCheck($)
+    // The row under it: whether updates reach the open sessions by themselves. Only in the working session's own pane
+    // (turning it on changes that computer's settings file, so a viewer is shown no row).
+    const liveNow = await read($, liveFolder)
+    const liveLine = mirrored || !verRow ? null : liveRow(liveNow.state, isLiveRoot($.plugin.root))
     // What the gallery card draws from: this session's own gallery, or (a viewer) what the working session sent of it.
     const shelf: GalleryWire = (mirrored ? await read($, hostGallery) : await read($, gallery)) ?? NO_GALLERY_WIRE
     const galleryCount = shelf.count
@@ -4742,6 +4794,14 @@ export const register: Register = on => {
                 </Box>
               ) : null}
               {verRow?.note ? <Text dimColor>{verRow.note}</Text> : null}
+              {liveLine ? (
+                <Box flexDirection="row" gap={1} alignItems="center">
+                  <Text bold>자동 적용</Text>
+                  <Text dimColor>{liveLine.word}</Text>
+                  {liveLine.button && hasControls ? [<Button key="live-on" label={liveLine.button} onPress={() => void pressLiveOn($).catch(() => undefined)} />] : []}
+                </Box>
+              ) : null}
+              {liveLine && (liveNow.note ?? liveLine.hint) ? <Text dimColor>{liveNow.note ?? liveLine.hint}</Text> : null}
               {folder ? (
                 <Box flexDirection="row" gap={1}>
                   <Text bold>폴더</Text>
