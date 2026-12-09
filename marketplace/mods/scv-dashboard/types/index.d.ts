@@ -343,6 +343,7 @@ declare module 'claude-code' {
       } | null
       versions: { scv: { now: string | null; latest: string | null }; panel: { now: string | null; latest: string | null }; checkedAt: number }
       updateRun: { state: 'idle' | 'checking' | 'updating' | 'reloading' | 'updated'; note: string | null }
+      liveFolder: { state: 'none' | 'off' | 'on'; note: string | null; isBusy: boolean }
       shownTalk: string
       storedTalk: string
       place: { home: string | null; branch: { name: string; isBranch: boolean } | null }

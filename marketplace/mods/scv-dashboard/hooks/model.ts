@@ -5034,6 +5034,99 @@ export const reloadFallback = (draft: string): { isFill: boolean; line: string }
     ? { isFill: true, line: `입력 칸에 ${RELOAD_FILL} 를 넣었습니다 — Enter 를 누르면 갱신됩니다` }
     : { isFill: false, line: `입력 칸에 쓰던 글이 있어 넣지 않았습니다 — 비운 뒤 ↻ 를 다시 누르거나 ${RELOAD_FILL} 를 치세요` }
 
+// ── the fixed folder: an update reaches every open session with no reload ─────
+
+// The mod's name in the fixed folder's engine, and the folder every fixed folder stands under.
+const LIVE_MOD = 'scv-dashboard'
+const LIVE_MARK = '/scv-live/'
+const slashed = (path: string): string => path.replace(/\\/g, '/')
+
+// Whether the pane runs from the fixed folder: the engine watches that folder, so a file an update writes there is
+// read again by every open session with no command. An installed copy waits for a reload instead.
+export const isLiveRoot = (root: string): boolean => slashed(root).includes(LIVE_MARK)
+
+// SCV's engine for the fixed folder (beside its update engine): its state, or turning it on.
+export const liveArgv = (core: string, op: 'status' | 'on'): string[] => ['bash', `${core}/scripts/live.sh`, op, LIVE_MOD]
+
+export type LiveState = 'none' | 'off' | 'on'
+
+// What that engine said of this pane's fixed folder: on (the settings name it), off, or none (an SCV without that
+// engine: the command fails with no line of its own). A failure leaves it off, with what the engine says to do next
+// (else its reason) as the line to show.
+export const parseLive = (ran: { exitCode: number | null; stdout: string; stderr: string } | undefined): { state: LiveState; line: string | null } => {
+  const stdout = ran?.stdout ?? ''
+  const said = stdout.split('\n').flatMap(line => {
+    const found = /^LIVE:[ \t]*(\S+)[ \t]+(\S+)[ \t]*(.*)$/.exec(line)
+
+    return found && found[1] === LIVE_MOD ? [{ word: found[2] ?? '', rest: (found[3] ?? '').trim() }] : []
+  })[0]
+  if (!said || (said.word !== 'on' && said.word !== 'off' && said.word !== 'failed')) return { state: 'none', line: null }
+  if (said.word !== 'failed') return { state: said.word, line: null }
+  const next = /^NEXT:[ \t]*(.+)$/m.exec(stdout)?.[1]?.trim()
+
+  return { state: 'off', line: next || said.rest || null }
+}
+
+export type LiveRow = { word: string; button: string | null; hint: string | null }
+
+// The row under the version row: whether updates reach the open sessions by themselves. Only an off one has a button
+// (turning it on adds two lines to the settings file, so it is the person's press). A session that already runs the
+// pane from the fixed folder is on whatever was read; one opened before it was turned on still needs its reload.
+// null: no row (an SCV without the engine).
+export const liveRow = (state: LiveState, isHere: boolean): LiveRow | null => {
+  if (isHere) return { word: '켜짐', button: null, hint: null }
+  if (state === 'none') return null
+
+  return state === 'on'
+    ? { word: '새 세션부터', button: null, hint: '이 세션은 켜기 전에 열려 지금은 다시 불러와야 함' }
+    : { word: '꺼짐', button: '켜기', hint: '켜면 업데이트가 열린 세션 모두에 입력 없이 적용됨 — 설정 파일에 두 줄을 더함' }
+}
+
+export const LIVE_ON_NOTE = '켰습니다 — 세션을 한 번 새로 열면 그때부터 적용됩니다'
+export const APPLIED_LINE = '열린 세션 모두에 적용됨'
+
+// What an update left to do for the sessions that are open. Each part that went up either reaches them by itself or
+// waits for a reload: SCV reaches them when its hooks and command texts are relays that stayed the same (the engine
+// says `RELAY: same`), a mod when its new files were written into the fixed folder (`LIVE: <mod> synced`) and this
+// session reads its mods from there. 'applied': every part that went up reaches them — nothing to reload. Anything
+// else, or nothing gone up: 'reload', as before.
+export const applyOutcome = (stdout: string, isLive: boolean): 'applied' | 'reload' => {
+  const lines = stdout.split('\n')
+  const moved = lines.flatMap(line => /^RESULT:[ \t]*(\S+) updated /.exec(line)?.[1] ?? [])
+  const isRelayed = lines.some(line => /^RELAY:[ \t]*same[ \t]*$/.test(line))
+  const synced = new Set(lines.flatMap(line => /^LIVE:[ \t]*(\S+)[ \t]+synced\b/.exec(line)?.[1] ?? []))
+
+  return moved.length > 0 && moved.every(name => (name === 'scv' ? isRelayed : isLive && synced.has(name))) ? 'applied' : 'reload'
+}
+
+// The fixed folder's copy keeps its values in a store file of its own, so what the installed copy kept (test runs,
+// galleries, signals) is carried over once. Where the store files are, seen from the fixed folder: its settings
+// folder's plugins/store. null: not a fixed folder.
+export const liveStoreDir = (root: string): string | null => {
+  const path = slashed(root).replace(/\/+$/, '')
+  const at = path.lastIndexOf(LIVE_MARK)
+
+  return at < 0 ? null : `${path.slice(0, at)}/plugins/store`
+}
+
+// The installed copy's store file among that folder's names: this mod's, not the fixed folder's own; the usual
+// marketplace's first, else the first by name. null: none (the installed copy never kept a value).
+export const storeFileOf = (names: readonly string[]): string | null => {
+  const own = names.filter(name => name.startsWith(`${LIVE_MOD}_`) && name.endsWith('.json') && !name.startsWith(`${LIVE_MOD}_inline-`)).sort()
+
+  return own.find(name => name.startsWith(`${LIVE_MOD}_scv-mods-`)) ?? own[0] ?? null
+}
+
+// The mark that the values were carried over (kept in the fixed folder's own store), and what to carry: each value
+// of the old file whose key the new store does not have yet — a value written since is never overwritten.
+export const LIVE_IMPORT_KEY = 'live-import'
+export const importPlan = (old: unknown, have: readonly string[]): [string, unknown][] => {
+  if (!isRecord(old)) return []
+  const kept = new Set([...have, LIVE_IMPORT_KEY])
+
+  return Object.entries(old).filter(([key]) => !kept.has(key))
+}
+
 // The plan the text state names: the one picked in the pane, else the first being worked on, else the first open.
 // Its finished steps are counted as the pane counts them: the plan file's marks with Claude's step signals merged.
 export const nowPlanOf = (plans: readonly Plan[], chosen: string | null, signals: readonly StepSignal[] = []): { title: string; done: number; total: number } | null => {
