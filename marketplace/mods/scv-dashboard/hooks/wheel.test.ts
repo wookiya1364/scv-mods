@@ -20,6 +20,7 @@ import {
   stepCardLines,
   stepFrameOf,
   wheelBoxFit,
+  wheelPictureFit,
   wheelRoomOf,
   wrapToCells,
 } from './model'
@@ -663,6 +664,15 @@ test('wheel T6 상자를 쓸지 — 데스크톱 앱이고, 내용이 상자보�
   expect([fit({}), fit({ contentPx: 220 }), fit({ surface: 'terminal' }), fit({ surface: 'mobile' }), fit({ hasSvg: false }), fit({ sourceLength: WHEEL_SOURCE_LIMIT + 1 })]).toEqual([true, false, false, false, false, false])
   // a list exactly as tall as the box needs no box; the editor's pane draws a picture as an image, so none there
   expect([fit({ contentPx: 600 }), fit({ contentPx: 601 }), fit({ surface: 'vscode' }), fit({ sourceLength: WHEEL_SOURCE_LIMIT })]).toEqual([false, true, false, true])
+})
+
+test('wheel T6b 단계 흐름은 단계가 적어도 휠 상자 — 높이는 보지 않고 그릴 수 있는 곳 · 글 한도만', () => {
+  const fit = (over: Partial<Parameters<typeof wheelPictureFit>[0]>) => wheelPictureFit({ surface: 'desktop', hasSvg: true, sourceLength: 3_000, ...over })
+  expect([fit({}), fit({ surface: 'terminal' }), fit({ surface: 'mobile' }), fit({ surface: 'vscode' }), fit({ hasSvg: false })]).toEqual([true, false, false, false, false])
+  expect([fit({ sourceLength: WHEEL_SOURCE_LIMIT }), fit({ sourceLength: WHEEL_SOURCE_LIMIT + 1 })]).toEqual([true, false])
+  // a short list's box is as tall as the list: no blank room under the last row
+  const rows = [{ detailPx: 60, height: 44 }, { detailPx: 60, height: 44 }]
+  expect(stepFrameOf(40, rows).list).toBe(88)
 })
 
 test('wheel T10a 그림 아래에 보일 단계 — 고른 단계, 없으면 지금 단계, 그것도 없으면 끝나지 않은 첫 단계', () => {
