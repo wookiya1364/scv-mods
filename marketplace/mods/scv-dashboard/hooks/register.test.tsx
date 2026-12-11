@@ -331,8 +331,12 @@ const text = async (ui: { find: (q: { type: 'Text'; text: RegExp }) => Promise<{
   (await ui.find({ type: 'Text', text: pattern }))?.text
 
 // Draws the pane through the engine's own render, which a hook still running may call.
-const drawnText = async ($: Engine) =>
-  JSON.stringify(await $.ui.render({ ...PANE, surface: 'desktop' } as never))
+const drawnText = async ($: Engine, surface: string = 'desktop') =>
+  JSON.stringify(await $.ui.render({ ...PANE, surface } as never))
+
+// The desktop draws every step flow as one wheel-box picture; a surface without that picture part (the editor)
+// still draws a row and a button per step. Tests of what the rows say read the pane there.
+const ROWS = 'vscode'
 
 const typed = (value: string) => ({ text: value, wait: false, origin: { kind: 'composer' } }) as const
 
@@ -358,7 +362,7 @@ test('progress T2 단계 흐름이 완료·진행·막힘·대기를 구분', as
     'waiting',
   ])
   await start($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: ROWS })
 
   expect(await text(ui, /완료 2 · 진행 1 · 막힘 0 · 대기 2/)).toBe('완료 2 · 진행 1 · 막힘 0 · 대기 2 — 단계를 누르면 자세히')
   expect((await ui.find({ type: 'Button', key: 'step-3' }))?.text).toBe('3. c')
@@ -380,7 +384,7 @@ test('progress T2b 단계 흐름 — 신호등 색 노드가 선으로 이어지
 
   engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: ['[x] 준비', '화면 만들기', '올리기'] }) })
   await start($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: ROWS })
 
   const rows = await ui.findAll({ type: 'Button' })
   expect(rows.filter(row => row.key?.startsWith('step-')).map(row => row.text)).toEqual(['1. 준비', '2. 화면 만들기', '3. 올리기'])
@@ -402,7 +406,7 @@ test('progress T2c 막힘은 지금 단계에만 — 시작 안 한 단계는 �
   engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: ['[x] a', 'b', 'c'] }) })
   const seen: string[] = []
   on('tool.call', async () => {
-    seen.push(await drawnText($))
+    seen.push(await drawnText($, ROWS))
     return { result: { answers: {} } }
   })
   await start($)
@@ -494,7 +498,7 @@ test('progress T7 단계를 누르면 그 단계가 만드는 역할(파이프�
   await start($)
   await signal($, 2, 'doing')
   await $.tool.call({ tool: 'Edit', file_path: '/work/hooks/view.tsx', old_string: 'a', new_string: 'b' })
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: ROWS })
 
   expect(await text(ui, /^2\. 화면 그리기 — /)).toBe('2. 화면 그리기 — 진행 중')
   // Each function the step builds, with what it does: the dictionary is empty here, so the plan's table says it.
@@ -504,7 +508,7 @@ test('progress T7 단계를 누르면 그 단계가 만드는 역할(파이프�
   expect(await text(ui, /^가져다 씀 /)).toBe('가져다 씀 0')
   // The tool calls are folded under one line, and open on a press.
   expect(await text(ui, /^Edit: view\.tsx$/)).toBeUndefined()
-  expect(await drawnText($)).toContain('▸ 도구 호출 1건')
+  expect(await drawnText($, ROWS)).toContain('▸ 도구 호출 1건')
   await ui.press({ key: 'calls-toggle' })
   expect(await text(ui, /^Edit: view\.tsx$/)).toBe('Edit: view.tsx')
 
@@ -512,7 +516,7 @@ test('progress T7 단계를 누르면 그 단계가 만드는 역할(파이프�
   expect(await text(ui, /^1\. 파싱 만들기 — /)).toBe('1. 파싱 만들기 — 완료')
   expect(await text(ui, /^• parsePlans/)).toBe('• parsePlans')
   expect(await text(ui, /^계획서 글을/)).toBe('계획서 글을 읽어 제목·상태·단계 목록으로 정리한다')
-  expect(await drawnText($)).not.toContain('도구 호출')
+  expect(await drawnText($, ROWS)).not.toContain('도구 호출')
 
   await ui.press({ key: 'step-1' })
   expect(await text(ui, /^1\. 파싱 만들기 — /)).toBeUndefined()
@@ -532,7 +536,7 @@ test('progress T7b 단계 줄 끝 글 꼬리는 그 단계의 하는 일, 백틱
   engine(on, { a: plan({ title: 'p', status: 'in_progress', steps, pipeline }) })
   on('tool.call', () => ({ result: {} }))
   await start($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: ROWS })
 
   expect(await text(ui, /^• render/)).toBe('• render')
   await ui.press({ key: 'step-2' })
@@ -585,7 +589,7 @@ test('progress T10 프로젝트 파일을 쓰지 않는다', async ($, on) => {
   on('tool.call', () => ({ result: { stdout: '(pass) T1', stderr: '' } }))
   await start($)
   await $.tool.call({ tool: 'Bash', command: 'npm test' })
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: ROWS })
   await ui.press({ key: 'step-1' })
   await ui.unmount()
 
@@ -834,7 +838,7 @@ test('step-signal T1 단계 끝 신호를 받으면 진행률이 1 오른다', a
   expect(answered.deny).toBeUndefined()
   expect(String(answered.result)).toContain('1/5')
 
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: ROWS })
   expect(await text(ui, /^1\/5$/)).toBe('1/5')
   expect(await text(ui, /^완료 \d/)).toBe('완료 1 · 진행 1 · 막힘 0 · 대기 3 — 단계를 누르면 자세히')
   expect(await text(ui, /지금 여기/)).toBe('진행 중  ◀ 지금 여기')
@@ -890,7 +894,7 @@ test('step-signal T4 막힘 신호는 지금 단계를 빨강으로, 막힌 작�
   await start($)
   await signal($, 1, 'done')
   await signal($, 2, 'blocked', '시험 실패 — T3')
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: ROWS })
 
   expect(await text(ui, /지금 여기/)).toBe('막힘  ◀ 지금 여기')
   expect(await text(ui, /^막힌 작업/)).toBe('막힌 작업 1')
@@ -899,7 +903,7 @@ test('step-signal T4 막힘 신호는 지금 단계를 빨강으로, 막힌 작�
 
   // the step moves on once the block is lifted
   await signal($, 2, 'doing')
-  const after = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const after = await $.ui.mount({ ...PANE, surface: ROWS })
   expect(await text(after, /지금 여기/)).toBe('진행 중  ◀ 지금 여기')
   expect(await text(after, /^막힌 작업/)).toBeUndefined()
   await after.unmount()
@@ -2071,7 +2075,7 @@ test('step-functions T4 견본 — 2단계는 새로 만든 두 함수, 3단계�
   await start($)
   await signal($, 2, 'doing')
   await $.tool.call({ tool: 'Write', file_path: '/work/core/scripts/lib/step.sh', content: MADE_SH })
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: ROWS })
 
   expect(await text(ui, /^• scv_step_active_plan \(/)).toBe('• scv_step_active_plan (고르기)')
   expect(await text(ui, /^구현 중인/)).toBe('구현 중인 계획 이름 하나를 고른다')
@@ -2114,10 +2118,10 @@ test('step-functions T5 단계 시작을 알리기 전 작업과 끝을 알린 �
   await start($)
   // The plan file says step 2 is in progress (left from another day); this session has not said it started it.
   await $.tool.call({ tool: 'Write', file_path: '/work/core/x.sh', content: MADE_SH })
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: ROWS })
 
   expect(await text(ui, /^기록 없음/)).toBe('기록 없음 — Claude가 이 세션에서 단계 시작을 알린 뒤의 작업만 셉니다')
-  expect(await drawnText($)).not.toContain('도구 호출')
+  expect(await drawnText($, ROWS)).not.toContain('도구 호출')
 
   await signal($, 2, 'doing')
   await $.tool.call({ tool: 'Edit', file_path: '/work/core/y.sh', old_string: 'a', new_string: 'b' })
@@ -2126,7 +2130,7 @@ test('step-functions T5 단계 시작을 알리기 전 작업과 끝을 알린 �
   await ui.press({ key: 'step-2' })
 
   expect(await text(ui, /^새로 만듦 /)).toBe('새로 만듦 0')
-  expect(await drawnText($)).toContain('▸ 도구 호출 1건')
+  expect(await drawnText($, ROWS)).toContain('▸ 도구 호출 1건')
   expect(env.store.get('functions:/work')).toBeUndefined()
   await ui.unmount()
 })
@@ -2319,26 +2323,26 @@ test('your-turn T6 차례가 끝나면 사용자 차례, 다시 시작되면 진
   await start($)
 
   // 막 열린 세션: 이 세션이 차례의 끝을 본 적이 없다 — 지금처럼 진행 중
-  const fresh = await drawnText($)
+  const fresh = await drawnText($, ROWS)
   expect(fresh).toContain('2단계 진행 중')
   expect(fresh).not.toContain('사용자 차례')
 
   await $.turn.start({ text: 'go', turnId: 't1' })
-  const working = await drawnText($)
+  const working = await drawnText($, ROWS)
   expect(working).toContain('2단계 진행 중')
   expect(working).not.toContain('사용자 차례')
   expect(working).not.toContain(NODE_COLOR.yourTurn)
 
   await turnEnd($, 'answer', 5_000)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: ROWS })
   expect(await text(ui, /^다음: /)).toBe(YOUR_TURN)
   expect(await text(ui, /^2단계 /)).toBe('2단계 사용자 차례 · 막힘 없음 · 남은 시간 추정 불가')
   expect(await text(ui, /지금 여기$/)).toBe('사용자 차례  ◀ 지금 여기')
   await ui.unmount()
-  expect(await drawnText($)).toContain(`"backgroundColor":"${NODE_COLOR.yourTurn}"`)
+  expect(await drawnText($, ROWS)).toContain(`"backgroundColor":"${NODE_COLOR.yourTurn}"`)
 
   await $.turn.start({ text: '이어서 해', turnId: 't2' })
-  const again = await drawnText($)
+  const again = await drawnText($, ROWS)
   expect(again).toContain('2단계 진행 중')
   expect(again).not.toContain('사용자 차례')
   expect(again).not.toContain(NODE_COLOR.yourTurn)
@@ -2362,7 +2366,7 @@ test('your-turn T7 빨강 멈춤과 배경 작업은 사용자 차례로 보이�
   agentEngine(on)
   const asked: string[] = []
   on('tool.call', async (_, e) => {
-    if (e.tool === 'AskUserQuestion') asked.push(await drawnText($))
+    if (e.tool === 'AskUserQuestion') asked.push(await drawnText($, ROWS))
 
     return { result: {} }
   })
@@ -2379,7 +2383,7 @@ test('your-turn T7 빨강 멈춤과 배경 작업은 사용자 차례로 보이�
   // (나) 오류로 끝난 차례: 빨강 멈춤
   await $.turn.start({ text: 'go', turnId: 't1' })
   await turnEnd($, 'error', 5_000)
-  const halted = await drawnText($)
+  const halted = await drawnText($, ROWS)
   expect(halted).toContain('멈춤 — 오류')
   expect(halted).not.toContain('사용자 차례')
 
@@ -2387,16 +2391,16 @@ test('your-turn T7 빨강 멈춤과 배경 작업은 사용자 차례로 보이�
   await $.turn.start({ text: 'go', turnId: 't1' })
   await $.tool.call({ tool: 'Bash', command: 'sleep 600', run_in_background: true } as never)
   await turnEnd($, 'answer', 5_000)
-  const waitingForWork = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const waitingForWork = await $.ui.mount({ ...PANE, surface: ROWS })
   expect(await text(waitingForWork, /^다음: /)).toBe(BACKGROUND)
   expect(await text(waitingForWork, /지금 여기$/)).toBe('진행 중  ◀ 지금 여기')
   await waitingForWork.unmount()
-  expect(await drawnText($)).not.toContain('사용자 차례')
+  expect(await drawnText($, ROWS)).not.toContain('사용자 차례')
 
   // 그 배경 작업이 세션을 깨워 차례가 돌고, 아무것도 남기지 않고 끝나면: 사용자 차례
   await $.turn.start({ text: '<task-notification>done</task-notification>', turnId: 't1' })
   await turnEnd($, 'answer', 5_000)
-  const woken = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const woken = await $.ui.mount({ ...PANE, surface: ROWS })
   expect(await text(woken, /^다음: /)).toBe(YOUR_TURN)
   await woken.unmount()
 
@@ -2404,11 +2408,11 @@ test('your-turn T7 빨강 멈춤과 배경 작업은 사용자 차례로 보이�
   await $.turn.start({ text: 'go', turnId: 't1' })
   await spawn($, '둘러보기')
   await turnEnd($, 'answer', 5_000)
-  const withAgent = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const withAgent = await $.ui.mount({ ...PANE, surface: ROWS })
   expect(await text(withAgent, /^다음: /)).toBe(BACKGROUND)
   await withAgent.unmount()
   await $.turn.complete({ turnId: 'a1', answer: '', durationMs: 1, isAborted: false, reason: 'answer', agentId: 'ag-둘러보기' } as never)
-  const agentDone = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const agentDone = await $.ui.mount({ ...PANE, surface: ROWS })
   expect(await text(agentDone, /^다음: /)).toBe(YOUR_TURN)
   await agentDone.unmount()
 })
@@ -2850,7 +2854,7 @@ test('parallel-steps T1 두 단계의 시작을 차례로 알리면 둘 다 진�
   expect(fourth.deny).toBeUndefined()
   expect(String(fourth.result)).toContain('진행 중: 2 · 4단계')
 
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: ROWS })
   expect(await text(ui, /^완료 \d/)).toBe('완료 1 · 진행 2 · 막힘 0 · 대기 2 — 단계를 누르면 자세히')
   expect(String(await text(ui, /단계 진행 중 · 막힘/)).startsWith('2 · 4단계 진행 중')).toBe(true)
   expect((await ui.findAll({ type: 'Text', text: /지금 여기/ })).length).toBe(2)
@@ -3038,7 +3042,7 @@ test('step-evidence T14 함수가 있는 단계는 파일 없이 끝난다 — �
   expect(lastState(store, 1)).toBe('done')
   expect((store.get('signals:/work') as { evidence?: unknown }[])[0]?.evidence).toEqual({ files: [] })
   // The finished step's proof names its functions, not a missing file.
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: ROWS })
   await ui.press({ key: 'step-1' })
   expect(await text(ui, /^화면이 없는 단계/)).toBe('화면이 없는 단계 — 순수 함수 2개가 증거입니다: fa · fb')
   expect(await text(ui, /^증거 없음/)).toBeUndefined()
@@ -3062,9 +3066,9 @@ test('step-evidence T15 끝난 단계를 누르면 그림과 출력이 보이고
   await doingWith($, 2)
   clock.at = 1_300_000
   expect((await doneWith($, 2, { evidence: ['shot.png', 'run.mp4', 'chart.html', 'report.pdf'], output: '통과 21 · 실패 0' })).deny).toBeUndefined()
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: ROWS })
   await ui.press({ key: 'step-2' })
-  const drawn = await drawnText($)
+  const drawn = await drawnText($, ROWS)
   const pictures = (drawn.match(/data:image\/png;base64,iVBORw0KGgo=/g) ?? []).length
   const outputPart = (drawn.match(/통과 21 · 실패 0/g) ?? []).length
   expect([pictures, outputPart]).toEqual([1, 1])
@@ -3120,14 +3124,14 @@ test('step-evidence T20 옛 기록에 남은 소스 파일 증거는 여는 버�
     { plan: 'a', step: 3, state: 'done', note: '', at: 2, evidence: { files: [{ path: 'src/train.py', size: 1, kind: 'other' }], output: '통과' } },
   ])
   await start($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: ROWS })
   await ui.press({ key: 'step-2' })
-  let drawn = await drawnText($)
+  let drawn = await drawnText($, ROWS)
   expect(drawn).toContain('▸ shot.png 열기')
   expect(drawn).not.toContain('view.ts')
   expect(drawn).not.toContain('result.txt')
   await ui.press({ key: 'step-3' })
-  drawn = await drawnText($)
+  drawn = await drawnText($, ROWS)
   expect(drawn).not.toContain('train.py')
   expect(drawn).toContain('증거 없음 — 이 단계는 끝 보고에 볼 수 있는 증거가 붙지 않았습니다')
   expect(await ui.find({ type: 'Button', key: 'evidence-0' })).toBeUndefined()
@@ -3145,7 +3149,7 @@ test('step-evidence T23 증거 그림의 크게 보기를 누르면 창 전체�
     { plan: 'a', step: 2, state: 'done', note: '', at: 1, evidence: { files: [{ path: 'shot.png', size: 12, kind: 'image' }, { path: 'run.mp4', size: 2, kind: 'video' }, { path: 'chart.svg', size: 8, kind: 'image' }] } },
   ])
   await start($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: ROWS })
   await ui.press({ key: 'step-2' })
   // 그림에만 크게 보기가 붙는다 — 영상은 여는 버튼뿐
   expect(await ui.find({ type: 'Button', key: 'evidence-big-0' })).toBeDefined()
@@ -3155,7 +3159,7 @@ test('step-evidence T23 증거 그림의 크게 보기를 누르면 창 전체�
   expect(small.some(source => source.includes('width="1280"'))).toBe(false)
 
   await ui.press({ key: 'evidence-big-0' })
-  let drawn = await drawnText($)
+  let drawn = await drawnText($, ROWS)
   expect(drawn).toContain('증거 크게 보기 — 2. 화면 그리기')
   expect(drawn).toContain('shot.png (1/2)')
   expect(drawn).not.toContain('단계 흐름')
@@ -3167,27 +3171,27 @@ test('step-evidence T23 증거 그림의 크게 보기를 누르면 창 전체�
 
   // 다음은 영상을 건너뛰어 둘째 그림으로, 한 번 더 누르면 처음으로 돈다
   await ui.press({ key: 'big-next' })
-  drawn = await drawnText($)
+  drawn = await drawnText($, ROWS)
   expect(drawn).toContain('chart.svg (2/2)')
   expect(drawn).toContain('data:image/svg+xml;base64,PHN2Zy8+')
   await ui.press({ key: 'big-next' })
-  expect(await drawnText($)).toContain('shot.png (1/2)')
+  expect(await drawnText($, ROWS)).toContain('shot.png (1/2)')
   await ui.press({ key: 'big-prev' })
-  expect(await drawnText($)).toContain('chart.svg (2/2)')
+  expect(await drawnText($, ROWS)).toContain('chart.svg (2/2)')
   await ui.press({ key: 'big-open' })
   expect(processes.some(argv => argv.includes('/work/chart.svg'))).toBe(true)
 
   await ui.press({ key: 'big-close' })
-  drawn = await drawnText($)
+  drawn = await drawnText($, ROWS)
   expect(drawn).toContain('단계 흐름')
   expect(drawn).not.toContain('증거 크게 보기')
   expect(drawn).toContain('▸ shot.png 열기')
   // 크게 본 채로 다른 단계를 고르면 크게 보기는 풀린다
   await ui.press({ key: 'evidence-big-2' })
-  expect(await drawnText($)).toContain('증거 크게 보기')
+  expect(await drawnText($, ROWS)).toContain('증거 크게 보기')
   await ui.press({ key: 'big-back' })
   await ui.press({ key: 'step-1' })
-  expect(await drawnText($)).not.toContain('증거 크게 보기')
+  expect(await drawnText($, ROWS)).not.toContain('증거 크게 보기')
   await ui.unmount()
 
   // 순수: 어느 그림을 크게 보는지, 다음 · 이전
@@ -3214,7 +3218,7 @@ test('step-evidence T21 끝난 단계의 함수 목록은 단계를 눌렀을 �
   await start($)
   await doingWith($, 1)
   await $.tool.call({ tool: 'Write', file_path: '/work/src/pure.sh', content: '# @pure\n# 역할: 글을 읽어 값으로 정리한다\n# 종류: 읽기\nfa() {\n  :\n}\n' })
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: ROWS })
   const all = async (pattern: RegExp) => (await ui.findAll({ type: 'Text', text: pattern })).map(one => one.text)
   // In progress: the list is in the step's detail.
   expect(await all(/^• fa \(/)).toEqual(['• fa (읽기)'])
@@ -3287,7 +3291,7 @@ test('step-evidence T22 뒤에서 도는 단계는 진행 중(백그라운드) �
   expect(String(byUrl.result)).toContain('진행 중: 1단계 · 진행 중(백그라운드): 2~4단계')
   expect((store.get('signals:/work') as { step: number; background?: boolean }[]).map(one => one.background)).toEqual([undefined, true, undefined, undefined])
 
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: ROWS })
   const lines = (await ui.findAll({ type: 'Text', text: /지금 여기/ })).map(one => one.text)
   expect(lines).toEqual(['진행 중  ◀ 지금 여기', '진행 중(백그라운드)  ◀ 지금 여기', '진행 중(백그라운드)  ◀ 지금 여기', '진행 중(백그라운드)  ◀ 지금 여기'])
   await ui.press({ key: 'step-2' })
@@ -3332,14 +3336,14 @@ test('step-evidence T23 차례가 끝나도 뒤에서 일이 도는 동안 그 �
   await doingWith($, 2, { background: true })
   await turnEnd($, 'answer', 5_000)
   // the step said it runs behind the conversation, but the session left nothing running: it is the person's turn too
-  const idle = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const idle = await $.ui.mount({ ...PANE, surface: ROWS })
   expect((await idle.findAll({ type: 'Text', text: /지금 여기/ })).map(one => one.text)).toEqual(['사용자 차례  ◀ 지금 여기', '사용자 차례  ◀ 지금 여기'])
   await idle.unmount()
   // a turn that leaves a job running: the step stays in progress behind the conversation when the turn ends
   await $.turn.start({ text: 'again', turnId: 't1' })
   await startJob($)
   await turnEnd($, 'answer', 5_000)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: ROWS })
   expect((await ui.findAll({ type: 'Text', text: /지금 여기/ })).map(one => one.text)).toEqual(['진행 중  ◀ 지금 여기', '진행 중(백그라운드)  ◀ 지금 여기'])
   await ui.unmount()
 
@@ -3356,10 +3360,10 @@ test('step-evidence T16 진행 중 단계를 누르면 로그 최근 줄 · 진�
   evidenceFiles(on, { '/work/train.log': { text: 'load data\nepoch 1/10 loss 0.90\nepoch 3/10 loss 0.42\n', mtimeMs: 1_100_000 } })
   await start($)
   await doingWith($, 1, { log: 'train.log', url: 'https://example.test/run/7' })
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: ROWS })
   await ui.press({ key: 'step-1' })
   await ui.press({ key: 'step-1' })
-  const drawn = await drawnText($)
+  const drawn = await drawnText($, ROWS)
   expect(drawn).toContain('epoch 3/10 loss 0.42')
   expect(drawn).toContain('"width":"30%"')
   expect(drawn).toContain('▸ 진행 화면 열기 — https://example.test/run/7')
@@ -5958,7 +5962,7 @@ test('clear T11 비우기 전에 끝난 일은 첫 글에서 빠지고 도는 �
   expect(kit.list.asked).toBe(2)
   // the pane's own list is as it was (only what the new conversation is told changed), and the mod's own looks
   // at the tabs are not the step's work: the turn's own calls are (the tab commands in a row count once, then Bash)
-  const drawn = await drawnText($)
+  const drawn = await drawnText($, ROWS)
   expect(drawn).toContain('뒤에서 도는 일 4')
   expect(drawn).toContain('▸ 도구 호출 2건')
   // the model's own call of the tab list is judged as ever
@@ -7151,7 +7155,7 @@ test('motion T7 (창) 내 차례에는 어느 단계 그림도 움직이지 않�
   on('tool.call', () => ({ result: {} }))
   await start($)
   const icons = async () => {
-    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    const ui = await $.ui.mount({ ...PANE, surface: ROWS })
     const found = (await ui.findAll({ type: 'Svg' })).filter(isStepIcon)
     await ui.unmount()
 
@@ -7188,7 +7192,7 @@ test('motion T6 (창) 단계가 끝난 순간에만 그 단계의 그림에 내�
   await start($)
   await signal($, 1, 'done')
   const icons = async () => {
-    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    const ui = await $.ui.mount({ ...PANE, surface: ROWS })
     const found = (await ui.findAll({ type: 'Svg' })).filter(isStepIcon)
     await ui.unmount()
 
@@ -7225,7 +7229,7 @@ test('motion T8 움직임을 끄면 지금과 같은 그림이다 — 글이 다
   store.set(MOTION_STORE, false)
   await start($)
   await signal($, 1, 'done')
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: ROWS })
   const icons = (await ui.findAll({ type: 'Svg' })).filter(isStepIcon)
   const states = ['done', 'doing', 'waiting', 'waiting'] as const
   expect(icons.map(icon => String(icon.props.source))).toEqual(states.map((state, i) => nodeIconSvg(state, states[i + 1] ?? null)))
@@ -7237,7 +7241,7 @@ test('motion T8 움직임을 끄면 지금과 같은 그림이다 — 글이 다
 test('motion T9 스위치는 창에서 누르고, 끈 값이 남아 다시 연 창도 멈춘 그림이다', async ($, on) => {
   const { store } = engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: ['[x] a', 'b', 'c'] }) })
   await start($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: ROWS })
   // on at first: nothing is kept yet
   expect(store.get(MOTION_STORE)).toBeUndefined()
   expect((await ui.find({ type: 'Button', key: 'motion-toggle' }))?.props.label).toBe('움직임 끄기')
@@ -7252,7 +7256,7 @@ test('motion T9 스위치는 창에서 누르고, 끈 값이 남아 다시 연 �
 
   // the pane opened again as a new session reads the kept value
   await start($)
-  const again = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const again = await $.ui.mount({ ...PANE, surface: ROWS })
   expect((await again.find({ type: 'Button', key: 'motion-toggle' }))?.props.label).toBe('움직임 켜기')
   const still = (await again.findAll({ type: 'Svg' })).filter(isStepIcon)
   expect(still.filter(icon => String(icon.props.source).includes('animation'))).toEqual([])
@@ -7271,7 +7275,7 @@ test('motion T10 (창) 단계 서른 개인 창을 움직임을 켜고 그려도
   await start($)
   await signal($, 1, 'done')
   // a pane tall enough to draw the thirty steps as rows of their own (a shorter one draws them as one wheel box)
-  const TALL = { ...PANE, surface: 'desktop', props: { ...PANE.props, scroll: { offset: 0, bodyRows: 200 } } } as const
+  const TALL = { ...PANE, surface: ROWS, props: { ...PANE.props, scroll: { offset: 0, bodyRows: 200 } } } as const
   const ui = await $.ui.mount(TALL)
   const median = async () => {
     const took: number[] = []
@@ -7290,11 +7294,11 @@ test('motion T10 (창) 단계 서른 개인 창을 움직임을 켜고 그려도
   const longest = Math.max(...icons.map(icon => String(icon.props.source).length))
   expect(longest).toBeLessThan(131_072)
 
-  await drawnText($)
+  await drawnText($, ROWS)
   const moving = await median()
   await ui.press({ key: 'motion-toggle' })
   await settle()
-  await drawnText($)
+  await drawnText($, ROWS)
   const still = await median()
   const out = (globalThis as { console?: { log: (line: string) => void } }).console
   out?.log(`motion T10 그리는 시간(가운데 값, 서른 번): 켬 ${moving.toFixed(2)} ms · 끔 ${still.toFixed(2)} ms · ${(moving / still).toFixed(2)}배 · 가장 긴 그림 ${longest}자`)
@@ -7415,7 +7419,7 @@ const flatNodes = (node: unknown): Drawn[] => {
 
   return [one, ...flatNodes(one.children ?? [])]
 }
-const drawnNodes = async ($: Engine) => flatNodes(JSON.parse(await drawnText($)))
+const drawnNodes = async ($: Engine, surface: string = 'desktop') => flatNodes(JSON.parse(await drawnText($, surface)))
 const textsOf = (nodes: readonly Drawn[]) => nodes.filter(node => node.type === 'Text').map(node => (node.children ?? []).filter(child => typeof child === 'string').join(''))
 const keyed = (nodes: readonly Drawn[], type: string, prefix: string) => nodes.filter(node => node.type === type && String(node.props?.key ?? '').startsWith(prefix))
 const pressHere = ($: Engine, key: string) => $.ui.press({ plugin: 'scv-dashboard', key } as never)
@@ -7671,9 +7675,9 @@ test('lanes T28 동시에 도는 동안 두 일이 가른 단계 밑에 나란�
 
   engine(on, { a: BOSS_SPLIT(), b: HIT_SPLIT() })
   await start($)
-  await drawnText($)
+  await drawnText($, ROWS)
   await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'a' } as never)
-  const nodes = await drawnNodes($)
+  const nodes = await drawnNodes($, ROWS)
   const texts = textsOf(nodes)
   expect(texts).toContain('갈라짐 11:09 · 확인 결과 저장함')
   expect(texts).toContain('둘 다 끝나면 합치고 비교함')
@@ -7727,7 +7731,7 @@ test('lanes T28 동시에 도는 동안 두 일이 가른 단계 밑에 나란�
   // the columns hang under the step the plan was split at: after its row, before the next step's
   const order = keyed(nodes, 'Button', 'step-').map(button => String(button.props?.key))
   expect(order).toEqual(['step-1', 'step-2', 'step-3', 'step-4', 'step-5'])
-  const drawn = await drawnText($)
+  const drawn = await drawnText($, ROWS)
   expect(drawn.indexOf('"key":"step-3"')).toBeLessThan(drawn.indexOf('"key":"lanes"'))
   expect(drawn.indexOf('"key":"lanes"')).toBeLessThan(drawn.indexOf('"key":"step-4"'))
   // while two jobs run, the card that says what is being done comes above the flow, and no line repeats it below
@@ -7771,9 +7775,9 @@ test('lanes T29 합친 뒤 달라진 결과와 다시 할 일이 흐름에 보�
 
   engine(on, { a: joined(), b: other() })
   await start($)
-  await drawnText($)
+  await drawnText($, ROWS)
   await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'a' } as never)
-  const nodes = await drawnNodes($)
+  const nodes = await drawnNodes($, ROWS)
   const texts = textsOf(nodes)
   // the record under the step the two were split at: the job done alongside with its tag, the join with its sign,
   // the results that changed, and the redo with its arrow and its own state
@@ -7791,7 +7795,7 @@ test('lanes T29 합친 뒤 달라진 결과와 다시 할 일이 흐름에 보�
   expect(texts).toContain('다시 확인 중')
   expect(texts).not.toContain('진행 중  ◀ 지금 여기')
   expect(textsOf(flatNodes(keyed(nodes, 'Box', 'now-card')[0]))).toEqual(['지금', '달라진 결과 맞추기', '돌아갈 곳', '없음'])
-  const drawn = await drawnText($)
+  const drawn = await drawnText($, ROWS)
   expect(drawn.indexOf('"key":"now-card"')).toBeLessThan(drawn.indexOf('"key":"step-1"'))
   expect(drawn.indexOf('"key":"step-3"')).toBeLessThan(drawn.indexOf('"key":"join"'))
   expect(drawn.indexOf('"key":"join"')).toBeLessThan(drawn.indexOf('"key":"step-4"'))
@@ -7970,12 +7974,12 @@ const linesOf = (source: string) =>
 const nodeY = (source: string) => Number(/<circle cx="[\d.]+" cy="([\d.]+)" r="7"/.exec(source)?.[1])
 const boxOf = (nodes: readonly Drawn[], child: Drawn | undefined) => nodes.find(node => node.type === 'Box' && child !== undefined && (node.children ?? []).includes(child))
 const elementsOf = (node: Drawn | undefined) => (node?.children ?? []).filter((child): child is Drawn => typeof child === 'object' && child !== null)
-const openPlan = async ($: Engine, slug: string) => {
+const openPlan = async ($: Engine, slug: string, surface: string = 'desktop') => {
   await start($)
-  await drawnText($)
+  await drawnText($, surface)
   await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: slug } as never)
 
-  return drawnNodes($)
+  return drawnNodes($, surface)
 }
 
 test('rail T38 (순수부) 움직이는 흐름의 그림은 선이 위 끝에서 꼭짓점으로 내려오고 꼭짓점에서 아래 끝까지 가는 실선이고, 멈춘 그림은 그대로다', () => {
@@ -8034,7 +8038,7 @@ test('rail T38 (순수부) 움직이는 흐름의 그림은 선이 위 끝에서
 
 test('rail T39 (창) 두 칸이 끼어 있어도 선이 가른 단계에서 다음 단계까지 이어지고, 제목 줄은 꼭짓점 높이에 맞는다', async ($, on) => {
   engine(on, { a: BOSS_SPLIT(), b: HIT_SPLIT() })
-  const nodes = await openPlan($, 'a')
+  const nodes = await openPlan($, 'a', ROWS)
   const icons = nodes.filter(node => node.type === 'Svg' && isStepIcon(node as never))
   expect(icons.map(icon => icon.props?.alt)).toEqual(['1단계 완료', '2단계 완료', '3단계 진행 중', '4단계 대기', '5단계 대기'])
 
@@ -8105,7 +8109,7 @@ test('rail T40 (창) 합친 기록 옆에도 선이 이어지고, 다시 맞추�
   }
 
   // the redo is open: the step the record hangs under reads as being checked again, and its line is the grey of a step not finished
-  const open = await openPlan($, 'a')
+  const open = await openPlan($, 'a', ROWS)
   expect(textsOf(open)).toContain('다시 확인 중')
   expect(railBeside(open)).toEqual([NODE_COLOR.waiting, NODE_COLOR.waiting])
   // the picture of the step after the record takes its piece from above in the same grey
@@ -8114,7 +8118,7 @@ test('rail T40 (창) 합친 기록 옆에도 선이 이어지고, 다시 맞추�
 
   // the redo is done: the step is finished again, and the line beside the record is green down to the next step
   await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'c' } as never)
-  const closed = await drawnNodes($)
+  const closed = await drawnNodes($, ROWS)
   expect(textsOf(closed)).not.toContain('다시 확인 중')
   expect(railBeside(closed)).toEqual([NODE_COLOR.done, NODE_COLOR.done])
   expect(after(closed)).toEqual([NODE_COLOR.done])
@@ -8124,7 +8128,7 @@ test('rail T41 (창) 움직임을 끄면 그림과 제목 자리는 그대로이
   const last = () => withHead(plan({ title: '보스 체력', status: 'in_progress', steps: ['[x] 측정 도구', '[~] 1번 보스'] }), { split_with: 'b', split_on: '2026-11-09 11:09', split_at: '2', split_dir: '/w/repo.split-a' })
   const { store } = engine(on, { a: BOSS_SPLIT(), b: HIT_SPLIT(), z: last() })
   store.set(MOTION_STORE, false)
-  const nodes = await openPlan($, 'a')
+  const nodes = await openPlan($, 'a', ROWS)
   const lanes = nodes.find(node => node.props?.key === 'lanes')
   const [rail] = elementsOf(boxOf(nodes, lanes))
   const [piece, stretch] = elementsOf(rail)
@@ -8142,7 +8146,7 @@ test('rail T41 (창) 움직임을 끄면 그림과 제목 자리는 그대로이
 
   // two columns under the last step: no step follows, so no line — only the room a line takes, so the columns stay in place
   await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'z' } as never)
-  const end = await drawnNodes($)
+  const end = await drawnNodes($, ROWS)
   const lone = end.find(node => node.props?.key === 'lanes')
   const [room, hung] = elementsOf(boxOf(end, lone))
   expect(hung).toBe(lone)
@@ -8178,7 +8182,7 @@ test('lanes T43 (순수부) 누른 단계에 따라 자세한 칸이 보일 단�
 
 test('lanes T44 (창) 두 칸 안의 단계를 누르면 그 단계의 자세한 칸이 흐름 아래에 뜬다 — 상대 일의 단계도', async ($, on) => {
   engine(on, { a: BOSS_SPLIT(), b: HIT_SPLIT() })
-  const nodes = await openPlan($, 'a')
+  const nodes = await openPlan($, 'a', ROWS)
   const detailOf = (all: readonly Drawn[]) => all.find(node => node.props?.key === 'step-detail')
   const detailTexts = (all: readonly Drawn[]) => textsOf(flatNodes(detailOf(all)))
   const litRows = (all: readonly Drawn[]) =>
@@ -8189,7 +8193,7 @@ test('lanes T44 (창) 두 칸 안의 단계를 누르면 그 단계의 자세한
 
   // a step of the other job: its detail opens, under its tag and its job's name
   await pressHere($, 'lane-step-b-2')
-  const other = await drawnNodes($)
+  const other = await drawnNodes($, ROWS)
   expect(detailTexts(other).slice(0, 5)).toEqual(['피해 고치기', '2. 앱에서 확인 — 진행 중', '하는 일', '순수함수 없음', '앱에서 확인'])
   expect(detailTexts(other)).toContain('지금 진행')
   expect(detailTexts(other)).toContain('이 단계에서 한 일')
@@ -8203,17 +8207,17 @@ test('lanes T44 (창) 두 칸 안의 단계를 누르면 그 단계의 자세한
 
   // a finished step of the other job has no progress to show
   await pressHere($, 'lane-step-b-1')
-  const done = await drawnNodes($)
+  const done = await drawnNodes($, ROWS)
   expect(detailTexts(done).slice(0, 2)).toEqual(['피해 고치기', '1. 피해 두 배로 — 완료'])
   expect(detailTexts(done)).not.toContain('지금 진행')
   // pressed again, it lets go: the detail is the plan's own step again
   await pressHere($, 'lane-step-b-1')
-  expect(detailTexts(await drawnNodes($))[0]).toBe('3. 1번 보스 — 진행 중')
+  expect(detailTexts(await drawnNodes($, ROWS))[0]).toBe('3. 1번 보스 — 진행 중')
 
   // a step of this plan pressed in its own column is the step of the flow: both rows are lit, no tag over the detail
   await pressHere($, 'lane-step-b-2')
   await pressHere($, 'lane-step-a-4')
-  const own = await drawnNodes($)
+  const own = await drawnNodes($, ROWS)
   expect(detailTexts(own)[0]).toBe('4. 2번 보스 — 대기')
   expect(flatNodes(detailOf(own)).filter(node => node.type === 'Svg')).toEqual([])
   expect(litRows(own)).toEqual([['lane-step-a-4'], ['step-4']])
@@ -8221,7 +8225,7 @@ test('lanes T44 (창) 두 칸 안의 단계를 누르면 그 단계의 자세한
   // a step of the flow lets go of the other job's step
   await pressHere($, 'lane-step-b-2')
   await pressHere($, 'step-1')
-  expect(detailTexts(await drawnNodes($))[0]).toBe('1. 측정 도구 — 완료')
+  expect(detailTexts(await drawnNodes($, ROWS))[0]).toBe('1. 측정 도구 — 완료')
 
   // the two columns take all the room beside the line
   expect(nodes.find(node => node.props?.key === 'lanes')?.props?.flexGrow).toBe(1)
@@ -8369,9 +8373,9 @@ test('detour T6 · T7 · T8 창에 보일 글, 맨 위 카드, 누르면 바꿀 
 test('detour T9 멈춘 계획의 창: 멈춘 단계 아래에 먼저 하는 계획이 상자로 붙는다', async ($, on) => {
   engine(on, { a: PAY_PAUSED(), b: REFUND_FIRST() })
   await start($)
-  await drawnText($)
+  await drawnText($, ROWS)
   await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'a' } as never)
-  const nodes = await drawnNodes($)
+  const nodes = await drawnNodes($, ROWS)
   const texts = textsOf(nodes)
   // the status line of before stays
   expect(texts).toContain('상태: 보류 · 환불 규칙 정하기 끝나면 재개')
@@ -8396,7 +8400,7 @@ test('detour T9 멈춘 계획의 창: 멈춘 단계 아래에 먼저 하는 계�
   ])
   expect(buttons(nodes, 'detour-back')).toEqual([['detour-back', '끝나면 3단계로 돌아옴']])
   // it hangs under the step the plan resumes from: after its row, before the next step's
-  const drawn = await drawnText($)
+  const drawn = await drawnText($, ROWS)
   expect(drawn.indexOf('"key":"step-3"')).toBeLessThan(drawn.indexOf('"key":"detour"'))
   expect(drawn.indexOf('"key":"detour"')).toBeLessThan(drawn.indexOf('"key":"step-4"'))
   // the card over the flow: now · both plans with their tags · the step the work returns to
@@ -8417,9 +8421,9 @@ test('detour T9 멈춘 계획의 창: 멈춘 단계 아래에 먼저 하는 계�
 test('detour T10 먼저 하는 계획의 창: 나온 곳과 돌아갈 곳이 보인다', async ($, on) => {
   engine(on, { a: PAY_PAUSED(), b: REFUND_FIRST() })
   await start($)
-  await drawnText($)
+  await drawnText($, ROWS)
   await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'b' } as never)
-  const nodes = await drawnNodes($)
+  const nodes = await drawnNodes($, ROWS)
   const texts = textsOf(nodes)
   expect(buttons(nodes, 'origin-')).toEqual([
     ['origin-plan', '3단계에서 멈추고 나옴 11-28 · 결제 화면 고치기'],
@@ -8428,7 +8432,7 @@ test('detour T10 먼저 하는 계획의 창: 나온 곳과 돌아갈 곳이 보
   expect(svgs(nodes, '나온 곳')).toHaveLength(2)
   expect(svgs(nodes, '돌아감')).toHaveLength(1)
   // where it came from stands over the steps, where the work returns under them
-  const drawn = await drawnText($)
+  const drawn = await drawnText($, ROWS)
   expect(drawn.indexOf('"key":"origin"')).toBeLessThan(drawn.indexOf('"key":"step-1"'))
   expect(drawn.indexOf('"key":"step-3"')).toBeLessThan(drawn.indexOf('"key":"origin-return"'))
   // its own step in progress is where the work is, as before
@@ -8448,34 +8452,34 @@ test('detour T10 먼저 하는 계획의 창: 나온 곳과 돌아갈 곳이 보
 test('detour T11 버튼을 누르면 창이 그 계획으로 옮겨 간다', async ($, on) => {
   engine(on, { a: PAY_PAUSED(), b: REFUND_FIRST() })
   await start($)
-  await drawnText($)
+  await drawnText($, ROWS)
   await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'a' } as never)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: ROWS })
   // the name of the plan done first: the pane shows that plan
   await ui.press({ key: 'detour-plan' })
   await settle()
-  const first = await drawnNodes($)
+  const first = await drawnNodes($, ROWS)
   expect(buttons(first, 'origin-plan')).toEqual([['origin-plan', '3단계에서 멈추고 나옴 11-28 · 결제 화면 고치기']])
   expect(boxes(first, 'detour')).toEqual([])
   // the line that says where the work returns: the pane shows the plan that waits, with that step's detail open
   await ui.press({ key: 'origin-return-plan' })
   await settle()
-  const back = await drawnNodes($)
+  const back = await drawnNodes($, ROWS)
   expect(boxes(back, 'detour')).toHaveLength(1)
   expect(textsOf(flatNodes(keyed(back, 'Box', 'step-detail')[0]))[0]?.startsWith('3. 환불 버튼 붙이기 — ')).toBe(true)
   // a step of the plan done first: that plan, with that step's detail open
   await ui.press({ key: 'detour-step-3' })
   await settle()
-  const third = await drawnNodes($)
+  const third = await drawnNodes($, ROWS)
   expect(buttons(third, 'origin-plan')).toHaveLength(1)
   expect(textsOf(flatNodes(keyed(third, 'Box', 'step-detail')[0]))[0]?.startsWith('3. 문서 고치기 — ')).toBe(true)
   // the card's buttons go the same way
   await ui.press({ key: 'now-back' })
   await settle()
-  expect(boxes(await drawnNodes($), 'detour')).toHaveLength(1)
+  expect(boxes(await drawnNodes($, ROWS), 'detour')).toHaveLength(1)
   await ui.press({ key: 'now-job-b' })
   await settle()
-  expect(buttons(await drawnNodes($), 'origin-plan')).toHaveLength(1)
+  expect(buttons(await drawnNodes($, ROWS), 'origin-plan')).toHaveLength(1)
   await ui.unmount()
 })
 
@@ -8483,7 +8487,7 @@ test('detour T12 그리지 말아야 할 때의 창은 전과 같다', async ($,
   // a plan with no pause: no card, no new line
   engine(on, { c: plan({ title: '혼자인 계획', status: 'in_progress', steps: ['[x] a', '[~] b', 'c'] }) })
   await start($)
-  const alone = await drawnNodes($)
+  const alone = await drawnNodes($, ROWS)
   expect(keyed(alone, 'Box', 'now-card')).toEqual([])
   expect(boxes(alone, 'detour')).toEqual([])
   expect(boxes(alone, 'origin')).toEqual([])
@@ -8494,7 +8498,7 @@ test('detour T12 그리지 말아야 할 때의 창은 전과 같다', async ($,
 test('detour T12 짝이 목록에 없는 멈춘 계획은 상태 줄만 보인다', async ($, on) => {
   engine(on, { a: PAY_PAUSED() })
   await start($)
-  const nodes = await drawnNodes($)
+  const nodes = await drawnNodes($, ROWS)
   expect(textsOf(nodes)).toContain('상태: 보류 · b 끝나면 재개')
   expect(keyed(nodes, 'Box', 'now-card')).toEqual([])
   expect(boxes(nodes, 'detour')).toEqual([])
@@ -8568,14 +8572,14 @@ test('detour T14 멈춘 계획에서는 어느 단계에도 지금 여기가 붙
   expect(stateLine('대기', false, true)).toBe('대기')
   engine(on, { a: PAY_PAUSED_BUSY(), b: REFUND_FIRST() })
   await start($)
-  await drawnText($)
+  await drawnText($, ROWS)
   await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'a' } as never)
-  const waiting = textsOf(await drawnNodes($))
+  const waiting = textsOf(await drawnNodes($, ROWS))
   // the mark of where the work is stands nowhere in this plan
   expect(waiting.filter(one => one.includes('지금 여기'))).toEqual([])
   // the plan done first keeps the mark on its own step
   await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'b' } as never)
-  expect(textsOf(await drawnNodes($)).filter(one => one.includes('지금 여기'))).toEqual(['진행 중  ◀ 지금 여기'])
+  expect(textsOf(await drawnNodes($, ROWS)).filter(one => one.includes('지금 여기'))).toEqual(['진행 중  ◀ 지금 여기'])
 })
 
 test('detour T15 맨 위 칸의 버튼은 남은 너비 안에서 줄어든다 — 긴 이름이 오른쪽에서 잘리지 않는다', async ($, on) => {
@@ -8616,9 +8620,9 @@ test('detour T16 멈춘 계획의 단계는 멈춤으로 보인다 — 진행 �
   // the pane: step 2 is marked as in progress with nothing running, step 3 is where the plan resumes
   engine(on, { a: PAY_PAUSED_BUSY(), b: REFUND_FIRST() })
   await start($)
-  await drawnText($)
+  await drawnText($, ROWS)
   await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'a' } as never)
-  const nodes = await drawnNodes($)
+  const nodes = await drawnNodes($, ROWS)
   const texts = textsOf(nodes)
   expect(colourOf(nodes, '멈춤 — 먼저 하는 계획이 끝나면 이어서 함')).toEqual([PURPLE])
   expect(colourOf(nodes, '멈춤 — 먼저 하는 계획이 끝나면 여기서 재개')).toEqual([PURPLE])
@@ -8637,7 +8641,7 @@ test('detour T16 멈춘 계획의 단계는 멈춤으로 보인다 — 진행 �
   expect([detail?.props?.borderColor, textsOf(flatNodes(detail))[0]]).toEqual([PURPLE, '2. 금액 계산 붙이기 — 멈춘 단계'])
   // the plan done first is untouched: its step in progress keeps its yellow word
   await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'b' } as never)
-  expect(textsOf(await drawnNodes($))).toContain('완료 1 · 진행 1 · 막힘 0 · 대기 1 — 단계를 누르면 자세히')
+  expect(textsOf(await drawnNodes($, ROWS))).toContain('완료 1 · 진행 1 · 막힘 0 · 대기 1 — 단계를 누르면 자세히')
 })
 
 test('detour T17 멈춘 계획에서도 실제로 배경에서 도는 단계는 진행 중으로 남는다', async ($, on) => {
@@ -8650,14 +8654,14 @@ test('detour T17 멈춘 계획에서도 실제로 배경에서 도는 단계는 
       : next(e)
   })
   await start($)
-  await drawnText($)
+  await drawnText($, ROWS)
   await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'a' } as never)
   // the step says it runs behind the conversation, but no job runs: on hold
   await doingWith($, 2, { background: true })
-  expect(textsOf(await drawnNodes($))).toContain('멈춤 — 먼저 하는 계획이 끝나면 이어서 함')
+  expect(textsOf(await drawnNodes($, ROWS))).toContain('멈춤 — 먼저 하는 계획이 끝나면 이어서 함')
   // a job starts: the step is really in progress — its own yellow word, and still no mark of where the work is
   await $.tool.call({ tool: 'Bash', command: 'npm run measure', description: '측정', run_in_background: true } as never)
-  const nodes = await drawnNodes($)
+  const nodes = await drawnNodes($, ROWS)
   const texts = textsOf(nodes)
   expect(colourOf(nodes, '진행 중(백그라운드)')).toEqual(['#e3b341'])
   expect(texts.filter(one => one.includes('지금 여기'))).toEqual([])
@@ -8679,13 +8683,13 @@ test('detour T18 배경 작업이 끝나면 그 단계는 노란색으로 남지
   await $.tool.call({ tool: 'Bash', command: 'npm run measure', description: '측정 128판', run_in_background: true } as never)
   await turnEnd($, 'answer', 5_000)
   // the job runs: the step is in progress behind the conversation
-  expect(textsOf(await drawnNodes($)).filter(one => one.includes('지금 여기'))).toEqual(['진행 중(백그라운드)  ◀ 지금 여기'])
+  expect(textsOf(await drawnNodes($, ROWS)).filter(one => one.includes('지금 여기'))).toEqual(['진행 중(백그라운드)  ◀ 지금 여기'])
   // the end notice wakes the session: while that turn works, the step is the work of the turn
   await spoken($, NOTICE('bg1', 'completed', 'Background command "측정 128판" completed (exit code 0)'))
-  expect(textsOf(await drawnNodes($)).filter(one => one.includes('지금 여기'))).toEqual(['진행 중  ◀ 지금 여기'])
+  expect(textsOf(await drawnNodes($, ROWS)).filter(one => one.includes('지금 여기'))).toEqual(['진행 중  ◀ 지금 여기'])
   // the turn ends and nobody said the step is done: it is the person's turn, in purple — no longer yellow
   await turnEnd($, 'answer', 2_000)
-  const after = await drawnNodes($)
+  const after = await drawnNodes($, ROWS)
   expect(textsOf(after).filter(one => one.includes('지금 여기'))).toEqual(['사용자 차례  ◀ 지금 여기'])
   expect(colourOf(after, '사용자 차례  ◀ 지금 여기')).toEqual([PURPLE])
   expect(textsOf(after).filter(one => one.includes('백그라운드'))).toEqual([])
@@ -8728,18 +8732,18 @@ test('detour T20 다른 계획의 배경 일 때문에 멈춘 계획의 단계�
   engine(on, { a: PAY_PAUSED_BUSY(), b: REFUND_FIRST() }, clock)
   jobRuns(on)
   await start($)
-  await drawnText($)
+  await drawnText($, ROWS)
   await doingWith($, 2, { background: true })
   clock.at += 60 * MIN
   await $.tool.call({ tool: STEP_TOOL, plan: 'b', step: 2, state: 'doing', background: true } as never)
   await startJob($)
   await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'a' } as never)
-  const waiting = await drawnNodes($)
+  const waiting = await drawnNodes($, ROWS)
   expect(colourOf(waiting, '멈춤 — 먼저 하는 계획이 끝나면 이어서 함')).toEqual([PURPLE])
   expect(textsOf(waiting).filter(one => one.includes('백그라운드'))).toEqual([])
   expect(textsOf(waiting)).toContain('완료 1 · 진행 0 · 멈춤 2 · 막힘 0 · 대기 1 — 단계를 누르면 자세히')
   await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'b' } as never)
-  expect(textsOf(await drawnNodes($)).filter(one => one.includes('지금 여기'))).toEqual(['진행 중(백그라운드)  ◀ 지금 여기'])
+  expect(textsOf(await drawnNodes($, ROWS)).filter(one => one.includes('지금 여기'))).toEqual(['진행 중(백그라운드)  ◀ 지금 여기'])
 })
 
 // ── what the pane shows against what is really going on (plan 20261130 pane-shows-real-work) ──
@@ -8911,9 +8915,9 @@ const optionsOf = (nodes: readonly Drawn[]) => (keyed(nodes, 'Select', 'plan')[0
 
 test('real-work T10 창에 띠 · 버튼 · 확인 필요 줄 · 가르는 줄이 그려진다', async ($, on) => {
   await quietProject($, on)
-  await drawnText($)
+  await drawnText($, ROWS)
   await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'a' } as never)
-  const own = await drawnNodes($)
+  const own = await drawnNodes($, ROWS)
   const texts = textsOf(own)
   expect(texts).toContain('지금 하는 계획 · 환불 버튼')
   expect(texts).toContain(`11단계 · 마지막 신호 ${whenAt(3)} (3시간 전)`)
@@ -8930,7 +8934,7 @@ test('real-work T10 창에 띠 · 버튼 · 확인 필요 줄 · 가르는 줄�
   ])
   // another plan in view: the band stays, with the button that goes to the plan being worked on
   await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'b' } as never)
-  const other = await drawnNodes($)
+  const other = await drawnNodes($, ROWS)
   expect(textsOf(other)).toContain('지금 하는 계획 · 환불 버튼')
   expect(buttons(other, 'now-bar-go')).toEqual([['now-bar-go', '이 계획으로 가기']])
   expect(textsOf(other).filter(one => one.startsWith('확인 필요') || one.startsWith('여기까지 원래 계획'))).toEqual([])
@@ -9016,11 +9020,11 @@ const realWorkIn =
   (settings: string, words: readonly string[]): TestBody =>
   async ($, on) => {
     await quietProject($, on, settings)
-    await drawnText($)
+    await drawnText($, ROWS)
     await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'a' } as never)
-    const own = await drawnText($)
+    const own = await drawnText($, ROWS)
     await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'b' } as never)
-    const drawn = `${own}\n${await drawnText($)}`
+    const drawn = `${own}\n${await drawnText($, ROWS)}`
     for (const word of words) expect(drawn).toContain(word)
     // what the pane itself wrote for these is nowhere left in Korean (a step's own note stays as the person's words)
     for (const korean of ['확인 필요', '지금 하는 계획', '이 계획으로 가기', '마지막 신호', '원래 계획', '붙은 일', '진행 중', '계획만', '지금 하는 중', '[지금]', '[진행중]', '[대기]', '[완료]', '신호 뒤', '시간 전']) expect(drawn).not.toContain(korean)
@@ -12880,7 +12884,7 @@ test('step-settle T2 확인 기다림 단계는 확인 필요로 빠지지 않�
   await signal($, 3, 'doing')
   await signal($, 3, 'review', '설정 화면 영상 보냄')
   await signal($, 4, 'doing')
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: ROWS })
   expect(await text(ui, /^완료 \d/)).toBe('완료 2 · 진행 1 · 확인 기다림 1 · 막힘 0 · 대기 1 — 단계를 누르면 자세히')
   expect(await text(ui, /^볼 것:/)).toBe('볼 것: 설정 화면 영상 보냄')
   expect(await text(ui, /^확인 기다림/)).toBe('확인 기다림')
@@ -13043,7 +13047,7 @@ test('step-settle T10 계획의 진행 줄 "확인 기다림"도 같은 상태�
 
   engine(on, { p: { planText, testsText: '' } })
   await start($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: ROWS })
   expect(await text(ui, /^볼 것:/)).toBe('볼 것: 영상 보냄')
   expect(await text(ui, /^완료 \d/)).toContain('확인 기다림 1')
   await ui.unmount()
@@ -15957,18 +15961,22 @@ test('wheel T34 단계를 고르는 것은 그림 안의 줄 누름뿐이다 —
   await ui.unmount()
 })
 
-test('wheel T8 짧은 계획과 데스크톱이 아닌 화면은 지금 모양 그대로다 — 줄마다 누르는 단추, 상자 없음', async ($, on) => {
+test('wheel T8 짧은 계획도 데스크톱에서는 상자다 — 데스크톱이 아닌 화면만 줄마다 누르는 단추', async ($, on) => {
   engine(on, { a: plan({ title: '짧은 계획', status: 'in_progress', steps: LONG(5, 3) }), b: plan({ title: '긴 계획', status: 'in_progress', steps: LONG() }) })
   await start($)
   await drawnText($)
   await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'a' } as never)
   const short = await drawnNodes($)
-  expect(wheelBoxes(short)).toEqual([])
-  expect(buttons(short, 'step-')).toHaveLength(5)
-  expect(buttons(short, 'proof-')).toEqual([])
-  expect(short.filter(node => node.type === 'Svg' && /^\d+단계 /.test(String(node.props?.alt ?? '')))).toHaveLength(5)
+  expect(wheelBoxes(short)).toHaveLength(1)
+  expect(buttons(short, 'step-')).toEqual([])
+  expect(short.filter(node => node.type === 'Svg' && /^\d+단계 /.test(String(node.props?.alt ?? '')))).toEqual([])
+  // the same short plan where the pane has no picture part of this kind: a button for each row, as before
+  const shortTerminal = flatNodes(JSON.parse(JSON.stringify(await $.ui.render({ ...PANE, surface: 'terminal' } as never))))
+  expect(wheelBoxes(shortTerminal)).toEqual([])
+  expect(buttons(shortTerminal, 'step-')).toHaveLength(5)
+  expect(buttons(shortTerminal, 'proof-')).toEqual([])
   // the long plan where the pane has no picture part of this kind: the terminal
-  await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'b' } as never)
+  await $.ui.select({ plugin: 'scv-dashboard', key: 'plan', value: 'b', surface: 'desktop' } as never)
   const terminal = flatNodes(JSON.parse(JSON.stringify(await $.ui.render({ ...PANE, surface: 'terminal' } as never))))
   expect(wheelBoxes(terminal)).toEqual([])
   expect(buttons(terminal, 'step-')).toHaveLength(40)
@@ -15977,13 +15985,16 @@ test('wheel T8 짧은 계획과 데스크톱이 아닌 화면은 지금 모양 �
   expect(wheelBoxes(await drawnNodes($))).toHaveLength(1)
 })
 
-test('wheel T8b 상자보다 짧은 목록은 상자가 아니다 — 창이 크면 긴 계획도 지금 모양이고, 창이 작으면 짧은 계획도 상자다', async ($, on) => {
+test('wheel T8b 상자보다 짧은 목록도 상자다 — 큰 창에서는 상자의 목록 칸이 목록 높이만큼만 선다', async ($, on) => {
   engine(on, longPlan({ steps: LONG(12, 3) }))
   await start($)
   const drawAt = async (bodyRows: number) => flatNodes(JSON.parse(JSON.stringify(await $.ui.render({ ...PANE, surface: 'desktop', props: { ...PANE.props, scroll: { offset: 0, bodyRows } } } as never))))
-  // twelve rows are 528 px: under the 600 of a pane of sixty lines, over the 300 of one of thirty
-  expect(wheelBoxes(await drawAt(60))).toEqual([])
-  expect(buttons(await drawAt(60), 'step-')).toHaveLength(12)
+  // twelve rows are 528 px: under the room of a pane of sixty lines — still a box, its list window 528 high
+  // (no blank room under the last row), and no button per row
+  const big = await drawAt(60)
+  expect(wheelBoxes(big)).toHaveLength(1)
+  expect(buttons(big, 'step-')).toEqual([])
+  expect(String(wheelBoxes(big)[0]?.props?.source)).toContain('<clipPath id="lw"><rect x="0" y="0" width="100%" height="528"/>')
   const small = wheelBoxes(await drawAt(30))
   expect(small).toHaveLength(1)
   // the picture has twenty of the pane's thirty lines at most (400): the list's window, a gap and the card's room

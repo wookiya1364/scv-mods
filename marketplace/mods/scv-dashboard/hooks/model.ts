@@ -6812,11 +6812,16 @@ export const stepBoxSource = (rows: readonly StepBoxRow[], opts: { startAt: numb
   return `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="${frame}"><style>${style}</style><clipPath id="lw"><rect x="0" y="0" width="100%" height="${window}"/></clipPath><g clip-path="url(#lw)"><g id="all">${list}</g></g><g id="card">${cards}</g>${hasCard ? '<g transform="translate(-6 0)"><rect id="bar" x="100%" y="0" width="4" rx="2"/></g>' : ''}</svg>`
 }
 
-// Whether a list is drawn as a wheel box: only in the desktop app (the terminal has no picture part, the editor
-// and the phone draw a picture as an image), only when the content is taller than the box, and only while the
-// picture text is one the app takes.
+// Whether a list can be drawn as a wheel box at all: only in the desktop app (the terminal has no picture part,
+// the editor and the phone draw a picture as an image), and only while the picture text is one the app takes.
+// The step flow asks only this: a short list is a wheel box too, its box as tall as the list.
+export const wheelPictureFit = (one: { surface: string; hasSvg: boolean; sourceLength: number }): boolean =>
+  one.surface === 'desktop' && one.hasSvg && one.sourceLength <= WHEEL_SOURCE_LIMIT
+
+// Whether the review picture is drawn as a wheel box: where one can be drawn, and only when the content is taller
+// than the box.
 export const wheelBoxFit = (one: { surface: string; hasSvg: boolean; contentPx: number; roomPx: number; sourceLength: number }): boolean =>
-  one.surface === 'desktop' && one.hasSvg && one.contentPx > one.roomPx && one.sourceLength <= WHEEL_SOURCE_LIMIT
+  wheelPictureFit(one) && one.contentPx > one.roomPx
 
 // The step whose card stands under the box: the one a person went to, else the step work stands at, else the first
 // step not done yet, else the last. Counted from 0; null for a plan without steps.
