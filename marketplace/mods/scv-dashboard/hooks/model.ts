@@ -283,12 +283,12 @@ export const planLineage = (plans: readonly Plan[], slug: string): LineageRow[] 
   return rows.length > 1 ? rows : []
 }
 
-// A family row as the pane writes it: the plan's name and what it is doing; a plan that came out of a plan which
-// goes on says so.
+// A family row as the pane writes it: what the plan is doing, then its name — a long name is cut at its end, and the
+// state is what the row is read for; a plan that came out of a plan which goes on says so.
 export const LINEAGE_STATUS: Record<string, string> = { paused: '멈춰 둠', in_progress: '하는 중', testing: '하는 중', planned: '시작 전', archived: '끝남', done: '끝남' }
 
 export const lineageText = (row: LineageRow) =>
-  `${'  '.repeat(Math.max(0, row.depth - 1))}${row.depth > 0 ? '└ ' : ''}${row.title} · ${LINEAGE_STATUS[row.status] ?? row.status}${row.link === 'offshoot' ? ' · 갈라져 나옴' : ''}`
+  `${'  '.repeat(Math.max(0, row.depth - 1))}${row.depth > 0 ? '└ ' : ''}${LINEAGE_STATUS[row.status] ?? row.status}${row.link === 'offshoot' ? ' · 갈라져 나옴' : ''} · ${row.title}`
 
 // Plans by status; archived ones the most recently archived first (a plan with no record date last), then by name.
 export const parsePlans = (files: readonly PlanFile[]): Plan[] =>

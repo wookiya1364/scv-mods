@@ -96,7 +96,7 @@ test('lead T44 나온 계획은 하던 계획의 자리를 뺏지 않고 그 아
     [SWAMP, 1, 'detour', false],
     [CANYON, 2, 'offshoot', true],
   ])
-  expect(rows.map(lineageText)).toEqual(['스테이지 끝은 마을로 · 멈춰 둠', '└ 2스 늪 새 그림 · 하는 중', '  └ 3스 골짜기 패턴 · 시작 전 · 갈라져 나옴'])
+  expect(rows.map(lineageText)).toEqual(['멈춰 둠 · 스테이지 끝은 마을로', '└ 하는 중 · 2스 늪 새 그림', '  └ 시작 전 · 갈라져 나옴 · 3스 골짜기 패턴'])
   expect(planLineage(plans, VILLAGE).map(one => [one.slug, one.isHere])).toEqual([
     [VILLAGE, true],
     [SWAMP, false],
