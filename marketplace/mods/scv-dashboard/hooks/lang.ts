@@ -174,7 +174,7 @@ export const toLang = (pack: Pack | null): ((text: string) => string) => {
   const byTrim = (text: string): string | undefined => {
     const inner = text.trim()
     if (inner === text || inner === '') return undefined
-    const said = exact.get(inner) ?? byShape(inner)
+    const said = exact.get(inner) ?? byShape(inner) ?? byMark(inner)
 
     return said === undefined ? undefined : text.replace(inner, () => said)
   }

@@ -1,6 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import { currentPlanOf, leadPlanSlug, leadRows, leadView, leadWorkers, lineageText, offshootsOf, originLine, parsePlan, planLineage } from './model'
+import { PACKS, toLang } from './lang'
 import type { StepSignal } from '../types'
 
 // A plan that comes out of a plan which goes on (came_from), the plans drawn as one family, and one worker the
@@ -97,6 +98,8 @@ test('lead T44 나온 계획은 하던 계획의 자리를 뺏지 않고 그 아
     [CANYON, 2, 'offshoot', true],
   ])
   expect(rows.map(lineageText)).toEqual(['멈춰 둠 · 스테이지 끝은 마을로', '└ 하는 중 · 2스 늪 새 그림', '  └ 시작 전 · 갈라져 나옴 · 3스 골짜기 패턴'])
+  const english = toLang(PACKS.english ?? null)
+  expect(rows.map(row => english(lineageText(row)))).toEqual(['on hold · 스테이지 끝은 마을로', '└ ' + english('하는 중') + ' · 2스 늪 새 그림', '  └ ' + english('시작 전') + ' · branched off · 3스 골짜기 패턴'])
   expect(planLineage(plans, VILLAGE).map(one => [one.slug, one.isHere])).toEqual([
     [VILLAGE, true],
     [SWAMP, false],
