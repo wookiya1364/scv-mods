@@ -464,7 +464,7 @@ import {
 import type { StepBoxStep } from './model'
 import { APPLIED_LINE, LIVE_IMPORT_KEY, LIVE_ON_NOTE, applyOutcome, importPlan, isLiveRoot, liveArgv, liveRow, liveStoreDir, parseLive, storeFileOf } from './model'
 import type { LiveState } from './model'
-import { LEAD_COLOR, leadMoves, leadRows, leadSettle, leadSvg, leadView, leadWorkers } from './model'
+import { LEAD_COLOR, leadMoves, leadRows, leadSettle, leadSvg, leadView, leadWire, leadWorkers } from './model'
 import type { AskMode, BranchNow, ClearKept, CompactState, Talk, Visual, Gallery, GalleryItem, GalleryOpened, GalleryPublished, GalleryRow, GalleryShelf, GalleryWire, ReviewMode, ReviewData, ReviewWire, FoldFacts, FoldId, Folds, VersionWire, ConfirmStop, Flight, FlowEnd, FlowScene, GearRunRow, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
 
 const PANE = 'scv-dashboard'
@@ -2596,6 +2596,9 @@ const mirrorState = async ($: Api) => ({
   gearAsks: await read($, gearAsks).then(async kept => (kept.index === ((await read($, snapshot)).gearsText ?? null) ? kept.byName : {})),
   gearRecent: await read($, gearRecent),
   gearLive: [...liveRuns.keys()],
+  // After 0.35.0: this session's rows of the lead ledger — a viewer draws the same lead picture from them, with the
+  // plans, the step signals and the session list above.
+  lead: leadWire(await read($, leadLedger), (await read($, sessionsSeen)).own),
   // After 0.7.2: the question open here with what was sent for its card — a viewer shows the card, with no button.
   ...((await read($, openQuestion)) ? { question: await read($, openQuestion), cardExtra: await read($, cardExtra) } : {}),
 })
@@ -2719,6 +2722,9 @@ const takeMirror = async ($: Api, body: string) => {
   await update($, compact, () => parseCompact(state.compact))
   await update($, place, () => (state.place && typeof state.place === 'object' ? state.place : NO_PLACE))
   await update($, hostInView, () => (typeof state.inView === 'string' ? state.inView : null))
+  // the working session's lead rows (a version before 0.35.0 sends none: no lead picture here)
+  const leadThere = typeof state.lead === 'string' ? state.lead : ''
+  await update($, leadLedger, was => (was === leadThere ? was : leadThere))
   await takeControls($, state)
   // the work there moved to another plan: a plan picked here to look at is let go, so this pane follows the work
   if (mirrored.at !== 0 && hasMovedPlan(workedOn, (await viewNow($)).current?.slug ?? null)) await update($, chosen, () => null)
@@ -4362,7 +4368,7 @@ export const register: Register = on => {
     }
     // a dedicated session whose steps and passed work are all over is a finished scope: nothing writes its end row
     const leadState =
-      mirrored || !Svg
+      !Svg
         ? null
         : leadSettle(leadWorkers(leadRows(await read($, leadLedger), seenNow.own).map(row => ({ ...row, plan: leadPlanSlug(planSlugs, row.plan) }))), { stagesOf: leadStagesOf, signals: reported })
     const leadLook =

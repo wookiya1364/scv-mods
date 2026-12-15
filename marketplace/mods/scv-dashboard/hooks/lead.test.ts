@@ -610,6 +610,10 @@ test('lead T48 단계 번호 없이 맡긴 일의 상자는 하는 일을 보인
   // no plan at all: the box is named by the words, says the work is outside a plan, and repeats nothing
   const outside = read([row('launch', '1797374620', SESSION, 'a482', '-', '-', '-', '-', '묶어서 올리기')])
   expect(leadView(outside, loose(1797374700)).cards.map(card => [card.name, card.scope, card.rows])).toEqual([['에이전트 · 묶어서 올리기', '맡은 범위: 계획 밖의 일', []]])
+  // … and its end is its finish: no scope is left for the host to close, so no box says it must be given again
+  const outsideOver = read([row('launch', '1797374620', SESSION, 'a482', '-', '-', '-', '-', '묶어서 올리기'), row('end', '1797374800', SESSION, 'a482', '-', '-', '-', '-', '올렸습니다')])
+  expect([outsideOver.workers.length, outsideOver.finished.map(one => [one.agent, one.endedAt, one.note])]).toEqual([0, [['a482', 1797374800000, '묶어서 올리기']]])
+  expect(leadView(outsideOver, loose(1797374900)).done.map(one => one.head)).toEqual(['✓ 묶어서 올리기 · 3분 0초 걸림'])
 
   // a worker with step numbers is read as before: a launch under its id for other steps takes the first one's place
   const stepped = read([row('launch', '1797375383', SESSION, 'a9a7', NOTES, '2,3', '직접 써 보기', '-', 'auto'), row('launch', '1797375391', SESSION, 'a9a7', NOTES, '7', '-', '-', '빈 줄 찾기')])

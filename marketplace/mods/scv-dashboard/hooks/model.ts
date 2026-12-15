@@ -7061,6 +7061,12 @@ export const leadWorkers = (rows: readonly LeadRow[]): LeadState =>
       if (row.kind === 'stop') return put({ ...worker, status: 'stopped' })
       if (row.kind === 'end' && worker.status === 'reported') return state
       if (row.kind === 'permit' || row.kind === 'refuse') return put({ ...worker, status: 'running' })
+      // work outside a plan has no scope for the host to close: the agent's end is its finish
+      if (row.kind === 'end' && !worker.isSession && leadStepNumbers(worker.steps).length === 0 && worker.plan === '' && (worker.plans ?? []).length === 0)
+        return {
+          workers: state.workers.filter(one => one !== worker),
+          finished: [...state.finished, { agent: worker.agent, plan: worker.plan, steps: worker.steps, startedAt: worker.startedAt, endedAt: row.at, ...leadLooseFacts(worker) }],
+        }
       if (row.kind === 'end') return put({ ...worker, status: 'ended', ...(row.note !== '' && row.note !== '-' && row.note !== 'auto' ? { endNote: row.note } : {}) })
       if (row.kind === 'close')
         return {
@@ -7139,6 +7145,18 @@ export const leadFlow = (worker: LeadWorker, stages: readonly Stage[], signals: 
 
 // What the launch said the worker is to do: the host's words, else what the agent tool was told.
 const leadWords = (worker: { note?: string; told?: string }): string => worker.note ?? worker.told ?? ''
+
+// The ledger rows a viewer session is sent: the lines of these sessions, as written — another session's rows, and a
+// line that is no row, stay on this computer. The viewer reads them like a ledger of its own (leadRows).
+export const leadWire = (text: string, sessions: readonly string[]): string =>
+  text
+    .split('\n')
+    .filter(line => {
+      const cells = line.split('\t')
+
+      return cells.length >= 9 && /^\d+$/.test(cells[1] ?? '') && sessions.includes(cells[2] ?? '')
+    })
+    .join('\n')
 
 // What a scope with no step numbers keeps when it is over: its words and its other plans.
 const leadLooseFacts = (worker: LeadWorker): { note?: string; plans?: string[] } =>

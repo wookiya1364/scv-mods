@@ -16532,6 +16532,7 @@ function rowText(node: unknown): string {
 // A lead ledger as SCV core's lead.sh writes it: nine columns with a tab between, one row a line. The kit's clock
 // stands at 1 000 000 ms, so a row at 900 s is 100 s old.
 const leadLine = (kind: string, at: number, agent: string, plan: string, what = '-', note = '-', session = 'local-id') => [kind, String(at), session, agent, plan, '1-3', what, '-', note].join('\t')
+import { leadWire } from './model'
 const LEAD_AT = 'scv/journal/.lead-ledger'
 const LEAD_PLANS = () => ({
   six: plan({ title: '여섯 줄 — 글 파일을 만든다', status: 'in_progress', steps: ['[x] 첫 글 파일 만들기', '[~] 둘째 글 파일 만들기', '임시 글 파일 만들기'] }),
@@ -16602,7 +16603,14 @@ test('lead T33 모두 닫히면 에이전트 상자 없이 끝난 일만 남고,
   expect(source).not.toContain('class="way')
 })
 
-test('lead T33 거울 창에는 에이전트 그림이 없다', async ($, on) => {
+test('lead T49 거울 창도 같은 에이전트 그림을 그린다 — 작업 세션이 보낸 장부 줄로, 옛 판 작업 세션이면 그림이 없다', async ($, on) => {
+  // pure: what is sent — this session's rows only, as written
+  const text = `${[...LEAD_RUNNING, leadLine('launch', 902, 'w-other', 'six', '-', '-', 'another-session'), 'not a row'].join('\n')}\n`
+  expect(leadWire(text, ['local-id'])).toBe(LEAD_RUNNING.join('\n'))
+  expect(leadWire(text, [])).toBe('')
+  expect(leadWire('', ['local-id'])).toBe('')
+
+  // the viewer's own project has a ledger too: it is drawn until the session mirrors another
   const kit = engine(on, LEAD_PLANS())
   kit.extra[LEAD_AT] = `${LEAD_RUNNING.join('\n')}\n`
   kit.proc.stdout = JSON.stringify({ sessionId: 'local-id', bridgeSessionId: 'session_viewer' })
@@ -16610,9 +16618,23 @@ test('lead T33 거울 창에는 에이전트 그림이 없다', async ($, on) =>
   expect((await leadPicture($))?.alt).toBe('에이전트 그림 — 에이전트 2명')
 
   await $.command.run({ command: 'scv-mirror', args: 'session_host' } as never)
-  const hostPlan = { slug: 'p', isArchived: false, ...plan({ title: '작업 세션 계획', status: 'in_progress', steps: ['[x] a', '[~] b', 'c'] }) }
-  await $.session.receive({ origin: { kind: 'peer' }, text: envelope(mirrorText({ kind: 'state', body: JSON.stringify({ snapshot: { plans: [hostPlan], cwd: '/host', root: '/host' } }) })) })
+  const shot = { plans: Object.entries(LEAD_PLANS()).map(([slug, one]) => ({ slug, isArchived: false, ...one })), cwd: '/host', root: '/host' }
+  // a working session of a version before this sends no rows: no picture, and never the viewer's own
+  await hostSends($, { snapshot: shot })
   expect(await drawnText($)).toContain('거울: session_host')
+  expect(await leadPicture($)).toBe(null)
+
+  // the working session's rows: its one agent, drawn as its own pane draws it
+  const there = `${[leadLine('launch', 900, 'w-cards', 'cards', '-', '-', 'host-id'), leadLine('forward', 990, 'w-cards', 'cards', 'add', '카드 한 장 더', 'host-id')].join('\n')}\n`
+  await hostSends($, { snapshot: shot, sessionsSeen: { own: ['host-id'], known: [] }, lead: leadWire(there, ['host-id']) })
+  const mirrored = await leadPicture($)
+  expect(mirrored?.alt).toBe('에이전트 그림 — 에이전트 1명')
+  for (const part of ['호스트 세션', '에이전트 · 색 카드', '카드 한 장 더', '추가 전달']) expect(mirrored?.source ?? '').toContain(part)
+  expect(mirrored?.source ?? '').not.toContain('에이전트 · 여섯 줄')
+  expect(await drawnText($)).toContain('지휘 세션')
+
+  // the rows are gone there: the picture goes here too
+  await hostSends($, { snapshot: shot, sessionsSeen: { own: ['host-id'], known: [] }, lead: '' })
   expect(await leadPicture($)).toBe(null)
 })
 
