@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { LEAD_COLOR, LEAD_DONE_MAX, leadFlow, leadHaltedLines, leadLines, leadMoves, leadRows, leadStepName, leadStepNumbers, leadSvg, leadView, leadWorkers } from './model'
+import { LEAD_COLOR, LEAD_DONE_MAX, leadFlow, leadLines, leadMoves, leadRows, leadStepName, leadStepNumbers, leadSvg, leadView, leadWorkers } from './model'
 import type { LeadWorker } from './model'
 import { PACKS, toLang } from './lang'
 import type { Stage, StepSignal } from '../types'
@@ -96,19 +96,83 @@ test('lead T30 넘긴 일의 끝 줄은 그 종류의 가장 오래 열린 전�
   expect(stateOf(2, [finish('delete', '1797314040')]).workers[0]?.forwards).toEqual([])
   expect(stateOf(8).workers.map(one => one.status)).toEqual(['running', 'reported'])
   expect(stateOf(7, [row('stop', '1797314050', SESSION, SIX, SIX_PLAN, '1-3', '-', '-', 'rm')]).workers[0]?.status).toBe('stopped')
-  // the agent ended with no report (core's end hook wrote the row): no box any more, one finished line — so three agents
-  // launched one after another on the same steps show one box, not three; after a report it stays reported
+  // the agent ended with no report (core's end hook wrote the row): its scope is not over, so it keeps its box, at
+  // rest — never a finished (✓) line; after a report it stays reported
   const ended = row('end', '1797314050', SESSION, SIX, SIX_PLAN, '1-3', '-', '-', 'auto')
-  expect(stateOf(7, [ended]).workers.map(one => one.agent)).toEqual([COLOR])
-  // … and never a finished (✓) line: the scope is not over. It is counted as halted, one line per scope
+  expect(stateOf(7, [ended]).workers.map(one => [one.agent, one.status])).toEqual([
+    [SIX, 'ended'],
+    [COLOR, 'running'],
+  ])
   expect(stateOf(7, [ended]).finished).toEqual([])
-  expect(stateOf(7, [ended]).halted.map(one => [one.agent, one.plan, one.steps])).toEqual([[SIX, SIX_PLAN, '1-3']])
-  const twice = { agent: 'x', plan: SIX_PLAN, steps: '4,6', startedAt: 0, endedAt: 1 }
-  expect(leadHaltedLines([twice, { ...twice, agent: 'y' }], { titleOf: () => '늪' })).toEqual(['늪 · 4,6단계 — 에이전트가 2번 끝내지 못하고 멈춤 (아직 안 끝남)'])
   expect(stateOf(8, [row('end', '1797314070', SESSION, COLOR, COLOR_PLAN, '1-3', '-', '-', 'auto')]).workers[1]?.status).toBe('reported')
   expect(leadStepNumbers('1-3')).toEqual([1, 2, 3])
   expect(leadStepNumbers('4, 5,7')).toEqual([4, 5, 7])
   expect(leadStepNumbers('')).toEqual([])
+})
+
+// three agents were launched one after another for the same steps of one plan and each ended with no report (a real
+// ledger of another project, its plan renamed): one scope is one box — the last agent's — and it counts the tries
+const SWAMP = '20261215-tester-swamp'
+const SWAMP_ROWS = [
+  row('launch', '1797332002', SESSION, 'agent1', SWAMP, '4-6', '-', '-', 'auto'),
+  row('launch', '1797332014', SESSION, 'agent1', SWAMP, '4-6', '-', '-', '-'),
+  row('end', '1797334189', SESSION, 'agent1', SWAMP, '4-6', '-', '-', 'auto'),
+  row('launch', '1797334970', SESSION, 'agent2', SWAMP, '4,6', '-', '-', 'auto'),
+  row('end', '1797335105', SESSION, 'agent2', SWAMP, '4,6', '-', '-', 'auto'),
+  row('launch', '1797335185', SESSION, 'agent3', SWAMP, '4,6', '-', '-', 'auto'),
+]
+const SWAMP_END = row('end', '1797335307', SESSION, 'agent3', SWAMP, '4,6', '-', '-', 'auto')
+const swamp = (more: string[] = []) => leadWorkers(leadRows(`${[...SWAMP_ROWS, ...more].join('\n')}\n`, [SESSION]))
+const swampFacts = {
+  now: 1797335400_000,
+  titleOf: () => '늪 — 그림을 다시 그린다',
+  stagesOf: () => ['계획을 쓴다', '기준을 정한다', '글을 쓴다', '배경을 받는다', '배경을 넣는다', '컷을 받는다'].map((name, i) => stage(name, i < 3 ? 'done' : i === 3 ? 'doing' : 'waiting')),
+  signals: [],
+}
+
+test('lead T30 끝내지 못하고 끝난 에이전트는 상자로 남는다 — 같은 단계를 다시 맡기면 상자 하나에 몇 번째인지 센다', () => {
+  // the third agent is at work: one box (not three), nothing finished, and it knows it is the third try
+  expect(swamp().workers.map(one => [one.agent, one.steps, one.status, one.tries])).toEqual([['agent3', '4,6', 'running', 3]])
+  expect(swamp().finished).toEqual([])
+  const atWork = leadView(swamp(), swampFacts)
+  expect(atWork.host).toBe('에이전트 1명에게 단계를 맡김')
+  expect(atWork.cards.map(card => [card.time, card.isBusy, card.foot])).toEqual([['3분째', true, '받은 전달 0개 · 멈춘 적 없음']])
+  expect(atWork.cards[0]?.rows.map(one => [one.step, one.label])).toEqual([
+    [4, '하는 중'],
+    [6, '대기'],
+  ])
+
+  // it ended too: the box stays, at rest — the steps it left wait, nothing blinks, nothing is a finished (✓) line
+  const view = leadView(swamp([SWAMP_END]), swampFacts)
+  expect(view.host).toBe('지금 도는 에이전트 없음')
+  expect(view.cards.map(card => [card.name, card.time, card.scope, card.isBusy, card.link.text, card.foot])).toEqual([
+    ['늪의 에이전트', '끝내지 못함', '맡은 범위: 4,6단계', false, '전달 0개', '3번째 시도 · 다시 맡겨야 함 · 끝 보고 없이 끝남'],
+  ])
+  expect(view.cards[0]?.rows.map(one => [one.step, one.label])).toEqual([
+    [4, '대기'],
+    [6, '대기'],
+  ])
+  expect(view.done).toEqual([])
+  expect(leadMoves(view)).toBe(false)
+  const { source } = leadSvg(view, 400)
+  expect(source).not.toContain('rw am blink')
+  expect(source).not.toContain('class="dot beat"')
+  expect(source).not.toContain('✓')
+  // in English no Korean is left in the box's own words
+  const english = leadView(swamp([SWAMP_END]), { ...swampFacts, say: toLang(PACKS.english ?? null) })
+  expect([english.host, english.cards[0]?.time, english.cards[0]?.link.text, english.cards[0]?.foot].join(' ')).not.toMatch(/[가-힣]/)
+
+  // the end row may carry what the agent said last: the box says it. Another plan's ended agent keeps its own box
+  const said = leadView(swamp([row('end', '1797335307', SESSION, 'agent3', SWAMP, '4,6', '-', '-', '앱 조작이 끊겨 그림을 못 받음')]), swampFacts)
+  expect(said.cards[0]?.foot).toBe('3번째 시도 · 다시 맡겨야 함 · 에이전트의 마지막 말: 앱 조작이 끊겨 그림을 못 받음')
+  // a foot too long for one line takes a second one, and the box is that much higher
+  expect(leadSvg(said, 400).height).toBe(leadSvg(view, 400).height + 15)
+  const other = swamp([SWAMP_END, row('launch', '1797335310', SESSION, 'agent4', SIX_PLAN, '4-6', '-', '-', '-'), row('launch', '1797335320', SESSION, 'agent5', SWAMP, '1-3', '-', '-', '-')])
+  expect(other.workers.map(one => [one.agent, one.status, one.tries])).toEqual([
+    ['agent3', 'ended', 3],
+    ['agent4', 'running', undefined],
+    ['agent5', 'running', undefined],
+  ])
 })
 
 // ── T31: a worker's flow ────────────────────────────────────────────────────────
@@ -239,8 +303,8 @@ test('lead T32 열린 전달이 없으면 움직이는 점이 없고, 끝난 에
 })
 
 test('lead T32 에이전트도 끝난 일도 없으면 빈 값이고, 끝난 일은 가장 새 것부터 정해진 수만 보인다', () => {
-  expect(leadSvg(leadView({ workers: [], finished: [], halted: [] }, facts(0)), 400)).toEqual({ source: '', width: 0, height: 0 })
-  const many = { workers: [], halted: [], finished: Array.from({ length: LEAD_DONE_MAX + 2 }, (_, i) => ({ agent: `a${i}`, plan: SIX_PLAN, steps: `${i + 1}`, startedAt: 0, endedAt: 60_000 })) }
+  expect(leadSvg(leadView({ workers: [], finished: [] }, facts(0)), 400)).toEqual({ source: '', width: 0, height: 0 })
+  const many = { workers: [], finished: Array.from({ length: LEAD_DONE_MAX + 2 }, (_, i) => ({ agent: `a${i}`, plan: SIX_PLAN, steps: `${i + 1}`, startedAt: 0, endedAt: 60_000 })) }
   const view = leadView(many, facts(100))
   expect(view.done).toHaveLength(LEAD_DONE_MAX)
   expect(view.done[0]?.head).toBe(`✓ 여섯 줄 ${LEAD_DONE_MAX + 2}단계 · 1분 0초 걸림`)
