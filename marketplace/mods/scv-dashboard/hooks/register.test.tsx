@@ -16575,6 +16575,17 @@ test('lead T33 에이전트가 도는 동안 그림이 보인다 — 넘긴 말�
   expect(drawn).toContain('에이전트 2명')
 })
 
+test('lead T38 지휘 그림이 있으면 아래 에이전트 칸은 없다 — 같은 에이전트를 두 번 보이지 않는다', async ($, on) => {
+  const kit = engine(on, LEAD_PLANS())
+  agentEngine(on)
+  kit.extra[LEAD_AT] = `${LEAD_RUNNING.join('\n')}\n`
+  await start($)
+  await spawn($, 'A')
+  const drawn = await drawnText($)
+  expect(drawn).toContain('지휘 세션')
+  expect(drawn).not.toContain('서브에이전트 1개')
+})
+
 test('lead T33 모두 닫히면 에이전트 상자 없이 끝난 일만 남고, 그림은 움직이지 않는다', async ($, on) => {
   const kit = engine(on, LEAD_PLANS())
   kit.extra[LEAD_AT] = `${[...LEAD_RUNNING, leadLine('close', 960, 'w-cards', 'cards'), leadLine('close', 995, 'w-six', 'six')].join('\n')}\n`
