@@ -34,6 +34,8 @@ export type Plan = {
   pausedBy: string
   resumeAt: string
   returnTo: string
+  // A plan that came out of another plan which did not stop: that plan. '' when absent.
+  cameFrom?: string
   // When and why it was set aside, from its newest 보류 entry: the day as 'MM-DD' and the reason. '' when absent.
   pausedOn?: string
   pausedWhy?: string
@@ -294,6 +296,8 @@ declare module 'claude-code' {
       'host-in-view': string | null
       // This session's ids and the sessions the host knows: what tells its step signals from another session's.
       'sessions-seen': { own: string[]; known: { id: string; name: string | null }[] }
+      // The end of the project's lead ledger (scv/journal/.lead-ledger): the workers a lead session runs. '' with none.
+      'lead-ledger': string
       expanded: Expanded
       runs: TestRun[]
       jobs: JobBoard

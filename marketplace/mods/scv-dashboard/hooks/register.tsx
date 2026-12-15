@@ -165,6 +165,10 @@ import {
   statusWords,
   titleOf,
   returnLine,
+  originLine,
+  planLineage,
+  lineageText,
+  leadPlanSlug,
   suggestNext,
   summarizeAway,
   usageAlerts,
@@ -460,6 +464,7 @@ import {
 import type { StepBoxStep } from './model'
 import { APPLIED_LINE, LIVE_IMPORT_KEY, LIVE_ON_NOTE, applyOutcome, importPlan, isLiveRoot, liveArgv, liveRow, liveStoreDir, parseLive, storeFileOf } from './model'
 import type { LiveState } from './model'
+import { LEAD_COLOR, leadMoves, leadRows, leadSettle, leadSvg, leadView, leadWire, leadWorkers } from './model'
 import type { AskMode, BranchNow, ClearKept, CompactState, Talk, Visual, Gallery, GalleryItem, GalleryOpened, GalleryPublished, GalleryRow, GalleryShelf, GalleryWire, ReviewMode, ReviewData, ReviewWire, FoldFacts, FoldId, Folds, VersionWire, ConfirmStop, Flight, FlowEnd, FlowScene, GearRunRow, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
 
 const PANE = 'scv-dashboard'
@@ -482,6 +487,11 @@ const ownIds: string[] = []
 type SessionsSeen = { own: string[]; known: KnownSession[] }
 const sessionsSeen = atom({ plugin: 'scv-dashboard', key: 'sessions-seen' } as const, { own: [], known: [] } as SessionsSeen)
 const KNOWN_GAP_MS = 30_000
+// The lead ledger's text (scv/journal/.lead-ledger, written by SCV core's lead.sh): which workers a lead session
+// started, what it passed to which of them, and which are over. Read at every refresh; '' where there is none.
+const leadLedger = atom({ plugin: 'scv-dashboard', key: 'lead-ledger' } as const, '' as string)
+// Only the ledger's end is kept: the rows of the workers at work now are its newest ones.
+const LEAD_LEDGER_KEEP = 65_536
 const knownRead = { at: 0, list: [] as KnownSession[] }
 const expanded = atom({ plugin: 'scv-dashboard', key: 'expanded' } as const, { steps: false, tests: false, blocks: true } as Expanded)
 const runs = atom({ plugin: 'scv-dashboard', key: 'runs' } as const, [])
@@ -1479,7 +1489,8 @@ const viewNow = async ($: Api) => {
   const plans = withWorkStatus(parsed, reported)
   const seen = await read($, sessionsSeen)
   // a plan made after the last signal and not reported yet stands for the work until its first signal comes
-  const signalled = currentPlanOf(plans, ownSignals(reported, seen.own))
+  // a plan that came out of the plan being worked on (came_from) hangs under it: it does not take its place
+  const signalled = currentPlanOf(plans, ownSignals(reported, seen.own), true)
   const current = freshPlanOf(plans, signalled, reported, await $.clock.now()) ?? signalled
   const slug = viewSlugOf({ chosen: await read($, chosen), hostInView: await read($, hostInView), current: current?.slug ?? null })
 
@@ -1918,6 +1929,14 @@ const setFold = async ($: Api, id: FoldId, isFolded?: boolean): Promise<Folds> =
   return next
 }
 
+// Reads the project's lead ledger (its end, from a whole row on) into the pane's state; written only when it changed,
+// so a pane with no lead session never redraws for it.
+const loadLead = async ($: Api, cwd: string) => {
+  const whole = String(await $.fs.read(`${cwd ? `${cwd}/` : ''}scv/journal/.lead-ledger`).catch(() => ''))
+  const text = whole.length > LEAD_LEDGER_KEEP ? whole.slice(whole.indexOf('\n', whole.length - LEAD_LEDGER_KEEP) + 1) : whole
+  await update($, leadLedger, was => (was === text ? was : text))
+}
+
 const refresh = async ($: Api) => {
   const at = await $.clock.now()
   // The agent card lets go of the agents that ended a while ago (only when one leaves is the list written).
@@ -1960,6 +1979,7 @@ const refresh = async ($: Api) => {
   await syncLight($, current, next, gen)
   await update($, now, () => at)
   await loadSignals($, next.cwd)
+  await loadLead($, next.cwd)
   await readPlace($, root)
   await checkUsage($, at)
   const plan = await planInView($)
@@ -2576,6 +2596,9 @@ const mirrorState = async ($: Api) => ({
   gearAsks: await read($, gearAsks).then(async kept => (kept.index === ((await read($, snapshot)).gearsText ?? null) ? kept.byName : {})),
   gearRecent: await read($, gearRecent),
   gearLive: [...liveRuns.keys()],
+  // After 0.35.0: this session's rows of the lead ledger — a viewer draws the same lead picture from them, with the
+  // plans, the step signals and the session list above.
+  lead: leadWire(await read($, leadLedger), (await read($, sessionsSeen)).own),
   // After 0.7.2: the question open here with what was sent for its card — a viewer shows the card, with no button.
   ...((await read($, openQuestion)) ? { question: await read($, openQuestion), cardExtra: await read($, cardExtra) } : {}),
 })
@@ -2699,6 +2722,9 @@ const takeMirror = async ($: Api, body: string) => {
   await update($, compact, () => parseCompact(state.compact))
   await update($, place, () => (state.place && typeof state.place === 'object' ? state.place : NO_PLACE))
   await update($, hostInView, () => (typeof state.inView === 'string' ? state.inView : null))
+  // the working session's lead rows (a version before 0.35.0 sends none: no lead picture here)
+  const leadThere = typeof state.lead === 'string' ? state.lead : ''
+  await update($, leadLedger, was => (was === leadThere ? was : leadThere))
   await takeControls($, state)
   // the work there moved to another plan: a plan picked here to look at is let go, so this pane follows the work
   if (mirrored.at !== 0 && hasMovedPlan(workedOn, (await viewNow($)).current?.slug ?? null)) await update($, chosen, () => null)
@@ -4330,6 +4356,59 @@ export const register: Register = on => {
     // How many lines of the pane are in view (0: the surface does not say): a wheel box takes half of them.
     const paneRows = (e.props as { scroll?: { bodyRows?: number } } | undefined)?.scroll?.bodyRows ?? 0
 
+    // The lead picture, in the working session's own pane, over the agent card: the workers this session's lead
+    // ledger names — what the host passed to which worker, each worker's steps as a flow, the scopes that are over.
+    // Nothing is drawn without a ledger row of this session, where no picture can be drawn, or in a viewer's pane.
+    // a row written before its plan's folder existed names the plan without the date and the author
+    const planSlugs = plans.map(one => one.slug)
+    const leadStagesOf = (slug: string) => {
+      const one = plans.find(each => each.slug === slug)
+
+      return one ? deriveStages(mergeMarks(one, reported)).stages : []
+    }
+    // a dedicated session whose steps and passed work are all over is a finished scope: nothing writes its end row
+    const leadState =
+      !Svg
+        ? null
+        : leadSettle(leadWorkers(leadRows(await read($, leadLedger), seenNow.own).map(row => ({ ...row, plan: leadPlanSlug(planSlugs, row.plan) }))), { stagesOf: leadStagesOf, signals: reported })
+    const leadLook =
+      leadState && (leadState.workers.length > 0 || leadState.finished.length > 0)
+        ? leadView(leadState, {
+            now: at,
+            titleOf: slug => titleOf(plans, slug),
+            stagesOf: leadStagesOf,
+            signals: reported,
+            say,
+          })
+        : null
+    const leadDrawn = leadLook ? leadSvg(leadLook, pxOfCells(flowRoom)) : null
+    // how many workers are at work and how many scopes are over: the card's top line, and the picture's other words.
+    // An agent that ended before its scope was over is not at work: it is not counted, and its box in the picture says so.
+    const leadAtWork = leadState ? leadState.workers.filter(one => one.status !== 'ended' && !one.isSession).length : 0
+    const leadSessions = leadState ? leadState.workers.filter(one => one.status !== 'ended' && one.isSession).length : 0
+    const leadCounts = leadState ? [leadAtWork > 0 ? `에이전트 ${leadAtWork}명` : '', leadSessions > 0 ? `전용 세션 ${leadSessions}개` : '', leadState.finished.length > 0 ? `끝난 일 ${leadState.finished.length}개` : ''].filter(Boolean).join(' · ') : ''
+    const leadCardEl =
+      Svg && leadLook && leadDrawn && leadDrawn.source !== '' && leadDrawn.source.length <= WHEEL_SOURCE_LIMIT
+        ? card(
+            <Box key="lead-card" flexDirection="column">
+              <Box flexDirection="row" gap={1}>
+                <Text bold color={LEAD_COLOR.passed}>
+                  지휘 세션
+                </Text>
+                <Text dimColor>{leadCounts}</Text>
+              </Box>
+              <Svg
+                source={leadDrawn.source}
+                alt={`에이전트 그림 — ${leadCounts}`}
+                width={leadDrawn.width}
+                height={leadDrawn.height}
+                {...(leadMoves(leadLook) ? { isInteractive: true } : {})}
+              />
+            </Box>,
+            LEAD_COLOR.passed,
+          )
+        : null
+
     // 대화로 · Claude 에게 시키기: the gear's command into the prompt box — sent, Claude asks for the values the
     // gear needs and runs it.
     const useGear = (name: string) => handToChat($, name, 'card')
@@ -5528,7 +5607,8 @@ export const register: Register = on => {
           {turnCardEl}
           <Text bold>SCV 대시보드</Text>
           {topCards(sections)}
-          {agentCardEl}
+          {leadCardEl}
+          {leadCardEl ? null : agentCardEl}
           <Text dimColor>이 폴더에 진행 중인 SCV 계획이 없습니다. /scv:promote 로 계획을 만들면 여기에 보입니다.</Text>
           <Text dimColor>{`확인한 곳: ${shot.cwd || '(작업 폴더 모름)'}/scv/promote`}</Text>
           {galleryCard()}
@@ -5568,6 +5648,8 @@ export const register: Register = on => {
     // This session's plan: its own signals choose it; what the project's other sessions work on goes under the band.
     const barNow = nowBarOf(currentNow, plan.slug, at, zone)
     const othersNow = otherRows(othersAtWork(plans, reported, seenNow.own, seenNow.known, at), at, zone)
+    // The plan on screen with the plans it came out of and the plans that came out of it, oldest first.
+    const lineageNow = planLineage(plans, plan.slug)
     const splitNow = addedSplitOf(shot.plans.find(file => file.slug === plan.slug)?.planText ?? '', stages.length)
     // What the blocked-work card lists: the question shown as the card of the person's turn is not repeated there.
     const shownBlocks = withoutAsked(blocks, turnCard !== null)
@@ -6134,7 +6216,8 @@ export const register: Register = on => {
         {mirrorLine}
         {order[0] === 'card' ? turnCardEl : null}
         {topCards(sections)}
-        {agentCardEl}
+        {leadCardEl}
+        {leadCardEl ? null : agentCardEl}
         {reviewCard()}
         {reviewNoneLine ? <Text key="review-none" dimColor>{reviewNoneLine}</Text> : null}
         {foldsNow.plan ? blocksEl : null}
@@ -6161,6 +6244,16 @@ export const register: Register = on => {
               <Text key={`other-${row.key}`} dimColor>{row.head}</Text>,
               ...(row.line ? [<Text key={`other-${row.key}-line`} dimColor>{`  ${row.line}`}</Text>] : []),
             ])}
+          </Box>
+        ) : null}
+        {lineageNow.length > 0 ? (
+          <Box key="plan-lineage" flexDirection="column" paddingX={1}>
+            <Text dimColor>계획 관계</Text>
+            {lineageNow.map(row => (
+              <Button key={`lineage-${row.slug}`} plain onPress={goPlan({ plan: row.slug, step: null })}>
+                {row.isHere ? <Text bold>{lineageText(row)}</Text> : <Text dimColor>{lineageText(row)}</Text>}
+              </Button>
+            ))}
           </Box>
         ) : null}
         {plans.length > 1 && Select ? (
@@ -6403,6 +6496,7 @@ export const register: Register = on => {
           'more',
           <Box key="more-fold" flexDirection="column">
         {returnLine(plan, plans) ? <Text dimColor>{returnLine(plan, plans)}</Text> : null}
+        {originLine(plan, plans) ? <Text dimColor>{originLine(plan, plans)}</Text> : null}
         {plan.history.length > 0 ? (
           <Box flexDirection="column">
             <Text dimColor>{`변경 이력 (최근 ${Math.min(3, plan.history.length)} / ${plan.history.length})`}</Text>

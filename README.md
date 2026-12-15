@@ -42,11 +42,13 @@ The project is the nearest folder at or above the session's folder that holds `s
 - two jobs running at once: under the step they were split at, two columns (branch · original) with each job's steps; after the join, what changed and what to redo
 - one plan set aside for another: under the step that waits, the plan done first with its steps; on that plan, where it came from and where the work returns — each a button that shows the other plan
 - press a step — in the flow or in a column — to see what it does, what was done during it, and its evidence (pictures, videos, pages to open); a picture opens full size
+- plans that came out of one another, as rows over the plan picker: the first plan on top, each later one under the plan it came out of, with its state in front (set aside, in progress, not started, done) — press a row to go to that plan; the plan you were on stays the current plan while a plan that came out of it is worked on
 - a plan picker when there are several plans: the plan being worked on first, then in progress, in testing, on hold, planned only — each with its state in words
 
 **The work**
 
 - what Claude is doing now: the step, the tool and its file or command, elapsed time, the task list
+- the lead picture, when this session passes the plan's steps to background agents (SCV 0.124.0): your message → the host session → one box per agent or dedicated session, each with its steps (the one in progress blinks yellow, finished ones are green), and what the host passed on to an agent (add · change · delete) in purple; side by side in a wide pane, one under another in a narrow one; the same agent written under two names is one box; ended work folds into a "finished" row. While this picture is drawn, the subagent card below is not
 - the subagents, as a card over the step flow, one value to a line: name and elapsed time, the plan step it started in (an estimate), type · model · background · resumed, the tool in use; an ended one stays about a minute with how it ended
 - background work, with the last line of its log
 - test results per `TESTS.md` scenario, kept per project so a new session still shows them

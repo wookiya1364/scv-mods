@@ -167,6 +167,7 @@ export const parsePlan = (file: PlanFile): Plan => withRedo({
   pausedBy: frontmatter(file.planText, 'paused_by') ?? '',
   resumeAt: frontmatter(file.planText, 'resume_at') ?? '',
   returnTo: frontmatter(file.planText, 'return_to') ?? '',
+  cameFrom: frontmatter(file.planText, 'came_from') ?? '',
   pausedOn: pauseNoteOf(file.planText).day,
   pausedWhy: pauseNoteOf(file.planText).why,
   splitWith: frontmatter(file.planText, 'split_with') ?? '',
@@ -246,6 +247,48 @@ export const titleOf = (plans: readonly Plan[], slug: string) => plans.find(plan
 // The line under the status for a plan made for another plan's detour: where the work goes when it ends.
 export const returnLine = (plan: Plan, plans: readonly Plan[]) =>
   plan.returnTo ? `끝나면 돌아갈 계획: ${titleOf(plans, plan.returnTo)}` : ''
+
+// The line under the status for a plan that came out of another plan which did not stop: where it came from.
+export const originLine = (plan: Plan, plans: readonly Plan[]) => (plan.cameFrom ? `나온 곳: ${titleOf(plans, plan.cameFrom)}` : '')
+
+// The plan a plan hangs under: the plan it came out of (which goes on), else the plan it goes back to (which waits).
+const parentOf = (plan: Plan) => plan.cameFrom || plan.returnTo || ''
+
+// The open plans that came out of a plan while it went on, in the list's order.
+export const offshootsOf = (plans: readonly Plan[], slug: string): Plan[] => plans.filter(plan => !plan.isArchived && plan.cameFrom === slug)
+
+// A plan's family as rows, the oldest plan first: the plans it came out of, itself, and the plans that came out of
+// it, each one step deeper than the plan it hangs under. link — how a row hangs under the row above it: offshoot
+// (the plan above goes on), detour (the plan above waits), root (nothing above). Empty when the plan stands alone.
+export type LineageRow = { slug: string; title: string; depth: number; status: string; link: 'root' | 'offshoot' | 'detour'; isHere: boolean }
+
+const LINEAGE_DEPTH_MAX = 8
+
+export const planLineage = (plans: readonly Plan[], slug: string): LineageRow[] => {
+  const find = (name: string) => plans.find(plan => plan.slug === name)
+  const here = find(slug)
+  if (!here) return []
+  const up = (plan: Plan, seen: readonly string[]): Plan => {
+    const above = find(parentOf(plan))
+
+    return above && !seen.includes(above.slug) && seen.length < LINEAGE_DEPTH_MAX ? up(above, [...seen, above.slug]) : plan
+  }
+  const down = (plan: Plan, depth: number, seen: readonly string[]): LineageRow[] => [
+    { slug: plan.slug, title: plan.title, depth, status: plan.status, link: depth === 0 ? 'root' : plan.cameFrom ? 'offshoot' : 'detour', isHere: plan.slug === slug },
+    ...(depth < LINEAGE_DEPTH_MAX ? plans.filter(one => parentOf(one) === plan.slug && !seen.includes(one.slug)).flatMap(one => down(one, depth + 1, [...seen, one.slug])) : []),
+  ]
+  const top = up(here, [here.slug])
+  const rows = down(top, 0, [top.slug])
+
+  return rows.length > 1 ? rows : []
+}
+
+// A family row as the pane writes it: what the plan is doing, then its name — a long name is cut at its end, and the
+// state is what the row is read for; a plan that came out of a plan which goes on says so.
+export const LINEAGE_STATUS: Record<string, string> = { paused: '멈춰 둠', in_progress: '하는 중', testing: '하는 중', planned: '시작 전', archived: '끝남', done: '끝남' }
+
+export const lineageText = (row: LineageRow) =>
+  `${'  '.repeat(Math.max(0, row.depth - 1))}${row.depth > 0 ? '└ ' : ''}${LINEAGE_STATUS[row.status] ?? row.status}${row.link === 'offshoot' ? ' · 갈라져 나옴' : ''} · ${row.title}`
 
 // Plans by status; archived ones the most recently archived first (a plan with no record date last), then by name.
 export const parsePlans = (files: readonly PlanFile[]): Plan[] =>
@@ -1305,13 +1348,24 @@ export type CurrentPlan = { slug: string; title: string; step: number; at: numbe
 
 const newestOf = (signals: readonly StepSignal[]): StepSignal | null => signals.reduce<StepSignal | null>((best, one) => (best === null || one.at >= best.at ? one : best), null)
 
-export const currentPlanOf = (plans: readonly Plan[], signals: readonly StepSignal[]): CurrentPlan | null => {
-  const open = plans.filter(plan => !plan.isArchived && (plan.status === 'in_progress' || plan.status === 'testing' || plan.status === 'planned'))
-  const newest = newestOf(signals.filter(signal => open.some(plan => plan.slug === signal.plan)))
-  if (!newest) return null
-  const started = newestOf(signals.filter(signal => signal.plan === newest.plan && signal.state === 'doing'))
+// isTrunk: a plan that came out of an open plan (came_from) does not take its place — the plan it came out of stays
+// the one being worked on, and the newer plan hangs under it. That plan's own newest signal gives the step and the
+// time; when it has none here (another session reports its steps), the step is 0 and the time is the newer plan's.
+const trunkOf = (open: readonly Plan[], slug: string, seen: readonly string[] = []): string => {
+  const from = open.find(plan => plan.slug === slug)?.cameFrom ?? ''
 
-  return { slug: newest.plan, title: titleOf(open, newest.plan), step: (started ?? newest).step, at: newest.at }
+  return from !== '' && !seen.includes(from) && open.some(plan => plan.slug === from) ? trunkOf(open, from, [...seen, slug]) : slug
+}
+
+export const currentPlanOf = (plans: readonly Plan[], signals: readonly StepSignal[], isTrunk = false): CurrentPlan | null => {
+  const open = plans.filter(plan => !plan.isArchived && (plan.status === 'in_progress' || plan.status === 'testing' || plan.status === 'planned'))
+  const newestOpen = newestOf(signals.filter(signal => open.some(plan => plan.slug === signal.plan)))
+  if (!newestOpen) return null
+  const slug = isTrunk ? trunkOf(open, newestOpen.plan) : newestOpen.plan
+  const newest = newestOf(signals.filter(signal => signal.plan === slug)) ?? newestOpen
+  const started = newestOf(signals.filter(signal => signal.plan === slug && signal.state === 'doing'))
+
+  return { slug, title: titleOf(open, slug), step: newest.plan === slug ? (started ?? newest).step : 0, at: newest.at }
 }
 
 // The signals this session reported: those whose `by` is one of its ids (a session's id changes when its conversation
@@ -6884,4 +6938,697 @@ export const reviewBoxSource = (painted: string, opts: { top: number | null; wid
   const source = painted.includes('<style>') ? painted.replace('<style>', `<style>${rules}`) : `${open}<style>${rules}</style>${painted.slice(open.length)}`
 
   return { source, height: opts.room }
+}
+
+// ── the lead picture: the workers a lead session runs, read from the lead ledger and drawn as one picture ──
+//
+// A lead session takes the person's words and passes the plan's steps to workers (subagents) that run behind it.
+// SCV core's lead.sh writes what happened to the lead ledger (scv/journal/.lead-ledger): one row a line, nine
+// columns with a tab between — kind, time (seconds), session, worker, plan, steps, what, evidence, note; '-' is an
+// empty column. The picture says what a tool line cannot: which words the host passed to which worker, what each
+// worker's steps are and where it stands in them, and which scopes are over.
+
+export type LeadRow = { kind: string; at: number; session: string; agent: string; plan: string; steps: string; what: string; evidence: string; note: string }
+
+// The ledger's rows of these sessions, in the order written; the time in milliseconds. A line that is not a row
+// (too few columns, no time) is left out. With no session named nothing is read: another session's workers are
+// never shown as this one's.
+export const leadRows = (text: string, sessions: readonly string[]): LeadRow[] =>
+  text
+    .split('\n')
+    .map(line => line.split('\t'))
+    .filter(cells => cells.length >= 9 && /^\d+$/.test(cells[1] ?? '') && sessions.includes(cells[2] ?? ''))
+    .map(cells => {
+      const cell = (value: string | undefined) => (value === undefined || value === '-' ? '' : value)
+
+      return { kind: cell(cells[0]), at: Number(cells[1]) * 1000, session: cell(cells[2]), agent: cell(cells[3]), plan: cell(cells[4]), steps: cell(cells[5]), what: cell(cells[6]), evidence: cell(cells[7]), note: cell(cells.slice(8).join('\t')) }
+    })
+
+// What the host passes to a worker at work: something more (add), something else (change), something to take out.
+export type LeadKind = 'add' | 'change' | 'delete'
+const LEAD_KINDS: readonly string[] = ['add', 'change', 'delete']
+// doneAt: when the worker said that passed work was over (the ledger's finish row); null while it is open.
+export type LeadForward = { kind: LeadKind; at: number; note: string; doneAt: number | null }
+// status: running — at work; reported — it said its steps are over and the host has not closed it yet; stopped —
+// it stopped before something that needs the person's yes; ended — the agent ended with no report (the ledger's end
+// row, written by core's hook when a subagent stops): its scope is not over, so it keeps its box — the same box, at
+// rest — until an agent is launched for those steps again or the host closes it. It is never a finished scope.
+// tries: how many agents were given this scope, this one included (set from the second on). endNote: what the agent
+// said last, when the end row carries it. isSession: the scope was given to a dedicated session, not to an agent
+// that runs behind this one (the launch row's note is 'session') — the same box, named as a session. note: what the
+// launch row said the worker is to do (the host's words), when it says so. aliases: the other ids the ledger names
+// this worker by. told: what the agent tool was told the agent is to do (core's hook writes it into the launch row's
+// what column) — the box's words when the host wrote none. plans: the other plans of a worker that was given work
+// with no step numbers across several plans (one agent, one box).
+export type LeadWorker = {
+  agent: string
+  plan: string
+  steps: string
+  startedAt: number
+  status: 'running' | 'reported' | 'stopped' | 'ended'
+  forwards: LeadForward[]
+  tries?: number
+  endNote?: string
+  isSession?: boolean
+  note?: string
+  aliases?: string[]
+  told?: string
+  plans?: string[]
+}
+// note · plans: what a scope with no step numbers was, kept so its finished line still says it.
+export type LeadDone = { agent: string; plan: string; steps: string; startedAt: number; endedAt: number; note?: string; plans?: string[] }
+export type LeadState = { workers: LeadWorker[]; finished: LeadDone[] }
+
+// The rows as the workers still open (launched, not closed), each with what was passed to it, and the scopes that
+// are over (closed), oldest first. A finish row closes the oldest open passed work of its kind; a row for a worker
+// that was never launched says nothing. A launch takes the place of the ended agents of the same plan whose steps it
+// shares: one scope has one box, and the new one counts the tries.
+export const leadWorkers = (rows: readonly LeadRow[]): LeadState =>
+  rows.reduce<LeadState>(
+    (state, row) => {
+      if (row.agent === '') return state
+      if (row.kind === 'launch') {
+        const numbers = leadStepNumbers(row.steps)
+        const isRetried = (one: LeadWorker) => one.agent !== row.agent && one.status === 'ended' && one.plan === row.plan && leadStepNumbers(one.steps).some(step => numbers.includes(step))
+        const tries = state.workers.filter(isRetried).reduce((sum, one) => sum + (one.tries ?? 1), 1)
+        const isSession = row.note === 'session'
+        const note = isSession || row.note === 'auto' ? '' : row.note
+        const told = isSession ? '' : row.what
+        const words = (one: LeadWorker) => ({ ...(one.note || note === '' ? {} : { note }), ...(one.told || told === '' ? {} : { told }) })
+        // work with no step numbers, given to a worker that is open with none, on another plan: the same worker over
+        // one plan more — never a second box, never the first plan lost
+        const own =
+          numbers.length === 0 && row.plan !== ''
+            ? state.workers.find(one => (one.agent === row.agent || (one.aliases ?? []).includes(row.agent)) && one.status !== 'ended' && leadStepNumbers(one.steps).length === 0 && one.plan !== '' && one.plan !== row.plan)
+            : undefined
+        if (own)
+          return {
+            ...state,
+            workers: state.workers.map(one =>
+              one === own ? { ...one, ...((one.plans ?? []).includes(row.plan) ? {} : { plans: [...(one.plans ?? []), row.plan] }), ...words(one) } : one,
+            ),
+          }
+        // one scope written twice while its worker is open — by core's hook under the agent's id and by the host
+        // under the name it gave the agent — is one worker: the first row's box stays, the second id is another
+        // name for it, and rows under either id are that worker's
+        const same = state.workers.find(
+          one => one.agent !== row.agent && one.status !== 'ended' && Boolean(one.isSession) === isSession && one.plan === row.plan && leadStepNumbers(one.steps).join(',') === numbers.join(','),
+        )
+        if (same)
+          return {
+            ...state,
+            workers: state.workers.map(one => (one === same ? { ...one, aliases: [...(one.aliases ?? []), row.agent], ...words(one) } : one)),
+          }
+
+        return {
+          ...state,
+          workers: [
+            ...state.workers.filter(one => one.agent !== row.agent && !isRetried(one)),
+            { agent: row.agent, plan: row.plan, steps: row.steps, startedAt: row.at, status: 'running', forwards: [], ...(tries > 1 ? { tries } : {}), ...(isSession ? { isSession: true } : {}), ...(note !== '' ? { note } : {}), ...(told !== '' ? { told } : {}) },
+          ],
+        }
+      }
+      const worker = state.workers.find(one => one.agent === row.agent || (one.aliases ?? []).includes(row.agent))
+      if (!worker) return state
+      const put = (next: LeadWorker): LeadState => ({ ...state, workers: state.workers.map(one => (one === worker ? next : one)) })
+      if (row.kind === 'forward' && LEAD_KINDS.includes(row.what)) return put({ ...worker, forwards: [...worker.forwards, { kind: row.what as LeadKind, at: row.at, note: row.note, doneAt: null }] })
+      if (row.kind === 'finish') {
+        const open = worker.forwards.findIndex(one => one.doneAt === null && one.kind === row.what)
+
+        return open < 0 ? state : put({ ...worker, forwards: worker.forwards.map((one, i) => (i === open ? { ...one, doneAt: row.at } : one)) })
+      }
+      if (row.kind === 'report') return put({ ...worker, status: 'reported' })
+      if (row.kind === 'stop') return put({ ...worker, status: 'stopped' })
+      if (row.kind === 'end' && worker.status === 'reported') return state
+      if (row.kind === 'permit' || row.kind === 'refuse') return put({ ...worker, status: 'running' })
+      // work outside a plan has no scope for the host to close: the agent's end is its finish
+      if (row.kind === 'end' && !worker.isSession && leadStepNumbers(worker.steps).length === 0 && worker.plan === '' && (worker.plans ?? []).length === 0)
+        return {
+          workers: state.workers.filter(one => one !== worker),
+          finished: [...state.finished, { agent: worker.agent, plan: worker.plan, steps: worker.steps, startedAt: worker.startedAt, endedAt: row.at, ...leadLooseFacts(worker) }],
+        }
+      if (row.kind === 'end') return put({ ...worker, status: 'ended', ...(row.note !== '' && row.note !== '-' && row.note !== 'auto' ? { endNote: row.note } : {}) })
+      if (row.kind === 'close')
+        return {
+          workers: state.workers.filter(one => one !== worker),
+          finished: [...state.finished, { agent: worker.agent, plan: worker.plan, steps: worker.steps, startedAt: worker.startedAt, endedAt: row.at, ...leadLooseFacts(worker) }],
+        }
+
+      return state
+    },
+    { workers: [], finished: [] },
+  )
+
+// The step numbers a bundle names: '1-3' → 1 2 3, '4,5,7' → 4 5 7.
+export const leadStepNumbers = (steps: string): number[] =>
+  steps
+    .split(',')
+    .map(part => part.trim().match(/^(\d+)(?:\s*[-–]\s*(\d+))?$/))
+    .flatMap(found => {
+      if (!found) return []
+      const from = Number(found[1])
+      const to = Math.max(from, Math.min(Number(found[2] ?? found[1]), from + 99))
+
+      return Array.from({ length: to - from + 1 }, (_, i) => from + i)
+    })
+
+// One line of a worker's flow. held: the step it had in hand when the host passed a change or a delete — set down
+// until that is over.
+export type LeadFlowState = 'done' | 'review' | 'doing' | 'held' | 'waiting' | 'blocked'
+// tag: what kind of passed work the line is (null: a step of the plan, with its number).
+export type LeadFlowRow = { tag: LeadKind | null; step: number | null; name: string; state: LeadFlowState }
+
+// A step's name as the picture says it: the sentence of its plan line, the code marks (`) around names taken off —
+// the picture is read as plain words. ('`notes/a.txt` 에 한 줄을 쓴다 — …' → 'notes/a.txt 에 한 줄을 쓴다')
+export const leadStepName = (stage: Stage | undefined) => ((stage?.name ?? '').split(' — ')[0] ?? '').replace(/`/g, '').trim()
+
+// A worker's flow: the steps of its bundle, each with its name and state, and what the host passed to it as lines
+// of their own between them. A change or a delete stands before the step the worker had in hand when it came (that
+// step is set down until it is over); something more stands after that step and waits for it. The step in hand at
+// a time is the first one not over by then — a step over with no signal counts as over before anything came.
+// An ended agent has no step in hand: the step it left waits.
+// stages: the plan's steps as the pane has them (name and state), signals: the step signals (for when a step ended).
+export const leadFlow = (worker: LeadWorker, stages: readonly Stage[], signals: readonly StepSignal[]): LeadFlowRow[] => {
+  const numbers = leadStepNumbers(worker.steps).filter(step => stages[step - 1] !== undefined)
+  const stateOf = (step: number) => stages[step - 1]?.state
+  const isOver = (step: number) => stateOf(step) === 'done' || stateOf(step) === 'review'
+  const overAt = (step: number) => signals.find(one => one.plan === worker.plan && one.step === step && (one.state === 'done' || one.state === 'review'))?.at ?? 0
+  const standAt = (at: number) => numbers.find(step => !isOver(step) || overAt(step) > at) ?? null
+  const isHeld = worker.forwards.some(one => one.doneAt === null && one.kind !== 'add')
+  const passed = worker.forwards.map(one => ({ one, stand: standAt(one.at) }))
+  const passedRow = ({ one, stand }: { one: LeadForward; stand: number | null }): LeadFlowRow => ({
+    tag: one.kind,
+    step: null,
+    name: one.note,
+    state: one.doneAt !== null ? 'done' : one.kind !== 'add' || stand === null || isOver(stand) ? 'doing' : 'waiting',
+  })
+  const stepRow = (step: number): LeadFlowRow => {
+    const state = stateOf(step)
+
+    return {
+      tag: null,
+      step,
+      name: leadStepName(stages[step - 1]),
+      state: state === 'done' ? 'done' : state === 'review' ? 'review' : state === 'blocked' ? 'blocked' : state === 'doing' ? (worker.status === 'ended' ? 'waiting' : isHeld ? 'held' : 'doing') : 'waiting',
+    }
+  }
+
+  return [
+    ...numbers.flatMap(step => [
+      ...passed.filter(one => one.stand === step && one.one.kind !== 'add').map(passedRow),
+      stepRow(step),
+      ...passed.filter(one => one.stand === step && one.one.kind === 'add').map(passedRow),
+    ]),
+    ...passed.filter(one => one.stand === null).map(passedRow),
+  ]
+}
+
+// What the launch said the worker is to do: the host's words, else what the agent tool was told.
+const leadWords = (worker: { note?: string; told?: string }): string => worker.note ?? worker.told ?? ''
+
+// The ledger rows a viewer session is sent: the lines of these sessions, as written — another session's rows, and a
+// line that is no row, stay on this computer. The viewer reads them like a ledger of its own (leadRows).
+export const leadWire = (text: string, sessions: readonly string[]): string =>
+  text
+    .split('\n')
+    .filter(line => {
+      const cells = line.split('\t')
+
+      return cells.length >= 9 && /^\d+$/.test(cells[1] ?? '') && sessions.includes(cells[2] ?? '')
+    })
+    .join('\n')
+
+// What a scope with no step numbers keeps when it is over: its words and its other plans.
+const leadLooseFacts = (worker: LeadWorker): { note?: string; plans?: string[] } =>
+  leadStepNumbers(worker.steps).length > 0 ? {} : { ...(leadWords(worker) !== '' ? { note: leadWords(worker) } : {}), ...(worker.plans ? { plans: worker.plans } : {}) }
+
+// The lines of a worker that was given work with no step numbers: it has no step to show, so its box says what it is
+// doing another way. Across several plans, one line a plan; on one plan the pane has, the launch's words (what the
+// worker is to do). A worker the box already names by those words (no plan, or a plan the pane does not have) has no
+// line of its own. What the host passed to it follows, as in a flow. The line's state is the worker's own.
+// titleOf: a plan's title (the folder name itself when the pane does not have the plan).
+export const leadLoose = (worker: LeadWorker, titleOf: (plan: string) => string): LeadFlowRow[] => {
+  const state: LeadFlowState = worker.status === 'running' ? 'doing' : worker.status === 'reported' ? 'done' : worker.status === 'stopped' ? 'held' : 'waiting'
+  const plans = [worker.plan, ...(worker.plans ?? [])].filter(plan => plan !== '')
+  const names = plans.length > 1 ? plans.map(plan => leadShort(titleOf(plan))) : leadWords(worker) !== '' && plans.length === 1 && titleOf(worker.plan) !== worker.plan ? [leadWords(worker)] : []
+
+  return [...names.map((name): LeadFlowRow => ({ tag: null, step: null, name, state })), ...leadFlow({ ...worker, steps: '' }, [], [])]
+}
+
+// A dedicated session is another session: no hook of this one writes its end row. So a session at work whose steps
+// are all over (done, or done and waiting for a look) and whose passed work is all over is a finished scope, as if
+// the host had closed it. It ended when the last of them ended — at its start, when nothing says when.
+// stagesOf: a plan's steps as the pane has them, signals: the step signals (for when a step ended).
+export const leadSettle = (state: LeadState, facts: { stagesOf: (plan: string) => readonly Stage[]; signals: readonly StepSignal[] }): LeadState => {
+  const endOf = (worker: LeadWorker): number | null => {
+    if (!worker.isSession || worker.status !== 'running' || worker.forwards.some(one => one.doneAt === null)) return null
+    const stages = facts.stagesOf(worker.plan)
+    const numbers = leadStepNumbers(worker.steps)
+    const isOver = (step: number) => stages[step - 1]?.state === 'done' || stages[step - 1]?.state === 'review'
+    if (numbers.length === 0 || !numbers.every(isOver)) return null
+    const overAt = (step: number) => facts.signals.find(one => one.plan === worker.plan && one.step === step && (one.state === 'done' || one.state === 'review'))?.at ?? 0
+
+    return Math.max(worker.startedAt, ...numbers.map(overAt), ...worker.forwards.map(one => one.doneAt ?? 0))
+  }
+  const ends = state.workers.map(worker => ({ worker, endedAt: endOf(worker) }))
+  const over = ends.flatMap(({ worker, endedAt }): LeadDone[] => (endedAt === null ? [] : [{ agent: worker.agent, plan: worker.plan, steps: worker.steps, startedAt: worker.startedAt, endedAt }]))
+
+  return over.length === 0 ? state : { workers: ends.filter(one => one.endedAt === null).map(one => one.worker), finished: [...state.finished, ...over].sort((a, b) => a.endedAt - b.endedAt) }
+}
+
+// The picture's words, ready to draw. link: the way from the host to a worker — open: passed work is open (purple,
+// a dot moves along it); past: passed work, all over (purple, still); none: nothing was passed (grey, dashed).
+export type LeadLink = { tone: 'open' | 'past' | 'none'; text: string }
+export type LeadCard = { name: string; time: string; scope: string; isBusy: boolean; link: LeadLink; rows: (LeadFlowRow & { label: string; tagText: string })[]; foot: string }
+export type LeadTwoLines = { head: string; text: string }
+export type LeadView = { said: LeadTwoLines | null; hostTitle: string; host: string; cards: LeadCard[]; doneTitle: string; done: LeadTwoLines[]; doneMore: string; legend: readonly string[] }
+
+export const LEAD_TAG: Record<LeadKind, string> = { add: '추가', change: '변경', delete: '삭제' }
+export const LEAD_STATE: Record<LeadFlowState, string> = { done: '끝', review: '끝 · 확인 기다림', doing: '하는 중', held: '잠시 내려놓음', waiting: '대기', blocked: '막힘' }
+export const LEAD_LEGEND: readonly string[] = ['지금 하는 중 (깜빡임)', '호스트가 넘긴 말', '끝남', '대기 · 잠시 내려놓음']
+// How many finished scopes the picture lists (the newest ones).
+export const LEAD_DONE_MAX = 5
+
+// A plan's short name: its title up to the ' — ', or — for a plan the pane does not have — its folder name without
+// the date and the author.
+// The plan folder a ledger row means: the name as written when a plan has it, else the one plan whose folder name
+// ends with it (a row written before the plan's folder existed holds the name without the date and the author),
+// else the name as written.
+export const leadPlanSlug = (slugs: readonly string[], name: string): string => {
+  if (name === '' || slugs.includes(name)) return name
+  const ends = slugs.filter(slug => slug.endsWith(`-${name}`))
+
+  return ends.length === 1 ? (ends[0] ?? name) : name
+}
+
+const leadShort = (title: string) => (title.split(' — ')[0] ?? title).trim().replace(/^\d{8}-[^-]+-/, '')
+// How long ago, to the minute: a picture that can move is a new document whenever its text changes, so nothing in
+// it counts seconds.
+const leadMinutes = (ms: number) => Math.max(0, Math.floor(ms / 60000))
+const leadSpan = (minutes: number) => (minutes < 60 ? `${minutes}분` : `${Math.floor(minutes / 60)}시간 ${minutes % 60}분`)
+
+// The picture's words from the workers' state. now: the clock; titleOf: a plan's title; stagesOf: a plan's steps as
+// the pane has them; signals: the step signals; say: the pane's language (the Korean text as it is by default).
+export const leadView = (
+  state: LeadState,
+  facts: { now: number; titleOf: (plan: string) => string; stagesOf: (plan: string) => readonly Stage[]; signals: readonly StepSignal[]; say?: (text: string) => string },
+): LeadView => {
+  // every text is put together in Korean and said once, whole: the language table reads a whole text and its parts
+  const say = facts.say ?? ((text: string) => text)
+  const ago = (at: number) => (leadMinutes(facts.now - at) < 1 ? '방금' : `${leadSpan(leadMinutes(facts.now - at))} 전`)
+  const stepsText = (steps: string) => `${steps.replace(/-/g, '–')}단계`
+  const hasSteps = (steps: string) => leadStepNumbers(steps).length > 0
+  const plansOf = (worker: { plan: string; plans?: string[] }) => [worker.plan, ...(worker.plans ?? [])].filter(plan => plan !== '')
+  // the kind stands first: a long plan name is cut at its end, and the kind is what tells two boxes apart. A plan the
+  // pane does not have is named by what the launch said the worker is to do.
+  const kindOf = (worker: { isSession?: boolean }) => (worker.isSession ? '전용 세션' : '에이전트')
+  // … and so is work across several plans: no one plan names it.
+  const planOf = (worker: { plan: string; note?: string; told?: string; plans?: string[] }) =>
+    (facts.titleOf(worker.plan) === worker.plan || (worker.plans ?? []).length > 0) && leadWords(worker) !== '' ? leadWords(worker) : leadShort(facts.titleOf(worker.plan))
+  const nameOf = (worker: { plan: string; isSession?: boolean; note?: string; told?: string; plans?: string[] }) => `${kindOf(worker)} · ${planOf(worker)}`
+  const last = state.workers
+    .flatMap(worker => worker.forwards.map(one => ({ worker, one })))
+    .reduce<{ worker: LeadWorker; one: LeadForward } | null>((latest, next) => (latest === null || next.one.at >= latest.one.at ? next : latest), null)
+  const cards = state.workers.map((worker): LeadCard => {
+    const open = worker.forwards.filter(one => one.doneAt === null)
+    const newest = open[open.length - 1]
+    const minutes = leadMinutes(facts.now - worker.startedAt)
+
+    return {
+      name: say(nameOf(worker)),
+      time:
+        worker.status === 'reported'
+          ? say('끝 보고함 · 호스트가 확인 중')
+          : worker.status === 'stopped'
+            ? say('멈춤 · 허가를 기다림')
+            : worker.status === 'ended'
+              ? say('끝내지 못함')
+              : minutes < 1
+                ? say('방금 시작')
+                : say(`${leadSpan(minutes)}째`),
+      // work with no step numbers says so: 'steps' with no number tells nothing
+      scope: hasSteps(worker.steps)
+        ? say(`맡은 범위: ${stepsText(worker.steps)}`)
+        : plansOf(worker).length > 1
+          ? say(`맡은 범위: 계획 ${plansOf(worker).length}개 · 단계 번호 없이 맡긴 일`)
+          : plansOf(worker).length === 1
+            ? say('맡은 범위: 단계 번호 없이 맡긴 일')
+            : say('맡은 범위: 계획 밖의 일'),
+      isBusy: worker.status === 'running',
+      link: newest
+        ? { tone: 'open', text: say(`${LEAD_TAG[newest.kind]} 전달 · ${ago(newest.at)}`) }
+        : worker.forwards.length > 0
+          ? { tone: 'past', text: say(`전달 ${worker.forwards.length}개 · 모두 끝`) }
+          : { tone: 'none', text: worker.status === 'ended' ? say('전달 0개') : say('전달 0개 · 안 멈춤') },
+      rows: (hasSteps(worker.steps) ? leadFlow(worker, facts.stagesOf(worker.plan), facts.signals) : leadLoose(worker, facts.titleOf)).map(row => ({ ...row, label: say(LEAD_STATE[row.state]), tagText: row.tag ? say(LEAD_TAG[row.tag]) : '' })),
+      foot:
+        worker.status === 'ended'
+          ? [(worker.tries ?? 1) > 1 ? say(`${worker.tries ?? 1}번째 시도`) : '', say('다시 맡겨야 함'), worker.endNote ? say(`${worker.isSession ? '세션' : '에이전트'}의 마지막 말: ${worker.endNote}`) : say('끝 보고 없이 끝남')].filter(one => one !== '').join(' · ')
+          : worker.forwards.length === 0
+            ? say('받은 전달 0개 · 멈춘 적 없음')
+            : '',
+    }
+  })
+  const atWork = state.workers.filter(one => one.status !== 'ended' && !one.isSession).length
+  const sessionsAtWork = state.workers.filter(one => one.status !== 'ended' && one.isSession).length
+  const given =
+    atWork > 0 && sessionsAtWork > 0
+      ? say(`에이전트 ${atWork}명 · 전용 세션 ${sessionsAtWork}개에 단계를 맡김`)
+      : sessionsAtWork > 0
+        ? say(`전용 세션 ${sessionsAtWork}개에 단계를 맡김`)
+        : atWork > 0
+          ? say(`에이전트 ${atWork}명에게 단계를 맡김`)
+          : ''
+  const done = [...state.finished]
+    .reverse()
+    .slice(0, LEAD_DONE_MAX)
+    .map((one): LeadTwoLines => {
+      const names = leadStepNumbers(one.steps)
+        .map(step => leadStepName(facts.stagesOf(one.plan)[step - 1]))
+        .filter(name => name !== '')
+
+      return {
+        // a scope with no known end (a session settled with no signal) says no time
+        head: say(`✓ ${planOf(one)}${hasSteps(one.steps) ? ` ${stepsText(one.steps)}` : ''}${one.endedAt > one.startedAt ? ` · ${formatDuration(one.endedAt - one.startedAt)} 걸림` : ''}`),
+        // a scope with no step numbers: its plans when it ran across several, else its words — unless the head says them
+        text:
+          names.length > 1
+            ? say(`${names[0] ?? ''} 외 ${names.length - 1}단계`)
+            : names.length === 1 || hasSteps(one.steps)
+              ? (names[0] ?? '')
+              : plansOf(one).length > 1
+                ? plansOf(one).map(plan => leadShort(facts.titleOf(plan))).join(' · ')
+                : one.note && planOf(one) !== one.note
+                  ? one.note
+                  : '',
+      }
+    })
+
+  return {
+    said: last ? { head: leadMinutes(facts.now - last.one.at) < 1 ? say('사람이 방금 보낸 말') : say(`사람이 보낸 말 · ${ago(last.one.at)}`), text: last.one.note } : null,
+    hostTitle: say('호스트 세션'),
+    host: last ? say(`${LEAD_TAG[last.one.kind]} → ${kindOf(last.worker)}${last.worker.isSession ? '에만' : '에게만'} 넘김 · ${planOf(last.worker)}`) : given !== '' ? given : cards.length > 0 ? say('지금 도는 에이전트 없음') : '',
+    cards,
+    doneTitle: say('끝난 일 (맡긴 범위 단위)'),
+    done,
+    doneMore: state.finished.length > LEAD_DONE_MAX ? say(`외 ${state.finished.length - LEAD_DONE_MAX}개`) : '',
+    legend: LEAD_LEGEND.map(say),
+  }
+}
+
+// The picture's colours: passed work, the step in hand, what is over, what waits.
+export const LEAD_COLOR = { passed: '#7F77DD', doing: '#EF9F27', done: '#639922', waiting: '#888780' } as const
+const LEAD_CH = 7.8
+const LEAD_SMALL_CH = 6.6
+const LEAD_ROW_PX = 24
+const LEAD_ROW_GAP = 3
+const LEAD_LINE_PX = 17
+const LEAD_FOOT_PX = 15
+const LEAD_BOX_PX = 46
+// From this width on — with two workers or more — the boxes stand side by side, two a line. It is also the widest a
+// picture one box wide is drawn: wider, its lines run too far from their states to read across.
+export const LEAD_WIDE_PX = 560
+// The widest the picture is drawn (two boxes side by side).
+export const LEAD_WIDTH_MAX = 760
+export const LEAD_WIDTH_MIN = 260
+// Side by side: the room between the two boxes (the ways to the lines below run down it), from the host down to the
+// first line of boxes, and between two lines of boxes.
+const LEAD_GAP_PX = 28
+const LEAD_ZONE_PX = 54
+const LEAD_BAND_PX = 40
+
+// A text cut to a width in pixels (ch: one narrow letter's width), with … where it was cut.
+const leadFit = (text: string, px: number, ch = LEAD_CH): string => {
+  const cells = Math.max(2, Math.floor(px / ch))
+
+  return columnsOf(text) <= cells ? text : `${cutToCells(text, cells - 1)[0] ?? ''}…`
+}
+
+// A row's sentence as the lines it is drawn on: one when it fits the width, else two — the second cut with '…' when
+// there is still more. A row never takes more than two lines, so a box of long sentences stays short.
+export const leadLines = (name: string, px: number, ch = LEAD_CH): string[] => {
+  const cells = Math.max(2, Math.floor(px / ch))
+  const lines = wrapToCells(name, cells)
+  if (lines.length <= 2) return lines.length === 0 ? [''] : lines
+
+  return [lines[0] ?? '', leadFit(lines.slice(1).join(' '), px, ch)]
+}
+
+// How high a row is for its lines: a second line adds one line's height.
+const leadRowHigh = (lines: readonly string[]): number => LEAD_ROW_PX + (lines.length > 1 ? LEAD_LINE_PX : 0)
+
+// Whether a lead picture has something that moves (a worker at work, a line in hand, open passed work): only then
+// does it need the frame that lets a picture move.
+export const leadMoves = (view: LeadView): boolean => view.cards.some(card => card.isBusy || card.link.tone === 'open' || card.rows.some(row => row.state === 'doing'))
+
+// A worker's box at a width: every row's sentence as its lines and where the row stands, the lines under the steps
+// (one, or two when it says why an agent ended — its last words can be long), and how high the box is. A sentence too
+// long for its line takes a second one, so what the work is stays readable.
+const leadCardLines = (card: LeadCard, cardW: number): { rows: { at: number; lines: string[] }[]; rowsHigh: number; foot: string[]; high: number } => {
+  const rows = card.rows.reduce<{ at: number; lines: string[] }[]>((list, row) => {
+    const last = list[list.length - 1]
+    const room = cardW - (row.tag ? 58 : 36) - 16 - Math.ceil(columnsOf(row.label) * LEAD_SMALL_CH) - 10
+
+    return [...list, { at: last ? last.at + leadRowHigh(last.lines) + LEAD_ROW_GAP : 0, lines: leadLines(row.name, room) }]
+  }, [])
+  const rowsHigh = rows.reduce((sum, one) => sum + leadRowHigh(one.lines) + LEAD_ROW_GAP, 0)
+  const foot = card.foot ? leadLines(card.foot, cardW - 24, LEAD_SMALL_CH) : []
+
+  return { rows, rowsHigh, foot, high: 52 + rowsHigh + (foot.length > 0 ? 20 + (foot.length - 1) * LEAD_FOOT_PX : 0) + 8 }
+}
+
+// The lane of a worker's way down the left edge, in a picture one box wide.
+const leadLane = (i: number): number => 7 + 6 * Math.min(i, 4)
+
+// How wide a box in the middle is: as wide as its two lines need, never wider than the room.
+const leadBoxWide = (lines: LeadTwoLines, room: number, headCh: number): number =>
+  Math.min(room, Math.max(180, Math.ceil(Math.max(columnsOf(lines.head) * headCh, columnsOf(lines.text) * LEAD_CH)) + 28))
+
+type LeadPoint = readonly [number, number]
+const leadRound = (value: number): number => Math.round(value * 10) / 10
+
+// Points along a curve of four points (its start left out), for a dot that moves along it.
+const leadCurve = (a: LeadPoint, b: LeadPoint, c: LeadPoint, d: LeadPoint, steps = 6): LeadPoint[] =>
+  Array.from({ length: steps }, (_, n) => {
+    const t = (n + 1) / steps
+    const u = 1 - t
+    const at = (k: 0 | 1) => u * u * u * a[k] + 3 * u * u * t * b[k] + 3 * u * t * t * c[k] + t * t * t * d[k]
+
+    return [leadRound(at(0)), leadRound(at(1))] as const
+  })
+
+// A way's points as the stops of a dot that moves along it at an even speed.
+const leadStops = (points: readonly LeadPoint[]): string => {
+  const sums = points.reduce<number[]>((list, point, n) => {
+    const before = points[n - 1]
+
+    return [...list, (list[n - 1] ?? 0) + (before ? Math.hypot(point[0] - before[0], point[1] - before[1]) : 0)]
+  }, [])
+  const total = Math.max(1, sums[sums.length - 1] ?? 0)
+
+  return points.map((point, n) => `${leadRound(((sums[n] ?? 0) / total) * 100)}%{transform:translate(${point[0]}px,${point[1]}px)}`).join('')
+}
+
+// Where a thing of the lead picture stands.
+export type LeadBox = { x: number; y: number; w: number; h: number }
+// The way from the host to a worker's box: its line (d), the points a dot moves along, and its arrow head (tip).
+export type LeadWay = { d: string; points: LeadPoint[]; tip: string }
+// A worker's box, its way, and where the words of its way stand (end: they end at x; else they start there).
+export type LeadSpot = LeadBox & { way: LeadWay; label: { x: number; y: number; end: boolean; room: number } }
+// Where everything of the lead picture stands. columns: 2 — boxes side by side, two a line; 1 — one a line.
+// done: the room of what is over (its title and its boxes). legend: its top and how many colours stand on a line.
+export type LeadPlace = { width: number; height: number; columns: 1 | 2; said: LeadBox | null; host: LeadBox | null; cards: LeadSpot[]; done: LeadBox | null; legend: { y: number; perLine: 2 | 4 } | null }
+
+// Where everything of the lead picture stands, for a width — the shape of the approved mock. What the person said
+// and the host stand in the middle, at the top. Wide enough and with two workers or more, the boxes stand side by
+// side, two a line, and more workers make more lines: a curved way runs from the host down to the top of each box of
+// the first line, and to a later line down the room between the boxes; what is over stands under the box that ends
+// first; the four colours stand on one line when they fit. Narrower (or with one worker), the boxes stand one a line:
+// each way curves from the host to its lane at the left edge and turns in at the worker's name.
+export const leadPlace = (view: LeadView, width: number): LeadPlace => {
+  const count = view.cards.length
+  if (count === 0 && view.done.length === 0) return { width: 0, height: 0, columns: 1, said: null, host: null, cards: [], done: null, legend: null }
+  const room = Math.max(LEAD_WIDTH_MIN, Math.min(LEAD_WIDTH_MAX, Math.floor(width)))
+  const columns = count >= 2 && room >= LEAD_WIDE_PX ? 2 : 1
+  const W = columns === 2 ? room : Math.min(room, LEAD_WIDE_PX)
+  const mid = Math.round(W / 2)
+  const middle = (w: number, y: number): LeadBox => ({ x: mid - Math.round(w / 2), y, w, h: LEAD_BOX_PX })
+  const said = count > 0 && view.said ? middle(leadBoxWide(view.said, W, LEAD_SMALL_CH), 0) : null
+  const host = count > 0 ? middle(leadBoxWide({ head: view.hostTitle, text: view.host }, W, LEAD_CH), said ? LEAD_BOX_PX + 16 : 0) : null
+  const y0 = host ? host.y + host.h : 0
+  const bottomOf = (box: LeadBox | undefined): number => (box ? box.y + box.h : 0)
+
+  const cardX = count === 0 ? 0 : leadLane(count - 1) + 14
+  const colW = Math.floor((W - LEAD_GAP_PX) / 2)
+  const lines = Math.ceil(count / 2)
+  const oneALine = (list: LeadSpot[], card: LeadCard, i: number): LeadSpot[] => {
+    const last = list[list.length - 1]
+    // under the host the ways bend to their lanes (30 px); the words of the first way start below that bend
+    const top = (last ? bottomOf(last) : y0 + 24) + 36
+    const w = W - cardX
+    const lane = leadLane(i)
+    const headY = top + 17
+    const from = host ? Math.min(host.x + 18 + 10 * Math.min(i, 4), mid) : lane
+    const way: LeadWay = {
+      d: `M${from} ${y0}C${from} ${y0 + 24} ${lane} ${y0 + 6} ${lane} ${y0 + 30}V${headY - 8}Q${lane} ${headY} ${lane + 6} ${headY}H${cardX - 7}`,
+      points: [[from, y0], ...leadCurve([from, y0], [from, y0 + 24], [lane, y0 + 6], [lane, y0 + 30]), [lane, headY - 8], [lane + 6, headY], [cardX - 8, headY]],
+      tip: `M${cardX - 8} ${headY - 4}l7 4l-7 4z`,
+    }
+
+    return [...list, { x: cardX, y: top, w, h: leadCardLines(card, w).high, way, label: { x: cardX, y: top - 26, end: false, room: w } }]
+  }
+  const twoALine = (list: LeadSpot[], card: LeadCard, i: number): LeadSpot[] => {
+    const line = Math.floor(i / 2)
+    const right = i % 2 === 1
+    const top = right ? (list[i - 1]?.y ?? 0) : line === 0 ? y0 + LEAD_ZONE_PX : Math.max(bottomOf(list[i - 1]), bottomOf(list[i - 2])) + LEAD_BAND_PX
+    const x = right ? W - colW : 0
+    const to = x + Math.round(colW / 2)
+    const end = top - 7
+    const side = right ? 1 : -1
+    // the first line: straight from the host; a later line: down the room between the boxes, the later the nearer
+    // the middle, so no way crosses another
+    const from = line === 0 ? mid + side * Math.min(40, Math.round((host?.w ?? 0) / 2) - 12) : mid + side * (4 + 4 * Math.min(lines - 1 - line, 2))
+    const turn = line === 0 ? y0 : top - LEAD_BAND_PX + 6
+    const fall = end - turn
+    const bend: [LeadPoint, LeadPoint, LeadPoint, LeadPoint] = [[from, turn], [from, leadRound(turn + fall * 0.62)], [to, leadRound(turn + fall * 0.3)], [to, end]]
+    const way: LeadWay = {
+      d: `M${from} ${y0}${line === 0 ? '' : `V${turn}`}C${bend[1][0]} ${bend[1][1]} ${bend[2][0]} ${bend[2][1]} ${to} ${end}`,
+      points: [[from, y0], ...(line === 0 ? [] : [[from, turn] as const]), ...leadCurve(...bend)],
+      tip: `M${to - 4} ${end}h8l-4 7z`,
+    }
+    // the words of the way stand at its outer side, beside its last stretch
+    const label = right ? { x: to + 10, y: top - 30, end: false, room: W - to - 10 } : { x: to - 10, y: top - 30, end: true, room: to - 10 }
+
+    return [...list, { x, y: top, w: colW, h: leadCardLines(card, colW).high, way, label }]
+  }
+  const cards = view.cards.reduce<LeadSpot[]>(columns === 2 ? twoALine : oneALine, [])
+
+  const leftEnd = columns === 2 ? Math.max(0, ...cards.filter((_, i) => i % 2 === 0).map(bottomOf)) : Math.max(0, ...cards.map(bottomOf))
+  const rightEnd = columns === 2 ? Math.max(0, ...cards.filter((_, i) => i % 2 === 1).map(bottomOf)) : leftEnd
+  const doneHigh = 20 + view.done.length * (LEAD_BOX_PX + 6) + (view.doneMore ? 18 : 0)
+  const done: LeadBox | null =
+    view.done.length === 0
+      ? null
+      : columns === 2
+        ? { x: rightEnd <= leftEnd ? W - colW : 0, y: Math.min(leftEnd, rightEnd) + 14, w: colW, h: doneHigh }
+        : { x: 0, y: leftEnd + (count > 0 ? 14 : 0), w: W, h: doneHigh }
+  const end = Math.max(leftEnd, rightEnd, bottomOf(done ?? undefined))
+  const perLine = view.legend.every(one => columnsOf(one) * LEAD_SMALL_CH <= W / 4 - 22) ? 4 : 2
+  const legend = count > 0 ? { y: end + 8, perLine } as const : null
+
+  return { width: W, height: Math.ceil(legend ? legend.y + (perLine === 4 ? 24 : 44) : end), columns, said, host, cards, done, legend }
+}
+
+// The lead picture as picture text, and its size. From the top: what the person said last (when something was
+// passed), the host session and what it did with it, a way from the host to every worker (purple with a moving dot
+// while passed work is open, purple and still when it is all over, grey and dashed when nothing was passed), each
+// worker as a box of its steps (the line in hand blinks amber, a line that is over is green, passed work carries a
+// purple tag), the scopes that are over, and what the four colours say. A worker that is over has no box; one that
+// ended before it was over keeps its box, at rest, with why in the line under its steps.
+// Where each of these stands is leadPlace's: side by side in a wide picture, one a line in a narrow one.
+// The text holds no script, link or image and nothing that changes by itself: the same view gives the same text.
+// '' (height 0) with no worker and nothing over.
+export const leadSvg = (view: LeadView, width: number): { source: string; width: number; height: number } => {
+  if (view.cards.length === 0 && view.done.length === 0) return { source: '', width: 0, height: 0 }
+  const laid = leadPlace(view, width)
+  const W = laid.width
+  const parts: string[] = []
+  const rules: string[] = []
+  const text = (x: number, y: number, body: string, cls = '', anchor = '') => `<text x="${x}" y="${y}"${cls ? ` class="${cls}"` : ''}${anchor ? ` text-anchor="${anchor}"` : ''}>${xmlText(body)}</text>`
+  // a box of two lines; in the middle of the picture its words stand in the middle too
+  const twoLines = (box: LeadBox, lines: LeadTwoLines, cls: string, headCls: string, centred: boolean) => {
+    const x = centred ? box.x + box.w / 2 : box.x + 10
+    const anchor = centred ? 'middle' : ''
+
+    return `<rect class="${cls}" x="${box.x + 0.5}" y="${box.y + 0.5}" width="${box.w - 1}" height="${LEAD_BOX_PX - 1}" rx="8"/>${text(x, box.y + 18, leadFit(lines.head, box.w - 20, headCls.includes('sm') ? LEAD_SMALL_CH : LEAD_CH), headCls, anchor)}${text(x, box.y + 36, leadFit(lines.text, box.w - 20), '', anchor)}`
+  }
+  if (laid.said && view.said) {
+    const x = laid.said.x + laid.said.w / 2
+    const y = laid.said.y + laid.said.h
+    parts.push(twoLines(laid.said, view.said, 'bx', 'sm dim', true), `<circle class="hd" cx="${x}" cy="${y}" r="3.5"/><path class="ln" d="M${x} ${y}V${y + 10}"/><path class="hd" d="M${x - 4} ${y + 9}h8l-4 6z"/>`)
+  }
+  if (laid.host) parts.push(twoLines(laid.host, { head: view.hostTitle, text: view.host }, 'bx', 'b', true))
+  view.cards.forEach((card, i) => {
+    const spot = laid.cards[i]
+    if (!spot) return
+    const { x: cardX, w: cardW, y: top, label, way } = spot
+    // what was passed along this way, beside it
+    const linkText = leadFit(card.link.text, label.room - (card.link.tone === 'none' ? 4 : 22), LEAD_SMALL_CH)
+    const linkWide = Math.ceil(columnsOf(linkText) * LEAD_SMALL_CH) + 18
+    const linkX = label.end ? label.x - linkWide : label.x
+    parts.push(
+      card.link.tone === 'none'
+        ? text(label.end ? label.x - 2 : label.x + 2, label.y + 14, linkText, 'sm dim', label.end ? 'end' : '')
+        : `<rect class="${card.link.tone === 'open' ? 'pill' : 'pill past'}" x="${linkX}" y="${label.y}" width="${linkWide}" height="20" rx="10"/>${text(linkX + linkWide / 2, label.y + 14, linkText, card.link.tone === 'open' ? 'sm wh' : 'sm pu', 'middle')}`,
+    )
+    const headY = top + 17
+    const rowsTop = top + 52
+    const lines = leadCardLines(card, cardW)
+    const placed = lines.rows.map((one, at) => ({ ...one, nameX: cardX + (card.rows[at]?.tag ? 58 : 36) }))
+    const rowsHigh = lines.rowsHigh
+    const footLines = lines.foot
+    const high = lines.high
+    parts.push(
+      `<path class="way ${card.link.tone}" d="${way.d}"/><path class="tip ${card.link.tone}" d="${way.tip}"/>`,
+      `<rect class="bx" x="${cardX + 0.5}" y="${top + 0.5}" width="${cardW - 1}" height="${high - 1}" rx="8"/>`,
+      `<circle class="${card.isBusy ? 'dot beat' : 'dot'}" cx="${cardX + 15}" cy="${headY}" r="5"/>`,
+      text(cardX + cardW - 10, headY + 4, card.time, 'sm dim', 'end'),
+      text(cardX + 27, headY + 4, leadFit(card.name, cardW - 27 - 16 - columnsOf(card.time) * LEAD_SMALL_CH), 'b'),
+      text(cardX + 12, top + 40, leadFit(card.scope, cardW - 24, LEAD_SMALL_CH), 'sm dim'),
+    )
+    card.rows.forEach((row, at) => {
+      const place = placed[at]
+      if (!place) return
+      const rowY = rowsTop + place.at
+      const tone = row.state === 'done' || row.state === 'review' ? 'rw gn' : row.state === 'doing' ? 'rw am blink' : 'rw'
+      // a step's sentence starts right after its number; a passed line's, after its tag
+      parts.push(
+        `<rect class="${tone}" x="${cardX + 8}" y="${rowY}" width="${cardW - 16}" height="${leadRowHigh(place.lines)}" rx="4"/>`,
+        row.tag
+          ? `<rect class="pill" x="${cardX + 12}" y="${rowY + 3}" width="38" height="18" rx="9"/>${text(cardX + 31, rowY + 16, row.tagText, 'sm wh', 'middle')}`
+          : text(cardX + 22, rowY + 17, String(row.step ?? ''), 'dim', 'middle'),
+        ...place.lines.map((line, n) => text(place.nameX, rowY + 17 + n * LEAD_LINE_PX, line)),
+        text(cardX + cardW - 16, rowY + 16, row.label, row.state === 'waiting' || row.state === 'held' ? 'sm dim' : 'sm', 'end'),
+      )
+    })
+    footLines.forEach((line, n) => parts.push(text(cardX + 12, rowsTop + rowsHigh + 13 + n * LEAD_FOOT_PX, line, 'sm dim')))
+    if (card.link.tone === 'open') {
+      // a dot moves along the way; at rest it stands at the way's end
+      const rest = way.points[way.points.length - 1] ?? [0, 0]
+      rules.push(`@keyframes go${i}{${leadStops(way.points)}}#lead .go${i}{transform:translate(${rest[0]}px,${rest[1]}px);animation:go${i} 2.4s linear infinite}`)
+      parts.push(`<circle class="go go${i}" r="4.5"/>`)
+    }
+  })
+  const over = laid.done
+  if (over) {
+    parts.push(text(over.x + 2, over.y + 12, view.doneTitle, 'sm dim'))
+    view.done.forEach((one, n) => parts.push(twoLines({ x: over.x, y: over.y + 20 + n * (LEAD_BOX_PX + 6), w: over.w, h: LEAD_BOX_PX }, one, 'gn', 'b', false)))
+    if (view.doneMore) parts.push(text(over.x + 2, over.y + 20 + view.done.length * (LEAD_BOX_PX + 6) + 10, view.doneMore, 'sm dim'))
+  }
+  const legend = laid.legend
+  if (legend) {
+    const cell = Math.floor(W / legend.perLine)
+    ;(['am', 'pill', 'gn2', 'wt'] as const).forEach((cls, i) => {
+      const x = (i % legend.perLine) * cell
+      const rowY = legend.y + Math.floor(i / legend.perLine) * 20
+      parts.push(`<circle class="lg ${cls}" cx="${x + 7}" cy="${rowY + 8}" r="5"/>${text(x + 18, rowY + 12, leadFit(view.legend[i] ?? '', cell - 22, LEAD_SMALL_CH), 'sm dim')}`)
+    })
+  }
+  const H = laid.height
+  const style = [
+    `#lead text{font:13px ${REVIEW_FONT};fill:#c9d1d9}#lead .sm{font-size:11px}#lead .dim{fill:#8b949e}#lead .b{font-weight:600}#lead .wh{fill:#fff}#lead .pu{fill:#a8a2ee}`,
+    `#lead .bx{fill:none;stroke:${LEAD_COLOR.waiting};stroke-opacity:.7}#lead .ln{fill:none;stroke:${LEAD_COLOR.passed}}#lead .hd{fill:${LEAD_COLOR.passed}}`,
+    `#lead .rw{fill:none}#lead .gn{fill:${LEAD_COLOR.done};fill-opacity:.34}#lead .am{fill:${LEAD_COLOR.doing};fill-opacity:.4}`,
+    `#lead .pill{fill:${LEAD_COLOR.passed}}#lead .past{fill:none;stroke:${LEAD_COLOR.passed}}`,
+    `#lead .way{fill:none;stroke:${LEAD_COLOR.waiting};stroke-dasharray:4 4}#lead .way.open{stroke:${LEAD_COLOR.passed};stroke-width:2;stroke-dasharray:none}#lead .way.past{stroke:${LEAD_COLOR.passed};stroke-opacity:.7;stroke-dasharray:none}`,
+    `#lead .tip{fill:${LEAD_COLOR.waiting}}#lead .tip.open,#lead .tip.past{fill:${LEAD_COLOR.passed}}`,
+    `#lead .dot{fill:${LEAD_COLOR.waiting}}#lead .beat{fill:${LEAD_COLOR.doing}}#lead .go{fill:${LEAD_COLOR.passed}}`,
+    `#lead .lg.am{fill:${LEAD_COLOR.doing};fill-opacity:1}#lead .lg.gn2{fill:${LEAD_COLOR.done}}#lead .lg.wt{fill:${LEAD_COLOR.waiting}}`,
+    '@keyframes blink{0%,100%{opacity:1}50%{opacity:.3}}#lead .blink,#lead .beat{animation:blink 1.2s ease-in-out infinite}',
+    ...rules,
+    '@media (prefers-reduced-motion:reduce){#lead .blink,#lead .beat,#lead .go{animation:none}}',
+    '@media (prefers-color-scheme:light){#lead text{fill:#24292f}#lead .dim{fill:#57606a}#lead .wh{fill:#fff}#lead .pu{fill:#534AB7}}',
+  ].join('')
+
+  return { source: `<svg id="lead" xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><style>${style}</style>${parts.join('')}</svg>`, width: W, height: H }
 }
