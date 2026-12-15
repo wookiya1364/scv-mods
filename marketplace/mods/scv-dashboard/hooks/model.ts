@@ -7117,6 +7117,27 @@ export const leadFlow = (worker: LeadWorker, stages: readonly Stage[], signals: 
   ]
 }
 
+// A dedicated session is another session: no hook of this one writes its end row. So a session at work whose steps
+// are all over (done, or done and waiting for a look) and whose passed work is all over is a finished scope, as if
+// the host had closed it. It ended when the last of them ended — at its start, when nothing says when.
+// stagesOf: a plan's steps as the pane has them, signals: the step signals (for when a step ended).
+export const leadSettle = (state: LeadState, facts: { stagesOf: (plan: string) => readonly Stage[]; signals: readonly StepSignal[] }): LeadState => {
+  const endOf = (worker: LeadWorker): number | null => {
+    if (!worker.isSession || worker.status !== 'running' || worker.forwards.some(one => one.doneAt === null)) return null
+    const stages = facts.stagesOf(worker.plan)
+    const numbers = leadStepNumbers(worker.steps)
+    const isOver = (step: number) => stages[step - 1]?.state === 'done' || stages[step - 1]?.state === 'review'
+    if (numbers.length === 0 || !numbers.every(isOver)) return null
+    const overAt = (step: number) => facts.signals.find(one => one.plan === worker.plan && one.step === step && (one.state === 'done' || one.state === 'review'))?.at ?? 0
+
+    return Math.max(worker.startedAt, ...numbers.map(overAt), ...worker.forwards.map(one => one.doneAt ?? 0))
+  }
+  const ends = state.workers.map(worker => ({ worker, endedAt: endOf(worker) }))
+  const over = ends.flatMap(({ worker, endedAt }): LeadDone[] => (endedAt === null ? [] : [{ agent: worker.agent, plan: worker.plan, steps: worker.steps, startedAt: worker.startedAt, endedAt }]))
+
+  return over.length === 0 ? state : { workers: ends.filter(one => one.endedAt === null).map(one => one.worker), finished: [...state.finished, ...over].sort((a, b) => a.endedAt - b.endedAt) }
+}
+
 // The picture's words, ready to draw. link: the way from the host to a worker — open: passed work is open (purple,
 // a dot moves along it); past: passed work, all over (purple, still); none: nothing was passed (grey, dashed).
 export type LeadLink = { tone: 'open' | 'past' | 'none'; text: string }
@@ -7218,7 +7239,8 @@ export const leadView = (
         .filter(name => name !== '')
 
       return {
-        head: say(`✓ ${leadShort(facts.titleOf(one.plan))} ${stepsText(one.steps)} · ${formatDuration(one.endedAt - one.startedAt)} 걸림`),
+        // a scope with no known end (a session settled with no signal) says no time
+        head: say(`✓ ${leadShort(facts.titleOf(one.plan))} ${stepsText(one.steps)}${one.endedAt > one.startedAt ? ` · ${formatDuration(one.endedAt - one.startedAt)} 걸림` : ''}`),
         text: names.length > 1 ? say(`${names[0] ?? ''} 외 ${names.length - 1}단계`) : (names[0] ?? ''),
       }
     })

@@ -464,7 +464,7 @@ import {
 import type { StepBoxStep } from './model'
 import { APPLIED_LINE, LIVE_IMPORT_KEY, LIVE_ON_NOTE, applyOutcome, importPlan, isLiveRoot, liveArgv, liveRow, liveStoreDir, parseLive, storeFileOf } from './model'
 import type { LiveState } from './model'
-import { LEAD_COLOR, leadMoves, leadRows, leadSvg, leadView, leadWorkers } from './model'
+import { LEAD_COLOR, leadMoves, leadRows, leadSettle, leadSvg, leadView, leadWorkers } from './model'
 import type { AskMode, BranchNow, ClearKept, CompactState, Talk, Visual, Gallery, GalleryItem, GalleryOpened, GalleryPublished, GalleryRow, GalleryShelf, GalleryWire, ReviewMode, ReviewData, ReviewWire, FoldFacts, FoldId, Folds, VersionWire, ConfirmStop, Flight, FlowEnd, FlowScene, GearRunRow, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
 
 const PANE = 'scv-dashboard'
@@ -4355,17 +4355,22 @@ export const register: Register = on => {
     // Nothing is drawn without a ledger row of this session, where no picture can be drawn, or in a viewer's pane.
     // a row written before its plan's folder existed names the plan without the date and the author
     const planSlugs = plans.map(one => one.slug)
-    const leadState = mirrored || !Svg ? null : leadWorkers(leadRows(await read($, leadLedger), seenNow.own).map(row => ({ ...row, plan: leadPlanSlug(planSlugs, row.plan) })))
+    const leadStagesOf = (slug: string) => {
+      const one = plans.find(each => each.slug === slug)
+
+      return one ? deriveStages(mergeMarks(one, reported)).stages : []
+    }
+    // a dedicated session whose steps and passed work are all over is a finished scope: nothing writes its end row
+    const leadState =
+      mirrored || !Svg
+        ? null
+        : leadSettle(leadWorkers(leadRows(await read($, leadLedger), seenNow.own).map(row => ({ ...row, plan: leadPlanSlug(planSlugs, row.plan) }))), { stagesOf: leadStagesOf, signals: reported })
     const leadLook =
       leadState && (leadState.workers.length > 0 || leadState.finished.length > 0)
         ? leadView(leadState, {
             now: at,
             titleOf: slug => titleOf(plans, slug),
-            stagesOf: slug => {
-              const one = plans.find(each => each.slug === slug)
-
-              return one ? deriveStages(mergeMarks(one, reported)).stages : []
-            },
+            stagesOf: leadStagesOf,
             signals: reported,
             say,
           })

@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { LEAD_COLOR, LEAD_DONE_MAX, leadFlow, leadLines, leadMoves, leadPlace, leadRows, leadStepName, leadStepNumbers, leadSvg, leadView, leadWorkers } from './model'
+import { LEAD_COLOR, LEAD_DONE_MAX, leadFlow, leadLines, leadMoves, leadPlace, leadRows, leadSettle, leadStepName, leadStepNumbers, leadSvg, leadView, leadWorkers } from './model'
 import type { LeadWorker } from './model'
 import { PACKS, toLang } from './lang'
 import type { Stage, StepSignal } from '../types'
@@ -219,6 +219,53 @@ test('lead T40 전용 세션에 맡긴 범위는 같은 모양의 상자로 보�
   // in English no Korean is left in the session box's own words
   const english = leadView(swamp([SWAMP_END, SWAMP_SESSION]), { ...facts, say: toLang(PACKS.english ?? null) })
   expect([english.host, english.cards[0]?.name.replace('늪', ''), english.cards[0]?.time, english.cards[0]?.foot].join(' ')).not.toMatch(/[가-힣]/)
+})
+
+test('lead T47 맡은 단계와 전달한 일이 모두 끝난 전용 세션은 닫음 줄이 없어도 끝난 일로 내려간다', () => {
+  // the ledger as it stood: a session launched for steps 4 and 6, one thing passed and done — and no end, no close
+  const rows = [SWAMP_END, SWAMP_SESSION, row('forward', '1797335690', SESSION, 'swamp-session', SWAMP, '4,6', 'add', '-', '배경 한 장 더'), row('finish', '1797336000', SESSION, 'swamp-session', SWAMP, '4,6', 'add', '-', '-')]
+  const state = swamp(rows)
+  expect(state.workers.map(one => [one.agent, one.status])).toEqual([['swamp-session', 'running']])
+  const names = ['계획을 쓴다', '기준을 정한다', '글을 쓴다', '배경을 받는다', '배경을 넣는다', '컷을 받는다']
+  const stagesOf = (states: Record<number, Stage['state']>) => () => names.map((name, i) => stage(name, states[i + 1] ?? (i < 3 ? 'done' : 'waiting')))
+  const signals = [signal(SWAMP, 4, 'done', 1797335900), signal(SWAMP, 6, 'done', 1797336300)]
+
+  // step 6 still at work: the box stays as it is
+  const atWork = { stagesOf: stagesOf({ 4: 'done', 6: 'doing' }), signals: signals.slice(0, 1) }
+  expect(leadSettle(state, atWork)).toBe(state)
+
+  // both steps over: no box, one finished scope that ended when the last step ended
+  const over = { stagesOf: stagesOf({ 4: 'done', 6: 'done' }), signals }
+  const settled = leadSettle(state, over)
+  expect(settled.workers).toEqual([])
+  expect(settled.finished.map(one => [one.agent, one.steps, one.startedAt, one.endedAt])).toEqual([['swamp-session', '4,6', 1797335400_000, 1797336300_000]])
+  const view = leadView(settled, { ...swampFacts, ...over, now: 1797336400_000 })
+  expect(view.cards).toEqual([])
+  expect(view.done.map(one => one.head)).toEqual(['✓ 늪 4,6단계 · 15분 0초 걸림'])
+  expect(leadMoves(view)).toBe(false)
+  // settling twice changes nothing more
+  expect(leadSettle(settled, over)).toBe(settled)
+
+  // a step done and waiting for a person's look is over for the session too
+  expect(leadSettle(state, { stagesOf: stagesOf({ 4: 'done', 6: 'review' }), signals }).workers).toEqual([])
+
+  // something passed and still open keeps the box; so does a step the pane does not have
+  const open = swamp([...rows, row('forward', '1797336350', SESSION, 'swamp-session', SWAMP, '4,6', 'change', '-', '색을 바꿔 줘')])
+  expect(leadSettle(open, over).workers.map(one => one.agent)).toEqual(['swamp-session'])
+  expect(leadSettle(state, { stagesOf: () => [], signals }).workers.map(one => one.agent)).toEqual(['swamp-session'])
+
+  // an agent that runs behind this session is never settled here: its end row is written by a hook
+  const agent = swamp()
+  expect(leadSettle(agent, { stagesOf: stagesOf({ 4: 'done', 6: 'done' }), signals })).toBe(agent)
+
+  // no signal says when: the scope is finished and its line says no time; the last passed work's end is its end
+  const quiet = leadSettle(swamp([SWAMP_END, SWAMP_SESSION]), { stagesOf: stagesOf({ 4: 'done', 6: 'done' }), signals: [] })
+  expect(leadView(quiet, { ...swampFacts, now: 1797336400_000 }).done.map(one => one.head)).toEqual(['✓ 늪 4,6단계'])
+  expect(leadSettle(state, { stagesOf: stagesOf({ 4: 'done', 6: 'done' }), signals: [] }).finished.map(one => one.endedAt)).toEqual([1797336000_000])
+
+  // it stands among the finished scopes in the order they ended
+  const withClosed = swamp([...rows, row('launch', '1797336100', SESSION, 'agent9', SIX_PLAN, '1-3', '-', '-', 'auto'), row('close', '1797336200', SESSION, 'agent9', SIX_PLAN, '1-3', '-', '-', '-')])
+  expect(leadSettle(withClosed, over).finished.map(one => one.agent)).toEqual(['agent9', 'swamp-session'])
 })
 
 // ── T31: a worker's flow ────────────────────────────────────────────────────────
