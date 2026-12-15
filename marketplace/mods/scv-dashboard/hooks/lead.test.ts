@@ -96,6 +96,10 @@ test('lead T30 넘긴 일의 끝 줄은 그 종류의 가장 오래 열린 전�
   expect(stateOf(2, [finish('delete', '1797314040')]).workers[0]?.forwards).toEqual([])
   expect(stateOf(8).workers.map(one => one.status)).toEqual(['running', 'reported'])
   expect(stateOf(7, [row('stop', '1797314050', SESSION, SIX, SIX_PLAN, '1-3', '-', '-', 'rm')]).workers[0]?.status).toBe('stopped')
+  // the agent ended with no report (core's end hook wrote the row): ended, not busy; after a report it stays reported
+  const ended = row('end', '1797314050', SESSION, SIX, SIX_PLAN, '1-3', '-', '-', 'auto')
+  expect(stateOf(7, [ended]).workers[0]?.status).toBe('ended')
+  expect(stateOf(8, [row('end', '1797314070', SESSION, COLOR, COLOR_PLAN, '1-3', '-', '-', 'auto')]).workers[1]?.status).toBe('reported')
   expect(leadStepNumbers('1-3')).toEqual([1, 2, 3])
   expect(leadStepNumbers('4, 5,7')).toEqual([4, 5, 7])
   expect(leadStepNumbers('')).toEqual([])

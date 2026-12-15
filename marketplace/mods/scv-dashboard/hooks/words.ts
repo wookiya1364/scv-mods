@@ -772,6 +772,7 @@ export const WORDS: Readonly<Record<string, readonly [english: string, japanese:
   '{#0}시간 {#1}분째': ['{0}h {1}m in', '{0}時間{1}分目'],
   '끝 보고함 · 호스트가 확인 중': ['reported done · host is checking', '完了を報告 · ホストが確認中'],
   '멈춤 · 허가를 기다림': ['stopped · waiting for a yes', '停止 · 許可待ち'],
+  '끝남 · 다시 맡기기를 기다림': ['ended · waiting to be handed the work again', '終了 · 再依頼待ち'],
   '하는 중': ['doing', '作業中'],
   '잠시 내려놓음': ['set down for now', 'いったん置いた'],
   '끝 · 확인 기다림': ['done · waiting for a look', '完了 · 確認待ち'],
