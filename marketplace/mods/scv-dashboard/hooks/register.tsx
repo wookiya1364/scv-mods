@@ -4366,8 +4366,9 @@ export const register: Register = on => {
     const leadDrawn = leadLook ? leadSvg(leadLook, pxOfCells(flowRoom)) : null
     // how many workers are at work and how many scopes are over: the card's top line, and the picture's other words.
     // An agent that ended before its scope was over is not at work: it is not counted, and its box in the picture says so.
-    const leadAtWork = leadState ? leadState.workers.filter(one => one.status !== 'ended').length : 0
-    const leadCounts = leadState ? [leadAtWork > 0 ? `에이전트 ${leadAtWork}명` : '', leadState.finished.length > 0 ? `끝난 일 ${leadState.finished.length}개` : ''].filter(Boolean).join(' · ') : ''
+    const leadAtWork = leadState ? leadState.workers.filter(one => one.status !== 'ended' && !one.isSession).length : 0
+    const leadSessions = leadState ? leadState.workers.filter(one => one.status !== 'ended' && one.isSession).length : 0
+    const leadCounts = leadState ? [leadAtWork > 0 ? `에이전트 ${leadAtWork}명` : '', leadSessions > 0 ? `전용 세션 ${leadSessions}개` : '', leadState.finished.length > 0 ? `끝난 일 ${leadState.finished.length}개` : ''].filter(Boolean).join(' · ') : ''
     const leadCardEl =
       Svg && leadLook && leadDrawn && leadDrawn.source !== '' && leadDrawn.source.length <= WHEEL_SOURCE_LIMIT
         ? card(

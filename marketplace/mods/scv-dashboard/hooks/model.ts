@@ -6920,7 +6920,8 @@ export type LeadForward = { kind: LeadKind; at: number; note: string; doneAt: nu
 // row, written by core's hook when a subagent stops): its scope is not over, so it keeps its box — the same box, at
 // rest — until an agent is launched for those steps again or the host closes it. It is never a finished scope.
 // tries: how many agents were given this scope, this one included (set from the second on). endNote: what the agent
-// said last, when the end row carries it.
+// said last, when the end row carries it. isSession: the scope was given to a dedicated session, not to an agent
+// that runs behind this one (the launch row's note is 'session') — the same box, named as a session.
 export type LeadWorker = {
   agent: string
   plan: string
@@ -6930,6 +6931,7 @@ export type LeadWorker = {
   forwards: LeadForward[]
   tries?: number
   endNote?: string
+  isSession?: boolean
 }
 export type LeadDone = { agent: string; plan: string; steps: string; startedAt: number; endedAt: number }
 export type LeadState = { workers: LeadWorker[]; finished: LeadDone[] }
@@ -6951,7 +6953,7 @@ export const leadWorkers = (rows: readonly LeadRow[]): LeadState =>
           ...state,
           workers: [
             ...state.workers.filter(one => one.agent !== row.agent && !isRetried(one)),
-            { agent: row.agent, plan: row.plan, steps: row.steps, startedAt: row.at, status: 'running', forwards: [], ...(tries > 1 ? { tries } : {}) },
+            { agent: row.agent, plan: row.plan, steps: row.steps, startedAt: row.at, status: 'running', forwards: [], ...(tries > 1 ? { tries } : {}), ...(row.note === 'session' ? { isSession: true } : {}) },
           ],
         }
       }
@@ -7075,7 +7077,7 @@ export const leadView = (
   const say = facts.say ?? ((text: string) => text)
   const ago = (at: number) => (leadMinutes(facts.now - at) < 1 ? '방금' : `${leadSpan(leadMinutes(facts.now - at))} 전`)
   const stepsText = (steps: string) => `${steps.replace(/-/g, '–')}단계`
-  const nameOf = (worker: { plan: string }) => `${leadShort(facts.titleOf(worker.plan))}의 에이전트`
+  const nameOf = (worker: { plan: string; isSession?: boolean }) => `${leadShort(facts.titleOf(worker.plan))}의 ${worker.isSession ? '전용 세션' : '에이전트'}`
   const last = state.workers
     .flatMap(worker => worker.forwards.map(one => ({ worker, one })))
     .reduce<{ worker: LeadWorker; one: LeadForward } | null>((latest, next) => (latest === null || next.one.at >= latest.one.at ? next : latest), null)
@@ -7106,13 +7108,22 @@ export const leadView = (
       rows: leadFlow(worker, facts.stagesOf(worker.plan), facts.signals).map(row => ({ ...row, label: say(LEAD_STATE[row.state]), tagText: row.tag ? say(LEAD_TAG[row.tag]) : '' })),
       foot:
         worker.status === 'ended'
-          ? [(worker.tries ?? 1) > 1 ? say(`${worker.tries ?? 1}번째 시도`) : '', say('다시 맡겨야 함'), worker.endNote ? say(`에이전트의 마지막 말: ${worker.endNote}`) : say('끝 보고 없이 끝남')].filter(one => one !== '').join(' · ')
+          ? [(worker.tries ?? 1) > 1 ? say(`${worker.tries ?? 1}번째 시도`) : '', say('다시 맡겨야 함'), worker.endNote ? say(`${worker.isSession ? '세션' : '에이전트'}의 마지막 말: ${worker.endNote}`) : say('끝 보고 없이 끝남')].filter(one => one !== '').join(' · ')
           : worker.forwards.length === 0
             ? say('받은 전달 0개 · 멈춘 적 없음')
             : '',
     }
   })
-  const atWork = state.workers.filter(one => one.status !== 'ended').length
+  const atWork = state.workers.filter(one => one.status !== 'ended' && !one.isSession).length
+  const sessionsAtWork = state.workers.filter(one => one.status !== 'ended' && one.isSession).length
+  const given =
+    atWork > 0 && sessionsAtWork > 0
+      ? say(`에이전트 ${atWork}명 · 전용 세션 ${sessionsAtWork}개에 단계를 맡김`)
+      : sessionsAtWork > 0
+        ? say(`전용 세션 ${sessionsAtWork}개에 단계를 맡김`)
+        : atWork > 0
+          ? say(`에이전트 ${atWork}명에게 단계를 맡김`)
+          : ''
   const done = [...state.finished]
     .reverse()
     .slice(0, LEAD_DONE_MAX)
@@ -7130,7 +7141,7 @@ export const leadView = (
   return {
     said: last ? { head: leadMinutes(facts.now - last.one.at) < 1 ? say('사람이 방금 보낸 말') : say(`사람이 보낸 말 · ${ago(last.one.at)}`), text: last.one.note } : null,
     hostTitle: say('호스트 세션'),
-    host: last ? say(`${LEAD_TAG[last.one.kind]} → ${nameOf(last.worker)}에게만 넘김`) : atWork > 0 ? say(`에이전트 ${atWork}명에게 단계를 맡김`) : cards.length > 0 ? say('지금 도는 에이전트 없음') : '',
+    host: last ? say(`${LEAD_TAG[last.one.kind]} → ${nameOf(last.worker)}${last.worker.isSession ? '에만' : '에게만'} 넘김`) : given !== '' ? given : cards.length > 0 ? say('지금 도는 에이전트 없음') : '',
     cards,
     doneTitle: say('끝난 일 (맡긴 범위 단위)'),
     done,

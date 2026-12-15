@@ -175,6 +175,52 @@ test('lead T30 끝내지 못하고 끝난 에이전트는 상자로 남는다 �
   ])
 })
 
+// the scope two agents could not finish is given to a dedicated session (the launch row's note is 'session', its
+// agent the session's name): the same box in the same place, named as a session — and it counts the tries
+const SWAMP_SESSION = row('launch', '1797335400', SESSION, 'swamp-session', SWAMP, '4,6', '-', '-', 'session')
+
+test('lead T40 전용 세션에 맡긴 범위는 같은 모양의 상자로 보이고 이름만 전용 세션이다', () => {
+  const state = swamp([SWAMP_END, SWAMP_SESSION])
+  expect(state.workers.map(one => [one.agent, one.steps, one.status, one.tries, one.isSession])).toEqual([['swamp-session', '4,6', 'running', 4, true]])
+  expect(state.finished).toEqual([])
+  const facts = { ...swampFacts, now: 1797335700_000 }
+  const view = leadView(state, facts)
+  expect(view.host).toBe('전용 세션 1개에 단계를 맡김')
+  expect(view.cards.map(card => [card.name, card.time, card.scope, card.isBusy, card.link.text, card.foot])).toEqual([
+    ['늪의 전용 세션', '5분째', '맡은 범위: 4,6단계', true, '전달 0개 · 안 멈춤', '받은 전달 0개 · 멈춘 적 없음'],
+  ])
+  expect(view.cards[0]?.rows.map(one => [one.step, one.label])).toEqual([
+    [4, '하는 중'],
+    [6, '대기'],
+  ])
+  // the box is drawn as an agent's box is: the same height for the same rows
+  expect(leadSvg(view, 400).height).toBe(leadSvg(leadView(swamp(), swampFacts), 400).height)
+
+  // an agent of another plan beside it: the host line counts each kind apart
+  const mixed = leadView(swamp([SWAMP_END, SWAMP_SESSION, row('launch', '1797335410', SESSION, 'agent9', SIX_PLAN, '1-3', '-', '-', 'auto')]), facts)
+  expect(mixed.host).toBe('에이전트 1명 · 전용 세션 1개에 단계를 맡김')
+  expect(mixed.cards.map(card => card.name)).toEqual(['늪의 전용 세션', '늪의 에이전트'])
+
+  // what the host passed goes to the session by name; a session that ended without finishing keeps its box
+  const passed = leadView(swamp([SWAMP_END, SWAMP_SESSION, row('forward', '1797335690', SESSION, 'swamp-session', SWAMP, '4,6', 'add', '-', '배경 한 장 더')]), facts)
+  expect(passed.host).toBe('추가 → 늪의 전용 세션에만 넘김')
+  const stopped = leadView(swamp([SWAMP_END, SWAMP_SESSION, row('end', '1797335690', SESSION, 'swamp-session', SWAMP, '4,6', '-', '-', '앱 창을 찾지 못함')]), facts)
+  expect(stopped.host).toBe('지금 도는 에이전트 없음')
+  expect(stopped.cards.map(card => [card.name, card.time, card.foot])).toEqual([['늪의 전용 세션', '끝내지 못함', '4번째 시도 · 다시 맡겨야 함 · 세션의 마지막 말: 앱 창을 찾지 못함']])
+
+  // closed after its end report: a finished scope like any other, no box left
+  const closed = swamp([SWAMP_END, SWAMP_SESSION, row('report', '1797335800', SESSION, 'swamp-session', SWAMP, '4,6', '-', '-', '-'), row('close', '1797335810', SESSION, 'swamp-session', SWAMP, '4,6', '-', '-', '-')])
+  expect(closed.workers).toEqual([])
+  expect(closed.finished.map(one => [one.agent, one.steps])).toEqual([['swamp-session', '4,6']])
+
+  // a row core writes when it refuses an agent's screen control (block) says nothing to the picture
+  expect(swamp([row('block', '1797335200', SESSION, 'agent3', SWAMP, '4,6', 'screen', '-', 'mcp__screen__click')])).toEqual(swamp())
+
+  // in English no Korean is left in the session box's own words
+  const english = leadView(swamp([SWAMP_END, SWAMP_SESSION]), { ...facts, say: toLang(PACKS.english ?? null) })
+  expect([english.host, english.cards[0]?.name.replace('늪', ''), english.cards[0]?.time, english.cards[0]?.foot].join(' ')).not.toMatch(/[가-힣]/)
+})
+
 // ── T31: a worker's flow ────────────────────────────────────────────────────────
 
 const flowOf = (forwards: LeadWorker['forwards']) => leadFlow(worker(forwards), stagesAtTwo(SIX_STEPS), SIGNALS).map(one => [one.tag ?? one.step, one.state])
