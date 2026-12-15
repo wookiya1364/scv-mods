@@ -165,6 +165,10 @@ import {
   statusWords,
   titleOf,
   returnLine,
+  originLine,
+  planLineage,
+  lineageText,
+  leadPlanSlug,
   suggestNext,
   summarizeAway,
   usageAlerts,
@@ -1485,7 +1489,8 @@ const viewNow = async ($: Api) => {
   const plans = withWorkStatus(parsed, reported)
   const seen = await read($, sessionsSeen)
   // a plan made after the last signal and not reported yet stands for the work until its first signal comes
-  const signalled = currentPlanOf(plans, ownSignals(reported, seen.own))
+  // a plan that came out of the plan being worked on (came_from) hangs under it: it does not take its place
+  const signalled = currentPlanOf(plans, ownSignals(reported, seen.own), true)
   const current = freshPlanOf(plans, signalled, reported, await $.clock.now()) ?? signalled
   const slug = viewSlugOf({ chosen: await read($, chosen), hostInView: await read($, hostInView), current: current?.slug ?? null })
 
@@ -4348,7 +4353,9 @@ export const register: Register = on => {
     // The lead picture, in the working session's own pane, over the agent card: the workers this session's lead
     // ledger names — what the host passed to which worker, each worker's steps as a flow, the scopes that are over.
     // Nothing is drawn without a ledger row of this session, where no picture can be drawn, or in a viewer's pane.
-    const leadState = mirrored || !Svg ? null : leadWorkers(leadRows(await read($, leadLedger), seenNow.own))
+    // a row written before its plan's folder existed names the plan without the date and the author
+    const planSlugs = plans.map(one => one.slug)
+    const leadState = mirrored || !Svg ? null : leadWorkers(leadRows(await read($, leadLedger), seenNow.own).map(row => ({ ...row, plan: leadPlanSlug(planSlugs, row.plan) })))
     const leadLook =
       leadState && (leadState.workers.length > 0 || leadState.finished.length > 0)
         ? leadView(leadState, {
@@ -5630,6 +5637,8 @@ export const register: Register = on => {
     // This session's plan: its own signals choose it; what the project's other sessions work on goes under the band.
     const barNow = nowBarOf(currentNow, plan.slug, at, zone)
     const othersNow = otherRows(othersAtWork(plans, reported, seenNow.own, seenNow.known, at), at, zone)
+    // The plan on screen with the plans it came out of and the plans that came out of it, oldest first.
+    const lineageNow = planLineage(plans, plan.slug)
     const splitNow = addedSplitOf(shot.plans.find(file => file.slug === plan.slug)?.planText ?? '', stages.length)
     // What the blocked-work card lists: the question shown as the card of the person's turn is not repeated there.
     const shownBlocks = withoutAsked(blocks, turnCard !== null)
@@ -6226,6 +6235,16 @@ export const register: Register = on => {
             ])}
           </Box>
         ) : null}
+        {lineageNow.length > 0 ? (
+          <Box key="plan-lineage" flexDirection="column" paddingX={1}>
+            <Text dimColor>계획 관계</Text>
+            {lineageNow.map(row => (
+              <Button key={`lineage-${row.slug}`} plain onPress={goPlan({ plan: row.slug, step: null })}>
+                {row.isHere ? <Text bold>{lineageText(row)}</Text> : <Text dimColor>{lineageText(row)}</Text>}
+              </Button>
+            ))}
+          </Box>
+        ) : null}
         {plans.length > 1 && Select ? (
           <Select
             key="plan"
@@ -6466,6 +6485,7 @@ export const register: Register = on => {
           'more',
           <Box key="more-fold" flexDirection="column">
         {returnLine(plan, plans) ? <Text dimColor>{returnLine(plan, plans)}</Text> : null}
+        {originLine(plan, plans) ? <Text dimColor>{originLine(plan, plans)}</Text> : null}
         {plan.history.length > 0 ? (
           <Box flexDirection="column">
             <Text dimColor>{`변경 이력 (최근 ${Math.min(3, plan.history.length)} / ${plan.history.length})`}</Text>

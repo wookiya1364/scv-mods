@@ -167,6 +167,7 @@ export const parsePlan = (file: PlanFile): Plan => withRedo({
   pausedBy: frontmatter(file.planText, 'paused_by') ?? '',
   resumeAt: frontmatter(file.planText, 'resume_at') ?? '',
   returnTo: frontmatter(file.planText, 'return_to') ?? '',
+  cameFrom: frontmatter(file.planText, 'came_from') ?? '',
   pausedOn: pauseNoteOf(file.planText).day,
   pausedWhy: pauseNoteOf(file.planText).why,
   splitWith: frontmatter(file.planText, 'split_with') ?? '',
@@ -246,6 +247,48 @@ export const titleOf = (plans: readonly Plan[], slug: string) => plans.find(plan
 // The line under the status for a plan made for another plan's detour: where the work goes when it ends.
 export const returnLine = (plan: Plan, plans: readonly Plan[]) =>
   plan.returnTo ? `끝나면 돌아갈 계획: ${titleOf(plans, plan.returnTo)}` : ''
+
+// The line under the status for a plan that came out of another plan which did not stop: where it came from.
+export const originLine = (plan: Plan, plans: readonly Plan[]) => (plan.cameFrom ? `나온 곳: ${titleOf(plans, plan.cameFrom)}` : '')
+
+// The plan a plan hangs under: the plan it came out of (which goes on), else the plan it goes back to (which waits).
+const parentOf = (plan: Plan) => plan.cameFrom || plan.returnTo || ''
+
+// The open plans that came out of a plan while it went on, in the list's order.
+export const offshootsOf = (plans: readonly Plan[], slug: string): Plan[] => plans.filter(plan => !plan.isArchived && plan.cameFrom === slug)
+
+// A plan's family as rows, the oldest plan first: the plans it came out of, itself, and the plans that came out of
+// it, each one step deeper than the plan it hangs under. link — how a row hangs under the row above it: offshoot
+// (the plan above goes on), detour (the plan above waits), root (nothing above). Empty when the plan stands alone.
+export type LineageRow = { slug: string; title: string; depth: number; status: string; link: 'root' | 'offshoot' | 'detour'; isHere: boolean }
+
+const LINEAGE_DEPTH_MAX = 8
+
+export const planLineage = (plans: readonly Plan[], slug: string): LineageRow[] => {
+  const find = (name: string) => plans.find(plan => plan.slug === name)
+  const here = find(slug)
+  if (!here) return []
+  const up = (plan: Plan, seen: readonly string[]): Plan => {
+    const above = find(parentOf(plan))
+
+    return above && !seen.includes(above.slug) && seen.length < LINEAGE_DEPTH_MAX ? up(above, [...seen, above.slug]) : plan
+  }
+  const down = (plan: Plan, depth: number, seen: readonly string[]): LineageRow[] => [
+    { slug: plan.slug, title: plan.title, depth, status: plan.status, link: depth === 0 ? 'root' : plan.cameFrom ? 'offshoot' : 'detour', isHere: plan.slug === slug },
+    ...(depth < LINEAGE_DEPTH_MAX ? plans.filter(one => parentOf(one) === plan.slug && !seen.includes(one.slug)).flatMap(one => down(one, depth + 1, [...seen, one.slug])) : []),
+  ]
+  const top = up(here, [here.slug])
+  const rows = down(top, 0, [top.slug])
+
+  return rows.length > 1 ? rows : []
+}
+
+// A family row as the pane writes it: the plan's name and what it is doing; a plan that came out of a plan which
+// goes on says so.
+export const LINEAGE_STATUS: Record<string, string> = { paused: '멈춰 둠', in_progress: '하는 중', testing: '하는 중', planned: '시작 전', archived: '끝남', done: '끝남' }
+
+export const lineageText = (row: LineageRow) =>
+  `${'  '.repeat(Math.max(0, row.depth - 1))}${row.depth > 0 ? '└ ' : ''}${row.title} · ${LINEAGE_STATUS[row.status] ?? row.status}${row.link === 'offshoot' ? ' · 갈라져 나옴' : ''}`
 
 // Plans by status; archived ones the most recently archived first (a plan with no record date last), then by name.
 export const parsePlans = (files: readonly PlanFile[]): Plan[] =>
@@ -1305,13 +1348,24 @@ export type CurrentPlan = { slug: string; title: string; step: number; at: numbe
 
 const newestOf = (signals: readonly StepSignal[]): StepSignal | null => signals.reduce<StepSignal | null>((best, one) => (best === null || one.at >= best.at ? one : best), null)
 
-export const currentPlanOf = (plans: readonly Plan[], signals: readonly StepSignal[]): CurrentPlan | null => {
-  const open = plans.filter(plan => !plan.isArchived && (plan.status === 'in_progress' || plan.status === 'testing' || plan.status === 'planned'))
-  const newest = newestOf(signals.filter(signal => open.some(plan => plan.slug === signal.plan)))
-  if (!newest) return null
-  const started = newestOf(signals.filter(signal => signal.plan === newest.plan && signal.state === 'doing'))
+// isTrunk: a plan that came out of an open plan (came_from) does not take its place — the plan it came out of stays
+// the one being worked on, and the newer plan hangs under it. That plan's own newest signal gives the step and the
+// time; when it has none here (another session reports its steps), the step is 0 and the time is the newer plan's.
+const trunkOf = (open: readonly Plan[], slug: string, seen: readonly string[] = []): string => {
+  const from = open.find(plan => plan.slug === slug)?.cameFrom ?? ''
 
-  return { slug: newest.plan, title: titleOf(open, newest.plan), step: (started ?? newest).step, at: newest.at }
+  return from !== '' && !seen.includes(from) && open.some(plan => plan.slug === from) ? trunkOf(open, from, [...seen, slug]) : slug
+}
+
+export const currentPlanOf = (plans: readonly Plan[], signals: readonly StepSignal[], isTrunk = false): CurrentPlan | null => {
+  const open = plans.filter(plan => !plan.isArchived && (plan.status === 'in_progress' || plan.status === 'testing' || plan.status === 'planned'))
+  const newestOpen = newestOf(signals.filter(signal => open.some(plan => plan.slug === signal.plan)))
+  if (!newestOpen) return null
+  const slug = isTrunk ? trunkOf(open, newestOpen.plan) : newestOpen.plan
+  const newest = newestOf(signals.filter(signal => signal.plan === slug)) ?? newestOpen
+  const started = newestOf(signals.filter(signal => signal.plan === slug && signal.state === 'doing'))
+
+  return { slug, title: titleOf(open, slug), step: newest.plan === slug ? (started ?? newest).step : 0, at: newest.at }
 }
 
 // The signals this session reported: those whose `by` is one of its ids (a session's id changes when its conversation
@@ -6921,7 +6975,9 @@ export type LeadForward = { kind: LeadKind; at: number; note: string; doneAt: nu
 // rest — until an agent is launched for those steps again or the host closes it. It is never a finished scope.
 // tries: how many agents were given this scope, this one included (set from the second on). endNote: what the agent
 // said last, when the end row carries it. isSession: the scope was given to a dedicated session, not to an agent
-// that runs behind this one (the launch row's note is 'session') — the same box, named as a session.
+// that runs behind this one (the launch row's note is 'session') — the same box, named as a session. note: what the
+// launch row said the worker is to do (the host's words), when it says so. aliases: the other ids the ledger names
+// this worker by.
 export type LeadWorker = {
   agent: string
   plan: string
@@ -6932,6 +6988,8 @@ export type LeadWorker = {
   tries?: number
   endNote?: string
   isSession?: boolean
+  note?: string
+  aliases?: string[]
 }
 export type LeadDone = { agent: string; plan: string; steps: string; startedAt: number; endedAt: number }
 export type LeadState = { workers: LeadWorker[]; finished: LeadDone[] }
@@ -6948,18 +7006,31 @@ export const leadWorkers = (rows: readonly LeadRow[]): LeadState =>
         const numbers = leadStepNumbers(row.steps)
         const isRetried = (one: LeadWorker) => one.agent !== row.agent && one.status === 'ended' && one.plan === row.plan && leadStepNumbers(one.steps).some(step => numbers.includes(step))
         const tries = state.workers.filter(isRetried).reduce((sum, one) => sum + (one.tries ?? 1), 1)
+        const isSession = row.note === 'session'
+        const note = isSession || row.note === 'auto' ? '' : row.note
+        // one scope written twice while its worker is open — by core's hook under the agent's id and by the host
+        // under the name it gave the agent — is one worker: the first row's box stays, the second id is another
+        // name for it, and rows under either id are that worker's
+        const same = state.workers.find(
+          one => one.agent !== row.agent && one.status !== 'ended' && Boolean(one.isSession) === isSession && one.plan === row.plan && leadStepNumbers(one.steps).join(',') === numbers.join(','),
+        )
+        if (same)
+          return {
+            ...state,
+            workers: state.workers.map(one => (one === same ? { ...one, aliases: [...(one.aliases ?? []), row.agent], ...(one.note || note === '' ? {} : { note }) } : one)),
+          }
 
         return {
           ...state,
           workers: [
             ...state.workers.filter(one => one.agent !== row.agent && !isRetried(one)),
-            { agent: row.agent, plan: row.plan, steps: row.steps, startedAt: row.at, status: 'running', forwards: [], ...(tries > 1 ? { tries } : {}), ...(row.note === 'session' ? { isSession: true } : {}) },
+            { agent: row.agent, plan: row.plan, steps: row.steps, startedAt: row.at, status: 'running', forwards: [], ...(tries > 1 ? { tries } : {}), ...(isSession ? { isSession: true } : {}), ...(note !== '' ? { note } : {}) },
           ],
         }
       }
-      const worker = state.workers.find(one => one.agent === row.agent)
+      const worker = state.workers.find(one => one.agent === row.agent || (one.aliases ?? []).includes(row.agent))
       if (!worker) return state
-      const put = (next: LeadWorker): LeadState => ({ ...state, workers: state.workers.map(one => (one.agent === row.agent ? next : one)) })
+      const put = (next: LeadWorker): LeadState => ({ ...state, workers: state.workers.map(one => (one === worker ? next : one)) })
       if (row.kind === 'forward' && LEAD_KINDS.includes(row.what)) return put({ ...worker, forwards: [...worker.forwards, { kind: row.what as LeadKind, at: row.at, note: row.note, doneAt: null }] })
       if (row.kind === 'finish') {
         const open = worker.forwards.findIndex(one => one.doneAt === null && one.kind === row.what)
@@ -6973,7 +7044,7 @@ export const leadWorkers = (rows: readonly LeadRow[]): LeadState =>
       if (row.kind === 'end') return put({ ...worker, status: 'ended', ...(row.note !== '' && row.note !== '-' && row.note !== 'auto' ? { endNote: row.note } : {}) })
       if (row.kind === 'close')
         return {
-          workers: state.workers.filter(one => one.agent !== row.agent),
+          workers: state.workers.filter(one => one !== worker),
           finished: [...state.finished, { agent: worker.agent, plan: worker.plan, steps: worker.steps, startedAt: worker.startedAt, endedAt: row.at }],
         }
 
@@ -7061,6 +7132,16 @@ export const LEAD_DONE_MAX = 5
 
 // A plan's short name: its title up to the ' — ', or — for a plan the pane does not have — its folder name without
 // the date and the author.
+// The plan folder a ledger row means: the name as written when a plan has it, else the one plan whose folder name
+// ends with it (a row written before the plan's folder existed holds the name without the date and the author),
+// else the name as written.
+export const leadPlanSlug = (slugs: readonly string[], name: string): string => {
+  if (name === '' || slugs.includes(name)) return name
+  const ends = slugs.filter(slug => slug.endsWith(`-${name}`))
+
+  return ends.length === 1 ? (ends[0] ?? name) : name
+}
+
 const leadShort = (title: string) => (title.split(' — ')[0] ?? title).trim().replace(/^\d{8}-[^-]+-/, '')
 // How long ago, to the minute: a picture that can move is a new document whenever its text changes, so nothing in
 // it counts seconds.
@@ -7077,7 +7158,11 @@ export const leadView = (
   const say = facts.say ?? ((text: string) => text)
   const ago = (at: number) => (leadMinutes(facts.now - at) < 1 ? '방금' : `${leadSpan(leadMinutes(facts.now - at))} 전`)
   const stepsText = (steps: string) => `${steps.replace(/-/g, '–')}단계`
-  const nameOf = (worker: { plan: string; isSession?: boolean }) => `${leadShort(facts.titleOf(worker.plan))}의 ${worker.isSession ? '전용 세션' : '에이전트'}`
+  // the kind stands first: a long plan name is cut at its end, and the kind is what tells two boxes apart. A plan the
+  // pane does not have is named by what the launch said the worker is to do.
+  const kindOf = (worker: { isSession?: boolean }) => (worker.isSession ? '전용 세션' : '에이전트')
+  const planOf = (worker: { plan: string; note?: string }) => (facts.titleOf(worker.plan) === worker.plan && worker.note ? worker.note : leadShort(facts.titleOf(worker.plan)))
+  const nameOf = (worker: { plan: string; isSession?: boolean; note?: string }) => `${kindOf(worker)} · ${planOf(worker)}`
   const last = state.workers
     .flatMap(worker => worker.forwards.map(one => ({ worker, one })))
     .reduce<{ worker: LeadWorker; one: LeadForward } | null>((latest, next) => (latest === null || next.one.at >= latest.one.at ? next : latest), null)
@@ -7141,7 +7226,7 @@ export const leadView = (
   return {
     said: last ? { head: leadMinutes(facts.now - last.one.at) < 1 ? say('사람이 방금 보낸 말') : say(`사람이 보낸 말 · ${ago(last.one.at)}`), text: last.one.note } : null,
     hostTitle: say('호스트 세션'),
-    host: last ? say(`${LEAD_TAG[last.one.kind]} → ${nameOf(last.worker)}${last.worker.isSession ? '에만' : '에게만'} 넘김`) : given !== '' ? given : cards.length > 0 ? say('지금 도는 에이전트 없음') : '',
+    host: last ? say(`${LEAD_TAG[last.one.kind]} → ${kindOf(last.worker)}${last.worker.isSession ? '에만' : '에게만'} 넘김 · ${planOf(last.worker)}`) : given !== '' ? given : cards.length > 0 ? say('지금 도는 에이전트 없음') : '',
     cards,
     doneTitle: say('끝난 일 (맡긴 범위 단위)'),
     done,

@@ -146,7 +146,7 @@ test('lead T30 끝내지 못하고 끝난 에이전트는 상자로 남는다 �
   const view = leadView(swamp([SWAMP_END]), swampFacts)
   expect(view.host).toBe('지금 도는 에이전트 없음')
   expect(view.cards.map(card => [card.name, card.time, card.scope, card.isBusy, card.link.text, card.foot])).toEqual([
-    ['늪의 에이전트', '끝내지 못함', '맡은 범위: 4,6단계', false, '전달 0개', '3번째 시도 · 다시 맡겨야 함 · 끝 보고 없이 끝남'],
+    ['에이전트 · 늪', '끝내지 못함', '맡은 범위: 4,6단계', false, '전달 0개', '3번째 시도 · 다시 맡겨야 함 · 끝 보고 없이 끝남'],
   ])
   expect(view.cards[0]?.rows.map(one => [one.step, one.label])).toEqual([
     [4, '대기'],
@@ -187,7 +187,7 @@ test('lead T40 전용 세션에 맡긴 범위는 같은 모양의 상자로 보�
   const view = leadView(state, facts)
   expect(view.host).toBe('전용 세션 1개에 단계를 맡김')
   expect(view.cards.map(card => [card.name, card.time, card.scope, card.isBusy, card.link.text, card.foot])).toEqual([
-    ['늪의 전용 세션', '5분째', '맡은 범위: 4,6단계', true, '전달 0개 · 안 멈춤', '받은 전달 0개 · 멈춘 적 없음'],
+    ['전용 세션 · 늪', '5분째', '맡은 범위: 4,6단계', true, '전달 0개 · 안 멈춤', '받은 전달 0개 · 멈춘 적 없음'],
   ])
   expect(view.cards[0]?.rows.map(one => [one.step, one.label])).toEqual([
     [4, '하는 중'],
@@ -199,14 +199,14 @@ test('lead T40 전용 세션에 맡긴 범위는 같은 모양의 상자로 보�
   // an agent of another plan beside it: the host line counts each kind apart
   const mixed = leadView(swamp([SWAMP_END, SWAMP_SESSION, row('launch', '1797335410', SESSION, 'agent9', SIX_PLAN, '1-3', '-', '-', 'auto')]), facts)
   expect(mixed.host).toBe('에이전트 1명 · 전용 세션 1개에 단계를 맡김')
-  expect(mixed.cards.map(card => card.name)).toEqual(['늪의 전용 세션', '늪의 에이전트'])
+  expect(mixed.cards.map(card => card.name)).toEqual(['전용 세션 · 늪', '에이전트 · 늪'])
 
   // what the host passed goes to the session by name; a session that ended without finishing keeps its box
   const passed = leadView(swamp([SWAMP_END, SWAMP_SESSION, row('forward', '1797335690', SESSION, 'swamp-session', SWAMP, '4,6', 'add', '-', '배경 한 장 더')]), facts)
-  expect(passed.host).toBe('추가 → 늪의 전용 세션에만 넘김')
+  expect(passed.host).toBe('추가 → 전용 세션에만 넘김 · 늪')
   const stopped = leadView(swamp([SWAMP_END, SWAMP_SESSION, row('end', '1797335690', SESSION, 'swamp-session', SWAMP, '4,6', '-', '-', '앱 창을 찾지 못함')]), facts)
   expect(stopped.host).toBe('지금 도는 에이전트 없음')
-  expect(stopped.cards.map(card => [card.name, card.time, card.foot])).toEqual([['늪의 전용 세션', '끝내지 못함', '4번째 시도 · 다시 맡겨야 함 · 세션의 마지막 말: 앱 창을 찾지 못함']])
+  expect(stopped.cards.map(card => [card.name, card.time, card.foot])).toEqual([['전용 세션 · 늪', '끝내지 못함', '4번째 시도 · 다시 맡겨야 함 · 세션의 마지막 말: 앱 창을 찾지 못함']])
 
   // closed after its end report: a finished scope like any other, no box left
   const closed = swamp([SWAMP_END, SWAMP_SESSION, row('report', '1797335800', SESSION, 'swamp-session', SWAMP, '4,6', '-', '-', '-'), row('close', '1797335810', SESSION, 'swamp-session', SWAMP, '4,6', '-', '-', '-')])
@@ -282,10 +282,10 @@ const midView = (say?: (text: string) => string) => {
 test('lead T32 보라 길과 움직이는 점은 열린 전달에만, 깜빡임은 하는 중인 줄에만, 끝난 줄은 초록', () => {
   const view = midView()
   expect(view.said).toEqual({ head: '사람이 방금 보낸 말', text: 'b.txt 는 필요 없어. 지워 줘.' })
-  expect(view.host).toBe('삭제 → 여섯 줄의 에이전트에게만 넘김')
+  expect(view.host).toBe('삭제 → 에이전트에게만 넘김 · 여섯 줄')
   expect(view.cards.map(card => [card.name, card.time, card.scope, card.link.tone, card.link.text, card.foot])).toEqual([
-    ['여섯 줄의 에이전트', '3분째', '맡은 범위: 1–3단계', 'open', '삭제 전달 · 방금', ''],
-    ['색 카드의 에이전트', '3분째', '맡은 범위: 1–3단계', 'none', '전달 0개 · 안 멈춤', '받은 전달 0개 · 멈춘 적 없음'],
+    ['에이전트 · 여섯 줄', '3분째', '맡은 범위: 1–3단계', 'open', '삭제 전달 · 방금', ''],
+    ['에이전트 · 색 카드', '3분째', '맡은 범위: 1–3단계', 'none', '전달 0개 · 안 멈춤', '받은 전달 0개 · 멈춘 적 없음'],
   ])
   expect(view.cards[0]?.rows.map(one => [one.tagText || one.step, one.label])).toEqual([
     [1, '끝'],
@@ -332,7 +332,7 @@ test('lead T32 열린 전달이 없으면 움직이는 점이 없고, 끝난 에
 
   // the colour-cards worker is closed: one box left, its scope under what is over
   const oneLeft = leadView(stateOf(10), facts(1797314080))
-  expect(oneLeft.cards.map(card => card.name)).toEqual(['여섯 줄의 에이전트'])
+  expect(oneLeft.cards.map(card => card.name)).toEqual(['에이전트 · 여섯 줄'])
   expect(oneLeft.done).toEqual([{ head: '✓ 색 카드 1–3단계 · 3분 16초 걸림', text: 'cards/red.txt 에 red 한 줄을 쓴다 외 2단계' }])
   expect(leadSvg(oneLeft, 400).source).toContain('끝난 일 (맡긴 범위 단위)')
 
@@ -492,7 +492,8 @@ test('lead T32 영어 · 일본어를 고르면 그림의 틀 글에 한글이 �
     expect(fixed.filter(text => /[가-힣]/.test(text))).toEqual([])
   }
   // the plan's own name stays as it was written
-  expect(midView(toLang(PACKS.english ?? null)).cards[0]?.name).toBe('Agent of 여섯 줄')
+  expect(midView(toLang(PACKS.english ?? null)).cards[0]?.name).toBe('Agent · 여섯 줄')
+  expect(midView(toLang(PACKS.english ?? null)).host).toBe('Delete → passed only to the agent · 여섯 줄')
 })
 
 test('lead T32 긴 줄의 글은 두 줄로 놓이고(더 길면 둘째 줄 끝이 …), 그만큼 줄과 상자가 높아진다', () => {

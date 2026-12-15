@@ -16566,7 +16566,7 @@ test('lead T33 에이전트가 도는 동안 그림이 보인다 — 넘긴 말�
   expect(picture?.alt).toBe('에이전트 그림 — 에이전트 2명')
   expect(picture?.isInteractive).toBe(true)
   const source = picture?.source ?? ''
-  for (const text of ['사람이 방금 보낸 말', 'b.txt 는 필요 없어. 지워 줘.', '호스트 세션', '삭제 → 여섯 줄의 에이전트에게만 넘김', '여섯 줄의 에이전트', '색 카드의 에이전트', '삭제 전달 · 방금', '전달 0개 · 안 멈춤', '잠시 내려놓음', '첫 글 파일 만들기', '둘째 카드 만들기']) expect(source).toContain(text)
+  for (const text of ['사람이 방금 보낸 말', 'b.txt 는 필요 없어. 지워 줘.', '호스트 세션', '삭제 → 에이전트에게만 넘김 · 여섯 줄', '에이전트 · 여섯 줄', '에이전트 · 색 카드', '삭제 전달 · 방금', '전달 0개 · 안 멈춤', '잠시 내려놓음', '첫 글 파일 만들기', '둘째 카드 만들기']) expect(source).toContain(text)
   expect(source.split('class="way open"').length - 1).toBe(1)
   expect(source.split('class="way none"').length - 1).toBe(1)
   expect(source).not.toContain('Bash')
@@ -16598,7 +16598,7 @@ test('lead T33 모두 닫히면 에이전트 상자 없이 끝난 일만 남고,
   expect(source).toContain('끝난 일 (맡긴 범위 단위)')
   expect(source).toContain('✓ 여섯 줄 1–3단계 · 1분 35초 걸림')
   expect(source).toContain('✓ 색 카드 1–3단계 · 59초 걸림')
-  expect(source).not.toContain('의 에이전트')
+  expect(source).not.toContain('에이전트 · ')
   expect(source).not.toContain('class="way')
 })
 

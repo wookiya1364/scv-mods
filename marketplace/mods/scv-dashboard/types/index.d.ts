@@ -34,6 +34,8 @@ export type Plan = {
   pausedBy: string
   resumeAt: string
   returnTo: string
+  // A plan that came out of another plan which did not stop: that plan. '' when absent.
+  cameFrom?: string
   // When and why it was set aside, from its newest 보류 entry: the day as 'MM-DD' and the reason. '' when absent.
   pausedOn?: string
   pausedWhy?: string
