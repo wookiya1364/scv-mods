@@ -6916,9 +6916,9 @@ const LEAD_KINDS: readonly string[] = ['add', 'change', 'delete']
 // doneAt: when the worker said that passed work was over (the ledger's finish row); null while it is open.
 export type LeadForward = { kind: LeadKind; at: number; note: string; doneAt: number | null }
 // status: running — at work; reported — it said its steps are over and the host has not closed it yet; stopped —
-// it stopped before something that needs the person's yes; ended — the agent itself ended (the ledger's end row, written
-// by core's hook when a subagent stops) without a report, cut off or done — its steps stay as the plan says.
-export type LeadWorker = { agent: string; plan: string; steps: string; startedAt: number; status: 'running' | 'reported' | 'stopped' | 'ended'; forwards: LeadForward[] }
+// it stopped before something that needs the person's yes. An agent that ended with no report (the ledger's end row,
+// written by core's hook when a subagent stops) is no worker any more: it goes to the finished scopes, like a close row.
+export type LeadWorker = { agent: string; plan: string; steps: string; startedAt: number; status: 'running' | 'reported' | 'stopped'; forwards: LeadForward[] }
 export type LeadDone = { agent: string; plan: string; steps: string; startedAt: number; endedAt: number }
 export type LeadState = { workers: LeadWorker[]; finished: LeadDone[] }
 
@@ -6942,9 +6942,9 @@ export const leadWorkers = (rows: readonly LeadRow[]): LeadState =>
       }
       if (row.kind === 'report') return put({ ...worker, status: 'reported' })
       if (row.kind === 'stop') return put({ ...worker, status: 'stopped' })
-      if (row.kind === 'end') return put({ ...worker, status: worker.status === 'reported' ? 'reported' : 'ended' })
+      if (row.kind === 'end' && worker.status === 'reported') return state
       if (row.kind === 'permit' || row.kind === 'refuse') return put({ ...worker, status: 'running' })
-      if (row.kind === 'close') return { workers: state.workers.filter(one => one.agent !== row.agent), finished: [...state.finished, { agent: worker.agent, plan: worker.plan, steps: worker.steps, startedAt: worker.startedAt, endedAt: row.at }] }
+      if (row.kind === 'close' || row.kind === 'end') return { workers: state.workers.filter(one => one.agent !== row.agent), finished: [...state.finished, { agent: worker.agent, plan: worker.plan, steps: worker.steps, startedAt: worker.startedAt, endedAt: row.at }] }
 
       return state
     },
@@ -7056,7 +7056,7 @@ export const leadView = (
 
     return {
       name: say(nameOf(worker)),
-      time: worker.status === 'reported' ? say('끝 보고함 · 호스트가 확인 중') : worker.status === 'stopped' ? say('멈춤 · 허가를 기다림') : worker.status === 'ended' ? say('끝남 · 다시 맡기기를 기다림') : minutes < 1 ? say('방금 시작') : say(`${leadSpan(minutes)}째`),
+      time: worker.status === 'reported' ? say('끝 보고함 · 호스트가 확인 중') : worker.status === 'stopped' ? say('멈춤 · 허가를 기다림') : minutes < 1 ? say('방금 시작') : say(`${leadSpan(minutes)}째`),
       scope: say(`맡은 범위: ${stepsText(worker.steps)}`),
       isBusy: worker.status === 'running',
       link: newest
