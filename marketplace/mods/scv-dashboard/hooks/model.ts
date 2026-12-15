@@ -7098,6 +7098,7 @@ const LEAD_CH = 7.8
 const LEAD_SMALL_CH = 6.6
 const LEAD_ROW_PX = 24
 const LEAD_ROW_GAP = 3
+const LEAD_LINE_PX = 17
 const LEAD_BOX_PX = 46
 // The widest the picture is drawn: wider, its lines run too far from their states to read across.
 export const LEAD_WIDTH_MAX = 560
@@ -7109,6 +7110,19 @@ const leadFit = (text: string, px: number, ch = LEAD_CH): string => {
 
   return columnsOf(text) <= cells ? text : `${cutToCells(text, cells - 1)[0] ?? ''}…`
 }
+
+// A row's sentence as the lines it is drawn on: one when it fits the width, else two — the second cut with '…' when
+// there is still more. A row never takes more than two lines, so a box of long sentences stays short.
+export const leadLines = (name: string, px: number, ch = LEAD_CH): string[] => {
+  const cells = Math.max(2, Math.floor(px / ch))
+  const lines = wrapToCells(name, cells)
+  if (lines.length <= 2) return lines.length === 0 ? [''] : lines
+
+  return [lines[0] ?? '', leadFit(lines.slice(1).join(' '), px, ch)]
+}
+
+// How high a row is for its lines: a second line adds one line's height.
+const leadRowHigh = (lines: readonly string[]): number => LEAD_ROW_PX + (lines.length > 1 ? LEAD_LINE_PX : 0)
 
 // Whether a lead picture has something that moves (a worker at work, a line in hand, open passed work): only then
 // does it need the frame that lets a picture move.
@@ -7158,7 +7172,16 @@ export const leadSvg = (view: LeadView, width: number): { source: string; width:
     const top = y
     const headY = top + 17
     const rowsTop = top + 52
-    const high = 52 + card.rows.length * (LEAD_ROW_PX + LEAD_ROW_GAP) + (card.foot ? 20 : 0) + 8
+    // a sentence too long for its line takes a second one, so what the work is stays readable
+    const placed = card.rows.reduce<{ at: number; lines: string[]; nameX: number }[]>((list, row) => {
+      const last = list[list.length - 1]
+      const nameX = cardX + (row.tag ? 58 : 36)
+      const room = cardX + cardW - nameX - 16 - Math.ceil(columnsOf(row.label) * LEAD_SMALL_CH) - 10
+
+      return [...list, { at: last ? last.at + leadRowHigh(last.lines) + LEAD_ROW_GAP : 0, lines: leadLines(row.name, room), nameX }]
+    }, [])
+    const rowsHigh = placed.reduce((sum, one) => sum + leadRowHigh(one.lines) + LEAD_ROW_GAP, 0)
+    const high = 52 + rowsHigh + (card.foot ? 20 : 0) + 8
     // the way from the host: down its lane, then across to the worker's name
     const way = `M${lane} ${hostBottom}V${headY}H${cardX - 7}`
     parts.push(
@@ -7170,21 +7193,21 @@ export const leadSvg = (view: LeadView, width: number): { source: string; width:
       text(cardX + 12, top + 40, leadFit(card.scope, cardW - 24, LEAD_SMALL_CH), 'sm dim'),
     )
     card.rows.forEach((row, at) => {
-      const rowY = rowsTop + at * (LEAD_ROW_PX + LEAD_ROW_GAP)
-      const stateWide = Math.ceil(columnsOf(row.label) * LEAD_SMALL_CH)
+      const place = placed[at]
+      if (!place) return
+      const rowY = rowsTop + place.at
       const tone = row.state === 'done' || row.state === 'review' ? 'rw gn' : row.state === 'doing' ? 'rw am blink' : 'rw'
       // a step's sentence starts right after its number; a passed line's, after its tag
-      const nameX = cardX + (row.tag ? 58 : 36)
       parts.push(
-        `<rect class="${tone}" x="${cardX + 8}" y="${rowY}" width="${cardW - 16}" height="${LEAD_ROW_PX}" rx="4"/>`,
+        `<rect class="${tone}" x="${cardX + 8}" y="${rowY}" width="${cardW - 16}" height="${leadRowHigh(place.lines)}" rx="4"/>`,
         row.tag
           ? `<rect class="pill" x="${cardX + 12}" y="${rowY + 3}" width="38" height="18" rx="9"/>${text(cardX + 31, rowY + 16, row.tagText, 'sm wh', 'middle')}`
           : text(cardX + 22, rowY + 17, String(row.step ?? ''), 'dim', 'middle'),
-        text(nameX, rowY + 17, leadFit(row.name, cardX + cardW - nameX - 16 - stateWide - 10)),
+        ...place.lines.map((line, n) => text(place.nameX, rowY + 17 + n * LEAD_LINE_PX, line)),
         text(cardX + cardW - 16, rowY + 16, row.label, row.state === 'waiting' || row.state === 'held' ? 'sm dim' : 'sm', 'end'),
       )
     })
-    if (card.foot) parts.push(text(cardX + 12, rowsTop + card.rows.length * (LEAD_ROW_PX + LEAD_ROW_GAP) + 13, leadFit(card.foot, cardW - 24, LEAD_SMALL_CH), 'sm dim'))
+    if (card.foot) parts.push(text(cardX + 12, rowsTop + rowsHigh + 13, leadFit(card.foot, cardW - 24, LEAD_SMALL_CH), 'sm dim'))
     if (card.link.tone === 'open') {
       const down = headY - hostBottom
       const across = cardX - 8 - lane

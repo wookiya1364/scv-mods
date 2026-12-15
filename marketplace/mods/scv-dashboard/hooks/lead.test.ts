@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { LEAD_COLOR, LEAD_DONE_MAX, leadFlow, leadMoves, leadRows, leadStepName, leadStepNumbers, leadSvg, leadView, leadWorkers } from './model'
+import { LEAD_COLOR, LEAD_DONE_MAX, leadFlow, leadLines, leadMoves, leadRows, leadStepName, leadStepNumbers, leadSvg, leadView, leadWorkers } from './model'
 import type { LeadWorker } from './model'
 import { PACKS, toLang } from './lang'
 import type { Stage, StepSignal } from '../types'
@@ -248,4 +248,25 @@ test('lead T32 영어 · 일본어를 고르면 그림의 틀 글에 한글이 �
   }
   // the plan's own name stays as it was written
   expect(midView(toLang(PACKS.english ?? null)).cards[0]?.name).toBe('Worker of 여섯 줄')
+})
+
+test('lead T32 긴 줄의 글은 두 줄로 놓이고(더 길면 둘째 줄 끝이 …), 그만큼 줄과 상자가 높아진다', () => {
+  // it fits: one line, as written
+  expect(leadLines('짧은 글', 200)).toEqual(['짧은 글'])
+  expect(leadLines('', 200)).toEqual([''])
+  // too long for one line: cut between words into two; longer still, the second line ends with …
+  const two = leadLines('창의 시험에 실제 엔진 실행의 지휘 기록 13줄과 시험 계획의 글을 넣어 돌리고, 그 그림을 승인된 시안과 나란히 놓는다', 180)
+  expect(two.length).toBe(2)
+  expect(two[0]).toBe('창의 시험에 실제 엔진')
+  expect(two[1]?.endsWith('…')).toBe(true)
+  expect(leadLines('창의 시험에 실제 엔진 실행의 지휘 기록', 180)).toEqual(['창의 시험에 실제 엔진', '실행의 지휘 기록'])
+
+  // a narrow picture: the same rows, some of them on two lines, so the picture is higher
+  const view = midView()
+  const wide = leadSvg(view, 400)
+  const narrow = leadSvg(view, 260)
+  expect(count(narrow.source, 'height="41" rx="4"')).toBeGreaterThan(count(wide.source, 'height="41" rx="4"'))
+  expect(narrow.height).toBeGreaterThan(wide.height)
+  // every row keeps its one coloured band
+  expect(count(narrow.source, 'class="rw')).toBe(count(wide.source, 'class="rw'))
 })
