@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { LEAD_COLOR, LEAD_DONE_MAX, leadFlow, leadLines, leadMoves, leadRows, leadStepName, leadStepNumbers, leadSvg, leadView, leadWorkers } from './model'
+import { LEAD_COLOR, LEAD_DONE_MAX, leadFlow, leadHaltedLines, leadLines, leadMoves, leadRows, leadStepName, leadStepNumbers, leadSvg, leadView, leadWorkers } from './model'
 import type { LeadWorker } from './model'
 import { PACKS, toLang } from './lang'
 import type { Stage, StepSignal } from '../types'
@@ -100,7 +100,11 @@ test('lead T30 넘긴 일의 끝 줄은 그 종류의 가장 오래 열린 전�
   // launched one after another on the same steps show one box, not three; after a report it stays reported
   const ended = row('end', '1797314050', SESSION, SIX, SIX_PLAN, '1-3', '-', '-', 'auto')
   expect(stateOf(7, [ended]).workers.map(one => one.agent)).toEqual([COLOR])
-  expect(stateOf(7, [ended]).finished.map(one => [one.agent, one.plan, one.steps])).toEqual([[SIX, SIX_PLAN, '1-3']])
+  // … and never a finished (✓) line: the scope is not over. It is counted as halted, one line per scope
+  expect(stateOf(7, [ended]).finished).toEqual([])
+  expect(stateOf(7, [ended]).halted.map(one => [one.agent, one.plan, one.steps])).toEqual([[SIX, SIX_PLAN, '1-3']])
+  const twice = { agent: 'x', plan: SIX_PLAN, steps: '4,6', startedAt: 0, endedAt: 1 }
+  expect(leadHaltedLines([twice, { ...twice, agent: 'y' }], { titleOf: () => '늪' })).toEqual(['늪 · 4,6단계 — 에이전트가 2번 끝내지 못하고 멈춤 (아직 안 끝남)'])
   expect(stateOf(8, [row('end', '1797314070', SESSION, COLOR, COLOR_PLAN, '1-3', '-', '-', 'auto')]).workers[1]?.status).toBe('reported')
   expect(leadStepNumbers('1-3')).toEqual([1, 2, 3])
   expect(leadStepNumbers('4, 5,7')).toEqual([4, 5, 7])
@@ -235,8 +239,8 @@ test('lead T32 열린 전달이 없으면 움직이는 점이 없고, 끝난 에
 })
 
 test('lead T32 에이전트도 끝난 일도 없으면 빈 값이고, 끝난 일은 가장 새 것부터 정해진 수만 보인다', () => {
-  expect(leadSvg(leadView({ workers: [], finished: [] }, facts(0)), 400)).toEqual({ source: '', width: 0, height: 0 })
-  const many = { workers: [], finished: Array.from({ length: LEAD_DONE_MAX + 2 }, (_, i) => ({ agent: `a${i}`, plan: SIX_PLAN, steps: `${i + 1}`, startedAt: 0, endedAt: 60_000 })) }
+  expect(leadSvg(leadView({ workers: [], finished: [], halted: [] }, facts(0)), 400)).toEqual({ source: '', width: 0, height: 0 })
+  const many = { workers: [], halted: [], finished: Array.from({ length: LEAD_DONE_MAX + 2 }, (_, i) => ({ agent: `a${i}`, plan: SIX_PLAN, steps: `${i + 1}`, startedAt: 0, endedAt: 60_000 })) }
   const view = leadView(many, facts(100))
   expect(view.done).toHaveLength(LEAD_DONE_MAX)
   expect(view.done[0]?.head).toBe(`✓ 여섯 줄 ${LEAD_DONE_MAX + 2}단계 · 1분 0초 걸림`)

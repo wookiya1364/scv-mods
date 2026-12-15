@@ -460,7 +460,7 @@ import {
 import type { StepBoxStep } from './model'
 import { APPLIED_LINE, LIVE_IMPORT_KEY, LIVE_ON_NOTE, applyOutcome, importPlan, isLiveRoot, liveArgv, liveRow, liveStoreDir, parseLive, storeFileOf } from './model'
 import type { LiveState } from './model'
-import { LEAD_COLOR, leadMoves, leadRows, leadSvg, leadView, leadWorkers } from './model'
+import { LEAD_COLOR, leadHaltedLines, leadMoves, leadRows, leadSvg, leadView, leadWorkers } from './model'
 import type { AskMode, BranchNow, ClearKept, CompactState, Talk, Visual, Gallery, GalleryItem, GalleryOpened, GalleryPublished, GalleryRow, GalleryShelf, GalleryWire, ReviewMode, ReviewData, ReviewWire, FoldFacts, FoldId, Folds, VersionWire, ConfirmStop, Flight, FlowEnd, FlowScene, GearRunRow, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
 
 const PANE = 'scv-dashboard'
@@ -4365,9 +4365,19 @@ export const register: Register = on => {
         : null
     const leadDrawn = leadLook ? leadSvg(leadLook, pxOfCells(flowRoom)) : null
     // how many workers are at work and how many scopes are over: the card's top line, and the picture's other words
-    const leadCounts = leadState ? [leadState.workers.length > 0 ? `에이전트 ${leadState.workers.length}명` : '', leadState.finished.length > 0 ? `끝난 일 ${leadState.finished.length}개` : ''].filter(Boolean).join(' · ') : ''
+    // the agents that ended before their scope was over: said in words on the card, never as a finished (✓) line
+    const leadHalted = leadState ? leadHaltedLines(leadState.halted, { titleOf: slug => titleOf(plans, slug), say }) : []
+    const leadCounts = leadState
+      ? [
+          leadState.workers.length > 0 ? `에이전트 ${leadState.workers.length}명` : '',
+          leadState.finished.length > 0 ? `끝난 일 ${leadState.finished.length}개` : '',
+          leadState.halted.length > 0 ? `멈춘 에이전트 ${leadState.halted.length}번` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : ''
     const leadCardEl =
-      Svg && leadLook && leadDrawn && leadDrawn.source !== '' && leadDrawn.source.length <= WHEEL_SOURCE_LIMIT
+      Svg && ((leadLook && leadDrawn && leadDrawn.source !== '' && leadDrawn.source.length <= WHEEL_SOURCE_LIMIT) || leadHalted.length > 0)
         ? card(
             <Box key="lead-card" flexDirection="column">
               <Box flexDirection="row" gap={1}>
@@ -4376,13 +4386,20 @@ export const register: Register = on => {
                 </Text>
                 <Text dimColor>{leadCounts}</Text>
               </Box>
-              <Svg
-                source={leadDrawn.source}
-                alt={`에이전트 그림 — ${leadCounts}`}
-                width={leadDrawn.width}
-                height={leadDrawn.height}
-                {...(leadMoves(leadLook) ? { isInteractive: true } : {})}
-              />
+              {leadLook && leadDrawn && leadDrawn.source !== '' && leadDrawn.source.length <= WHEEL_SOURCE_LIMIT ? (
+                <Svg
+                  source={leadDrawn.source}
+                  alt={`에이전트 그림 — ${leadCounts}`}
+                  width={leadDrawn.width}
+                  height={leadDrawn.height}
+                  {...(leadMoves(leadLook) ? { isInteractive: true } : {})}
+                />
+              ) : null}
+              {leadHalted.map(line => (
+                <Text key={line} color={STATE_COLOR.blocked}>
+                  ■ {line}
+                </Text>
+              ))}
             </Box>,
             LEAD_COLOR.passed,
           )

@@ -6917,10 +6917,26 @@ const LEAD_KINDS: readonly string[] = ['add', 'change', 'delete']
 export type LeadForward = { kind: LeadKind; at: number; note: string; doneAt: number | null }
 // status: running — at work; reported — it said its steps are over and the host has not closed it yet; stopped —
 // it stopped before something that needs the person's yes. An agent that ended with no report (the ledger's end row,
-// written by core's hook when a subagent stops) is no worker any more: it goes to the finished scopes, like a close row.
+// written by core's hook when a subagent stops) is no worker any more and its scope is not over: it goes to the halted list, never to the finished scopes.
 export type LeadWorker = { agent: string; plan: string; steps: string; startedAt: number; status: 'running' | 'reported' | 'stopped'; forwards: LeadForward[] }
 export type LeadDone = { agent: string; plan: string; steps: string; startedAt: number; endedAt: number }
-export type LeadState = { workers: LeadWorker[]; finished: LeadDone[] }
+// halted: the agents that ended before their scope was over (no report, no close) — the steps are still to do.
+export type LeadState = { workers: LeadWorker[]; finished: LeadDone[]; halted: LeadDone[] }
+
+// The halted agents as lines for the lead card, one per scope (plan + steps) in the order first seen: how many times
+// an agent was given that scope and ended before it was over. The scope is not done — the line says so.
+// 예: [{plan:'p',steps:'4,6'},{plan:'p',steps:'4,6'}] → ['<p 제목> · 4,6단계 — 에이전트가 2번 끝내지 못하고 멈춤 (아직 안 끝남)']
+export const leadHaltedLines = (halted: readonly LeadDone[], facts: { titleOf: (slug: string) => string; say?: (text: string) => string }): string[] => {
+  const say = facts.say ?? ((text: string) => text)
+  const keys = [...new Set(halted.map(one => `${one.plan}\t${one.steps}`))]
+
+  return keys.map(key => {
+    const [plan = '', steps = ''] = key.split('\t')
+    const times = halted.filter(one => one.plan === plan && one.steps === steps).length
+
+    return say(`${leadShort(facts.titleOf(plan))} · ${steps}단계 — 에이전트가 ${times}번 끝내지 못하고 멈춤 (아직 안 끝남)`)
+  })
+}
 
 // The rows as the workers still open (launched, not closed), each with what was passed to it, and the scopes that
 // are over (closed), oldest first. A finish row closes the oldest open passed work of its kind; a row for a worker
@@ -6944,11 +6960,16 @@ export const leadWorkers = (rows: readonly LeadRow[]): LeadState =>
       if (row.kind === 'stop') return put({ ...worker, status: 'stopped' })
       if (row.kind === 'end' && worker.status === 'reported') return state
       if (row.kind === 'permit' || row.kind === 'refuse') return put({ ...worker, status: 'running' })
-      if (row.kind === 'close' || row.kind === 'end') return { workers: state.workers.filter(one => one.agent !== row.agent), finished: [...state.finished, { agent: worker.agent, plan: worker.plan, steps: worker.steps, startedAt: worker.startedAt, endedAt: row.at }] }
+      if (row.kind === 'close' || row.kind === 'end') {
+        const over = { agent: worker.agent, plan: worker.plan, steps: worker.steps, startedAt: worker.startedAt, endedAt: row.at }
+        const rest = { ...state, workers: state.workers.filter(one => one.agent !== row.agent) }
+
+        return row.kind === 'close' ? { ...rest, finished: [...state.finished, over] } : { ...rest, halted: [...state.halted, over] }
+      }
 
       return state
     },
-    { workers: [], finished: [] },
+    { workers: [], finished: [], halted: [] },
   )
 
 // The step numbers a bundle names: '1-3' → 1 2 3, '4,5,7' → 4 5 7.

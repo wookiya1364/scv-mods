@@ -749,6 +749,8 @@ export const WORDS: Readonly<Record<string, readonly [english: string, japanese:
   // ── the lead picture: the workers a lead session runs, what the host passed to which, the scopes that are over ──
   '지휘 세션': ['Lead session', '指揮セッション'],
   '에이전트 {#0}명': ['{0} agents', 'エージェント {0}'],
+  '{0} · {1}단계 — 에이전트가 {#2}번 끝내지 못하고 멈춤 (아직 안 끝남)': ['{0} · steps {1} — an agent stopped {2} time(s) before finishing (not done yet)', '{0} · {1}段階 — エージェントが{2}回、終える前に停止 (未完了)'],
+  '멈춘 에이전트 {#0}번': ['{0} halted', '停止 {0}回'],
   '끝난 일 {#0}개': ['{0} finished', '完了 {0}件'],
   '에이전트 그림': ['Agents', 'エージェントの図'],
   '사람이 방금 보낸 말': ['What the person just said', '人がいま送った言葉'],
