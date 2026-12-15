@@ -7159,9 +7159,17 @@ const LEAD_ROW_GAP = 3
 const LEAD_LINE_PX = 17
 const LEAD_FOOT_PX = 15
 const LEAD_BOX_PX = 46
-// The widest the picture is drawn: wider, its lines run too far from their states to read across.
-export const LEAD_WIDTH_MAX = 560
+// From this width on — with two workers or more — the boxes stand side by side, two a line. It is also the widest a
+// picture one box wide is drawn: wider, its lines run too far from their states to read across.
+export const LEAD_WIDE_PX = 560
+// The widest the picture is drawn (two boxes side by side).
+export const LEAD_WIDTH_MAX = 760
 export const LEAD_WIDTH_MIN = 260
+// Side by side: the room between the two boxes (the ways to the lines below run down it), from the host down to the
+// first line of boxes, and between two lines of boxes.
+const LEAD_GAP_PX = 28
+const LEAD_ZONE_PX = 54
+const LEAD_BAND_PX = 40
 
 // A text cut to a width in pixels (ch: one narrow letter's width), with … where it was cut.
 const leadFit = (text: string, px: number, ch = LEAD_CH): string => {
@@ -7187,67 +7195,195 @@ const leadRowHigh = (lines: readonly string[]): number => LEAD_ROW_PX + (lines.l
 // does it need the frame that lets a picture move.
 export const leadMoves = (view: LeadView): boolean => view.cards.some(card => card.isBusy || card.link.tone === 'open' || card.rows.some(row => row.state === 'doing'))
 
+// A worker's box at a width: every row's sentence as its lines and where the row stands, the lines under the steps
+// (one, or two when it says why an agent ended — its last words can be long), and how high the box is. A sentence too
+// long for its line takes a second one, so what the work is stays readable.
+const leadCardLines = (card: LeadCard, cardW: number): { rows: { at: number; lines: string[] }[]; rowsHigh: number; foot: string[]; high: number } => {
+  const rows = card.rows.reduce<{ at: number; lines: string[] }[]>((list, row) => {
+    const last = list[list.length - 1]
+    const room = cardW - (row.tag ? 58 : 36) - 16 - Math.ceil(columnsOf(row.label) * LEAD_SMALL_CH) - 10
+
+    return [...list, { at: last ? last.at + leadRowHigh(last.lines) + LEAD_ROW_GAP : 0, lines: leadLines(row.name, room) }]
+  }, [])
+  const rowsHigh = rows.reduce((sum, one) => sum + leadRowHigh(one.lines) + LEAD_ROW_GAP, 0)
+  const foot = card.foot ? leadLines(card.foot, cardW - 24, LEAD_SMALL_CH) : []
+
+  return { rows, rowsHigh, foot, high: 52 + rowsHigh + (foot.length > 0 ? 20 + (foot.length - 1) * LEAD_FOOT_PX : 0) + 8 }
+}
+
+// The lane of a worker's way down the left edge, in a picture one box wide.
+const leadLane = (i: number): number => 7 + 6 * Math.min(i, 4)
+
+// How wide a box in the middle is: as wide as its two lines need, never wider than the room.
+const leadBoxWide = (lines: LeadTwoLines, room: number, headCh: number): number =>
+  Math.min(room, Math.max(180, Math.ceil(Math.max(columnsOf(lines.head) * headCh, columnsOf(lines.text) * LEAD_CH)) + 28))
+
+type LeadPoint = readonly [number, number]
+const leadRound = (value: number): number => Math.round(value * 10) / 10
+
+// Points along a curve of four points (its start left out), for a dot that moves along it.
+const leadCurve = (a: LeadPoint, b: LeadPoint, c: LeadPoint, d: LeadPoint, steps = 6): LeadPoint[] =>
+  Array.from({ length: steps }, (_, n) => {
+    const t = (n + 1) / steps
+    const u = 1 - t
+    const at = (k: 0 | 1) => u * u * u * a[k] + 3 * u * u * t * b[k] + 3 * u * t * t * c[k] + t * t * t * d[k]
+
+    return [leadRound(at(0)), leadRound(at(1))] as const
+  })
+
+// A way's points as the stops of a dot that moves along it at an even speed.
+const leadStops = (points: readonly LeadPoint[]): string => {
+  const sums = points.reduce<number[]>((list, point, n) => {
+    const before = points[n - 1]
+
+    return [...list, (list[n - 1] ?? 0) + (before ? Math.hypot(point[0] - before[0], point[1] - before[1]) : 0)]
+  }, [])
+  const total = Math.max(1, sums[sums.length - 1] ?? 0)
+
+  return points.map((point, n) => `${leadRound(((sums[n] ?? 0) / total) * 100)}%{transform:translate(${point[0]}px,${point[1]}px)}`).join('')
+}
+
+// Where a thing of the lead picture stands.
+export type LeadBox = { x: number; y: number; w: number; h: number }
+// The way from the host to a worker's box: its line (d), the points a dot moves along, and its arrow head (tip).
+export type LeadWay = { d: string; points: LeadPoint[]; tip: string }
+// A worker's box, its way, and where the words of its way stand (end: they end at x; else they start there).
+export type LeadSpot = LeadBox & { way: LeadWay; label: { x: number; y: number; end: boolean; room: number } }
+// Where everything of the lead picture stands. columns: 2 — boxes side by side, two a line; 1 — one a line.
+// done: the room of what is over (its title and its boxes). legend: its top and how many colours stand on a line.
+export type LeadPlace = { width: number; height: number; columns: 1 | 2; said: LeadBox | null; host: LeadBox | null; cards: LeadSpot[]; done: LeadBox | null; legend: { y: number; perLine: 2 | 4 } | null }
+
+// Where everything of the lead picture stands, for a width — the shape of the approved mock. What the person said
+// and the host stand in the middle, at the top. Wide enough and with two workers or more, the boxes stand side by
+// side, two a line, and more workers make more lines: a curved way runs from the host down to the top of each box of
+// the first line, and to a later line down the room between the boxes; what is over stands under the box that ends
+// first; the four colours stand on one line when they fit. Narrower (or with one worker), the boxes stand one a line:
+// each way curves from the host to its lane at the left edge and turns in at the worker's name.
+export const leadPlace = (view: LeadView, width: number): LeadPlace => {
+  const count = view.cards.length
+  if (count === 0 && view.done.length === 0) return { width: 0, height: 0, columns: 1, said: null, host: null, cards: [], done: null, legend: null }
+  const room = Math.max(LEAD_WIDTH_MIN, Math.min(LEAD_WIDTH_MAX, Math.floor(width)))
+  const columns = count >= 2 && room >= LEAD_WIDE_PX ? 2 : 1
+  const W = columns === 2 ? room : Math.min(room, LEAD_WIDE_PX)
+  const mid = Math.round(W / 2)
+  const middle = (w: number, y: number): LeadBox => ({ x: mid - Math.round(w / 2), y, w, h: LEAD_BOX_PX })
+  const said = count > 0 && view.said ? middle(leadBoxWide(view.said, W, LEAD_SMALL_CH), 0) : null
+  const host = count > 0 ? middle(leadBoxWide({ head: view.hostTitle, text: view.host }, W, LEAD_CH), said ? LEAD_BOX_PX + 16 : 0) : null
+  const y0 = host ? host.y + host.h : 0
+  const bottomOf = (box: LeadBox | undefined): number => (box ? box.y + box.h : 0)
+
+  const cardX = count === 0 ? 0 : leadLane(count - 1) + 14
+  const colW = Math.floor((W - LEAD_GAP_PX) / 2)
+  const lines = Math.ceil(count / 2)
+  const oneALine = (list: LeadSpot[], card: LeadCard, i: number): LeadSpot[] => {
+    const last = list[list.length - 1]
+    // under the host the ways bend to their lanes (30 px); the words of the first way start below that bend
+    const top = (last ? bottomOf(last) : y0 + 24) + 36
+    const w = W - cardX
+    const lane = leadLane(i)
+    const headY = top + 17
+    const from = host ? Math.min(host.x + 18 + 10 * Math.min(i, 4), mid) : lane
+    const way: LeadWay = {
+      d: `M${from} ${y0}C${from} ${y0 + 24} ${lane} ${y0 + 6} ${lane} ${y0 + 30}V${headY - 8}Q${lane} ${headY} ${lane + 6} ${headY}H${cardX - 7}`,
+      points: [[from, y0], ...leadCurve([from, y0], [from, y0 + 24], [lane, y0 + 6], [lane, y0 + 30]), [lane, headY - 8], [lane + 6, headY], [cardX - 8, headY]],
+      tip: `M${cardX - 8} ${headY - 4}l7 4l-7 4z`,
+    }
+
+    return [...list, { x: cardX, y: top, w, h: leadCardLines(card, w).high, way, label: { x: cardX, y: top - 26, end: false, room: w } }]
+  }
+  const twoALine = (list: LeadSpot[], card: LeadCard, i: number): LeadSpot[] => {
+    const line = Math.floor(i / 2)
+    const right = i % 2 === 1
+    const top = right ? (list[i - 1]?.y ?? 0) : line === 0 ? y0 + LEAD_ZONE_PX : Math.max(bottomOf(list[i - 1]), bottomOf(list[i - 2])) + LEAD_BAND_PX
+    const x = right ? W - colW : 0
+    const to = x + Math.round(colW / 2)
+    const end = top - 7
+    const side = right ? 1 : -1
+    // the first line: straight from the host; a later line: down the room between the boxes, the later the nearer
+    // the middle, so no way crosses another
+    const from = line === 0 ? mid + side * Math.min(40, Math.round((host?.w ?? 0) / 2) - 12) : mid + side * (4 + 4 * Math.min(lines - 1 - line, 2))
+    const turn = line === 0 ? y0 : top - LEAD_BAND_PX + 6
+    const fall = end - turn
+    const bend: [LeadPoint, LeadPoint, LeadPoint, LeadPoint] = [[from, turn], [from, leadRound(turn + fall * 0.62)], [to, leadRound(turn + fall * 0.3)], [to, end]]
+    const way: LeadWay = {
+      d: `M${from} ${y0}${line === 0 ? '' : `V${turn}`}C${bend[1][0]} ${bend[1][1]} ${bend[2][0]} ${bend[2][1]} ${to} ${end}`,
+      points: [[from, y0], ...(line === 0 ? [] : [[from, turn] as const]), ...leadCurve(...bend)],
+      tip: `M${to - 4} ${end}h8l-4 7z`,
+    }
+    // the words of the way stand at its outer side, beside its last stretch
+    const label = right ? { x: to + 10, y: top - 30, end: false, room: W - to - 10 } : { x: to - 10, y: top - 30, end: true, room: to - 10 }
+
+    return [...list, { x, y: top, w: colW, h: leadCardLines(card, colW).high, way, label }]
+  }
+  const cards = view.cards.reduce<LeadSpot[]>(columns === 2 ? twoALine : oneALine, [])
+
+  const leftEnd = columns === 2 ? Math.max(0, ...cards.filter((_, i) => i % 2 === 0).map(bottomOf)) : Math.max(0, ...cards.map(bottomOf))
+  const rightEnd = columns === 2 ? Math.max(0, ...cards.filter((_, i) => i % 2 === 1).map(bottomOf)) : leftEnd
+  const doneHigh = 20 + view.done.length * (LEAD_BOX_PX + 6) + (view.doneMore ? 18 : 0)
+  const done: LeadBox | null =
+    view.done.length === 0
+      ? null
+      : columns === 2
+        ? { x: rightEnd <= leftEnd ? W - colW : 0, y: Math.min(leftEnd, rightEnd) + 14, w: colW, h: doneHigh }
+        : { x: 0, y: leftEnd + (count > 0 ? 14 : 0), w: W, h: doneHigh }
+  const end = Math.max(leftEnd, rightEnd, bottomOf(done ?? undefined))
+  const perLine = view.legend.every(one => columnsOf(one) * LEAD_SMALL_CH <= W / 4 - 22) ? 4 : 2
+  const legend = count > 0 ? { y: end + 8, perLine } as const : null
+
+  return { width: W, height: Math.ceil(legend ? legend.y + (perLine === 4 ? 24 : 44) : end), columns, said, host, cards, done, legend }
+}
+
 // The lead picture as picture text, and its size. From the top: what the person said last (when something was
 // passed), the host session and what it did with it, a way from the host to every worker (purple with a moving dot
 // while passed work is open, purple and still when it is all over, grey and dashed when nothing was passed), each
 // worker as a box of its steps (the line in hand blinks amber, a line that is over is green, passed work carries a
 // purple tag), the scopes that are over, and what the four colours say. A worker that is over has no box; one that
 // ended before it was over keeps its box, at rest, with why in the line under its steps.
+// Where each of these stands is leadPlace's: side by side in a wide picture, one a line in a narrow one.
 // The text holds no script, link or image and nothing that changes by itself: the same view gives the same text.
 // '' (height 0) with no worker and nothing over.
 export const leadSvg = (view: LeadView, width: number): { source: string; width: number; height: number } => {
   if (view.cards.length === 0 && view.done.length === 0) return { source: '', width: 0, height: 0 }
-  const W = Math.max(LEAD_WIDTH_MIN, Math.min(LEAD_WIDTH_MAX, Math.floor(width)))
-  const laneOf = (i: number) => 7 + 6 * Math.min(i, 4)
-  const cardX = view.cards.length === 0 ? 0 : laneOf(view.cards.length - 1) + 14
-  const cardW = W - cardX
+  const laid = leadPlace(view, width)
+  const W = laid.width
   const parts: string[] = []
   const rules: string[] = []
   const text = (x: number, y: number, body: string, cls = '', anchor = '') => `<text x="${x}" y="${y}"${cls ? ` class="${cls}"` : ''}${anchor ? ` text-anchor="${anchor}"` : ''}>${xmlText(body)}</text>`
-  const twoLines = (y: number, lines: LeadTwoLines, cls: string, headCls: string) =>
-    `<rect class="${cls}" x="0.5" y="${y + 0.5}" width="${W - 1}" height="${LEAD_BOX_PX - 1}" rx="8"/>${text(10, y + 18, leadFit(lines.head, W - 20, headCls.includes('sm') ? LEAD_SMALL_CH : LEAD_CH), headCls)}${text(10, y + 36, leadFit(lines.text, W - 20))}`
-  let y = 0
-  if (view.cards.length > 0) {
-    if (view.said) {
-      parts.push(twoLines(y, view.said, 'bx', 'sm dim'))
-      y += LEAD_BOX_PX
-      parts.push(`<path class="ln" d="M20 ${y}V${y + 10}"/><path class="hd" d="M16 ${y + 9}h8l-4 6z"/>`)
-      y += 16
-    }
-    parts.push(twoLines(y, { head: view.hostTitle, text: view.host }, 'bx', 'b'))
-    y += LEAD_BOX_PX
+  // a box of two lines; in the middle of the picture its words stand in the middle too
+  const twoLines = (box: LeadBox, lines: LeadTwoLines, cls: string, headCls: string, centred: boolean) => {
+    const x = centred ? box.x + box.w / 2 : box.x + 10
+    const anchor = centred ? 'middle' : ''
+
+    return `<rect class="${cls}" x="${box.x + 0.5}" y="${box.y + 0.5}" width="${box.w - 1}" height="${LEAD_BOX_PX - 1}" rx="8"/>${text(x, box.y + 18, leadFit(lines.head, box.w - 20, headCls.includes('sm') ? LEAD_SMALL_CH : LEAD_CH), headCls, anchor)}${text(x, box.y + 36, leadFit(lines.text, box.w - 20), '', anchor)}`
   }
-  const hostBottom = y
+  if (laid.said && view.said) {
+    const x = laid.said.x + laid.said.w / 2
+    const y = laid.said.y + laid.said.h
+    parts.push(twoLines(laid.said, view.said, 'bx', 'sm dim', true), `<circle class="hd" cx="${x}" cy="${y}" r="3.5"/><path class="ln" d="M${x} ${y}V${y + 10}"/><path class="hd" d="M${x - 4} ${y + 9}h8l-4 6z"/>`)
+  }
+  if (laid.host) parts.push(twoLines(laid.host, { head: view.hostTitle, text: view.host }, 'bx', 'b', true))
   view.cards.forEach((card, i) => {
-    const lane = laneOf(i)
-    y += 10
-    // what was passed along this way, over the worker's box
-    const linkWide = Math.ceil(columnsOf(card.link.text) * LEAD_SMALL_CH) + 18
+    const spot = laid.cards[i]
+    if (!spot) return
+    const { x: cardX, w: cardW, y: top, label, way } = spot
+    // what was passed along this way, beside it
+    const linkText = leadFit(card.link.text, label.room - (card.link.tone === 'none' ? 4 : 22), LEAD_SMALL_CH)
+    const linkWide = Math.ceil(columnsOf(linkText) * LEAD_SMALL_CH) + 18
+    const linkX = label.end ? label.x - linkWide : label.x
     parts.push(
       card.link.tone === 'none'
-        ? text(cardX + 2, y + 14, card.link.text, 'sm dim')
-        : `<rect class="${card.link.tone === 'open' ? 'pill' : 'pill past'}" x="${cardX}" y="${y}" width="${linkWide}" height="20" rx="10"/>${text(cardX + linkWide / 2, y + 14, card.link.text, card.link.tone === 'open' ? 'sm wh' : 'sm pu', 'middle')}`,
+        ? text(label.end ? label.x - 2 : label.x + 2, label.y + 14, linkText, 'sm dim', label.end ? 'end' : '')
+        : `<rect class="${card.link.tone === 'open' ? 'pill' : 'pill past'}" x="${linkX}" y="${label.y}" width="${linkWide}" height="20" rx="10"/>${text(linkX + linkWide / 2, label.y + 14, linkText, card.link.tone === 'open' ? 'sm wh' : 'sm pu', 'middle')}`,
     )
-    y += 26
-    const top = y
     const headY = top + 17
     const rowsTop = top + 52
-    // a sentence too long for its line takes a second one, so what the work is stays readable
-    const placed = card.rows.reduce<{ at: number; lines: string[]; nameX: number }[]>((list, row) => {
-      const last = list[list.length - 1]
-      const nameX = cardX + (row.tag ? 58 : 36)
-      const room = cardX + cardW - nameX - 16 - Math.ceil(columnsOf(row.label) * LEAD_SMALL_CH) - 10
-
-      return [...list, { at: last ? last.at + leadRowHigh(last.lines) + LEAD_ROW_GAP : 0, lines: leadLines(row.name, room), nameX }]
-    }, [])
-    const rowsHigh = placed.reduce((sum, one) => sum + leadRowHigh(one.lines) + LEAD_ROW_GAP, 0)
-    // the line under the steps: one line, or two when it says why an agent ended (its last words can be long)
-    const footLines = card.foot ? leadLines(card.foot, cardW - 24, LEAD_SMALL_CH) : []
-    const high = 52 + rowsHigh + (footLines.length > 0 ? 20 + (footLines.length - 1) * LEAD_FOOT_PX : 0) + 8
-    // the way from the host: down its lane, then across to the worker's name
-    const way = `M${lane} ${hostBottom}V${headY}H${cardX - 7}`
+    const lines = leadCardLines(card, cardW)
+    const placed = lines.rows.map((one, at) => ({ ...one, nameX: cardX + (card.rows[at]?.tag ? 58 : 36) }))
+    const rowsHigh = lines.rowsHigh
+    const footLines = lines.foot
+    const high = lines.high
     parts.push(
-      `<path class="way ${card.link.tone}" d="${way}"/><path class="tip ${card.link.tone}" d="M${cardX - 8} ${headY - 4}l7 4l-7 4z"/>`,
+      `<path class="way ${card.link.tone}" d="${way.d}"/><path class="tip ${card.link.tone}" d="${way.tip}"/>`,
       `<rect class="bx" x="${cardX + 0.5}" y="${top + 0.5}" width="${cardW - 1}" height="${high - 1}" rx="8"/>`,
       `<circle class="${card.isBusy ? 'dot beat' : 'dot'}" cx="${cardX + 15}" cy="${headY}" r="5"/>`,
       text(cardX + cardW - 10, headY + 4, card.time, 'sm dim', 'end'),
@@ -7271,44 +7407,31 @@ export const leadSvg = (view: LeadView, width: number): { source: string; width:
     })
     footLines.forEach((line, n) => parts.push(text(cardX + 12, rowsTop + rowsHigh + 13 + n * LEAD_FOOT_PX, line, 'sm dim')))
     if (card.link.tone === 'open') {
-      const down = headY - hostBottom
-      const across = cardX - 8 - lane
-      const turn = Math.max(1, Math.min(99, Math.round((down / Math.max(1, down + across)) * 100)))
-      rules.push(
-        `@keyframes go${i}{0%{transform:translate(${lane}px,${hostBottom}px)}${turn}%{transform:translate(${lane}px,${headY}px)}100%{transform:translate(${cardX - 8}px,${headY}px)}}#lead .go${i}{transform:translate(${cardX - 8}px,${headY}px);animation:go${i} 2.4s linear infinite}`,
-      )
+      // a dot moves along the way; at rest it stands at the way's end
+      const rest = way.points[way.points.length - 1] ?? [0, 0]
+      rules.push(`@keyframes go${i}{${leadStops(way.points)}}#lead .go${i}{transform:translate(${rest[0]}px,${rest[1]}px);animation:go${i} 2.4s linear infinite}`)
       parts.push(`<circle class="go go${i}" r="4.5"/>`)
     }
-    y = top + high
   })
-  if (view.done.length > 0) {
-    y += view.cards.length > 0 ? 14 : 0
-    parts.push(text(2, y + 12, view.doneTitle, 'sm dim'))
-    y += 20
-    view.done.forEach(one => {
-      parts.push(twoLines(y, one, 'gn', 'b'))
-      y += LEAD_BOX_PX + 6
-    })
-    if (view.doneMore) {
-      parts.push(text(2, y + 10, view.doneMore, 'sm dim'))
-      y += 18
-    }
+  const over = laid.done
+  if (over) {
+    parts.push(text(over.x + 2, over.y + 12, view.doneTitle, 'sm dim'))
+    view.done.forEach((one, n) => parts.push(twoLines({ x: over.x, y: over.y + 20 + n * (LEAD_BOX_PX + 6), w: over.w, h: LEAD_BOX_PX }, one, 'gn', 'b', false)))
+    if (view.doneMore) parts.push(text(over.x + 2, over.y + 20 + view.done.length * (LEAD_BOX_PX + 6) + 10, view.doneMore, 'sm dim'))
   }
-  if (view.cards.length > 0) {
-    y += 8
-    const half = Math.floor(W / 2)
+  const legend = laid.legend
+  if (legend) {
+    const cell = Math.floor(W / legend.perLine)
     ;(['am', 'pill', 'gn2', 'wt'] as const).forEach((cls, i) => {
-      const x = (i % 2) * half
-      const rowY = y + Math.floor(i / 2) * 20
-      parts.push(`<circle class="lg ${cls}" cx="${x + 7}" cy="${rowY + 8}" r="5"/>${text(x + 18, rowY + 12, leadFit(view.legend[i] ?? '', half - 22, LEAD_SMALL_CH), 'sm dim')}`)
+      const x = (i % legend.perLine) * cell
+      const rowY = legend.y + Math.floor(i / legend.perLine) * 20
+      parts.push(`<circle class="lg ${cls}" cx="${x + 7}" cy="${rowY + 8}" r="5"/>${text(x + 18, rowY + 12, leadFit(view.legend[i] ?? '', cell - 22, LEAD_SMALL_CH), 'sm dim')}`)
     })
-    y += 44
   }
-  const H = Math.ceil(y)
-  const MONO = 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace'
+  const H = laid.height
   const style = [
-    `#lead text{font:13px ${MONO};fill:#c9d1d9}#lead .sm{font-size:11px}#lead .dim{fill:#8b949e}#lead .b{font-weight:600}#lead .wh{fill:#fff}#lead .pu{fill:#a8a2ee}`,
-    `#lead .bx{fill:none;stroke:${LEAD_COLOR.waiting};stroke-opacity:.7}#lead .ln{fill:none;stroke:${LEAD_COLOR.waiting}}#lead .hd{fill:${LEAD_COLOR.waiting}}`,
+    `#lead text{font:13px ${REVIEW_FONT};fill:#c9d1d9}#lead .sm{font-size:11px}#lead .dim{fill:#8b949e}#lead .b{font-weight:600}#lead .wh{fill:#fff}#lead .pu{fill:#a8a2ee}`,
+    `#lead .bx{fill:none;stroke:${LEAD_COLOR.waiting};stroke-opacity:.7}#lead .ln{fill:none;stroke:${LEAD_COLOR.passed}}#lead .hd{fill:${LEAD_COLOR.passed}}`,
     `#lead .rw{fill:none}#lead .gn{fill:${LEAD_COLOR.done};fill-opacity:.34}#lead .am{fill:${LEAD_COLOR.doing};fill-opacity:.4}`,
     `#lead .pill{fill:${LEAD_COLOR.passed}}#lead .past{fill:none;stroke:${LEAD_COLOR.passed}}`,
     `#lead .way{fill:none;stroke:${LEAD_COLOR.waiting};stroke-dasharray:4 4}#lead .way.open{stroke:${LEAD_COLOR.passed};stroke-width:2;stroke-dasharray:none}#lead .way.past{stroke:${LEAD_COLOR.passed};stroke-opacity:.7;stroke-dasharray:none}`,

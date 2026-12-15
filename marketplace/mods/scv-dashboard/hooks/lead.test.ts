@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { LEAD_COLOR, LEAD_DONE_MAX, leadFlow, leadLines, leadMoves, leadRows, leadStepName, leadStepNumbers, leadSvg, leadView, leadWorkers } from './model'
+import { LEAD_COLOR, LEAD_DONE_MAX, leadFlow, leadLines, leadMoves, leadPlace, leadRows, leadStepName, leadStepNumbers, leadSvg, leadView, leadWorkers } from './model'
 import type { LeadWorker } from './model'
 import { PACKS, toLang } from './lang'
 import type { Stage, StepSignal } from '../types'
@@ -355,9 +355,134 @@ test('lead T32 에이전트도 끝난 일도 없으면 빈 값이고, 끝난 일
   expect(view.done).toHaveLength(LEAD_DONE_MAX)
   expect(view.done[0]?.head).toBe(`✓ 여섯 줄 ${LEAD_DONE_MAX + 2}단계 · 1분 0초 걸림`)
   expect(view.doneMore).toBe('외 2개')
-  // the picture is never wider than it reads well, and never narrower than its lines need
-  expect(leadSvg(midView(), 2000).width).toBe(560)
+  // the picture is never wider than it reads well, and never narrower than its lines need: two boxes side by side
+  // take up to 760, one box a line up to 560
+  expect(leadSvg(midView(), 2000).width).toBe(760)
+  expect(leadSvg(leadView(stateOf(1, []), facts(1797313900)), 2000).width).toBe(560)
   expect(leadSvg(midView(), 100).width).toBe(260)
+})
+
+// The approved mock's arrangement: what the person said and the host in the middle, the boxes side by side in a
+// wide picture (two a line, more agents make more lines) and one a line in a narrow one, the ways as curves.
+test('lead T41 넓은 그림은 상자를 한 줄에 둘씩 나란히, 좁은 그림은 한 줄에 하나씩 놓는다 — 가운데 호스트와 굽은 길', () => {
+  // two agents at work (a delete open to the first), and one scope over
+  const view = leadView(stateOf(10, [row('launch', '1797314080', SESSION, 'color2', COLOR_PLAN, '4-6', '-', '-', 'auto')]), facts(1797314100))
+  expect(view.cards).toHaveLength(2)
+  expect(view.done).toHaveLength(1)
+  expect(view.cards[0]?.link.tone).toBe('open')
+  const wide = leadPlace(view, 680)
+  expect([wide.width, wide.columns]).toEqual([680, 2])
+  const [left, right] = wide.cards
+  if (!left || !right || !wide.host || !wide.said || !wide.done || !wide.legend) throw new Error('자리가 비었다')
+  // the two boxes: the same width, their tops level, the room for the ways between them
+  expect(left.y).toBe(right.y)
+  expect(left.w).toBe(right.w)
+  expect(left.x).toBe(0)
+  expect(right.x + right.w).toBe(680)
+  expect(right.x - (left.x + left.w)).toBe(28)
+  // what the person said and the host stand in the middle, above the boxes
+  // (a box of an odd width stands half a pixel off the middle)
+  expect(Math.abs(wide.said.x + wide.said.w / 2 - 340)).toBeLessThanOrEqual(0.5)
+  expect(Math.abs(wide.host.x + wide.host.w / 2 - 340)).toBeLessThanOrEqual(0.5)
+  expect(wide.host.y).toBeGreaterThan(wide.said.y + wide.said.h)
+  expect(left.y).toBeGreaterThan(wide.host.y + wide.host.h)
+  // each way: a curve from the host's lower edge to the top of its box, in the middle of the box
+  ;[left, right].forEach(spot => {
+    expect(spot.way.d.startsWith(`M`)).toBe(true)
+    expect(spot.way.d).toContain('C')
+    expect(spot.way.d.endsWith(`${spot.x + Math.round(spot.w / 2)} ${spot.y - 7}`)).toBe(true)
+    expect(spot.way.points[0]?.[1]).toBe((wide.host?.y ?? 0) + (wide.host?.h ?? 0))
+    expect(spot.way.points[spot.way.points.length - 1]).toEqual([spot.x + Math.round(spot.w / 2), spot.y - 7])
+  })
+  // what is over stands under the box that ends first (the same height: the right one), as wide as a box
+  const lower = left.y + left.h <= right.y + right.h ? left : right
+  const first = left.y + left.h < right.y + right.h ? left : right
+  expect([wide.done.x, wide.done.w]).toEqual([first.x, first.w])
+  expect(wide.done.y).toBeGreaterThan(lower.y + lower.h)
+  // the four colours stand on one line, under everything
+  expect(wide.legend.perLine).toBe(4)
+  expect(wide.legend.y).toBeGreaterThanOrEqual(Math.max(left.y + left.h, right.y + right.h, wide.done.y + wide.done.h))
+  expect(wide.height).toBe(wide.legend.y + 24)
+
+  // the picture is drawn from those places, with the same parts as the narrow one
+  const drawn = leadSvg(view, 680)
+  expect([drawn.width, drawn.height]).toEqual([wide.width, wide.height])
+  const narrowDrawn = leadSvg(view, 400)
+  ;['class="way open"', 'class="way none"', 'class="go go0"', 'class="bx"', 'class="rw', 'class="lg ', 'class="dot beat"', 'class="pill"'].forEach(part => {
+    expect(count(drawn.source, part)).toBe(count(narrowDrawn.source, part))
+  })
+  expect(drawn.source).toContain(`d="${left.way.d}"`)
+  expect(drawn.source).toContain(`d="${right.way.d}"`)
+  expect(drawn.source).toContain('text-anchor="middle"')
+  expect(drawn.source).toContain('@keyframes go0{0%{transform:translate(')
+  expect(drawn.source).toContain('100%{transform:translate(')
+  // boxes side by side are not as high as the same boxes one under another
+  expect(drawn.height).toBeLessThan(narrowDrawn.height)
+
+  // narrower than the wide picture needs: one box a line, each way to its lane at the left edge
+  const narrow = leadPlace(view, 400)
+  expect([narrow.width, narrow.columns]).toEqual([400, 1])
+  const [upper, under] = narrow.cards
+  if (!upper || !under || !narrow.host || !narrow.done || !narrow.legend) throw new Error('자리가 비었다')
+  expect(upper.x).toBe(under.x)
+  expect(upper.x + upper.w).toBe(400)
+  expect(under.y).toBeGreaterThan(upper.y + upper.h)
+  expect(Math.abs(narrow.host.x + narrow.host.w / 2 - 200)).toBeLessThanOrEqual(0.5)
+  expect(upper.way.d).toContain('C')
+  expect(narrow.done.y).toBeGreaterThan(under.y + under.h)
+  expect([narrow.done.x, narrow.done.w]).toEqual([0, 400])
+  expect(narrow.legend.perLine).toBe(2)
+  // one agent stays one box a line however wide the room is
+  expect(leadPlace(leadView(stateOf(1, []), facts(1797313900)), 2000).columns).toBe(1)
+  // the same view and width give the same places
+  expect(leadPlace(view, 680)).toEqual(wide)
+  expect(leadPlace(leadView({ workers: [], finished: [] }, facts(0)), 680)).toEqual({ width: 0, height: 0, columns: 1, said: null, host: null, cards: [], done: null, legend: null })
+})
+
+test('lead T41 에이전트가 늘면 줄이 아래로 늘고, 아래 줄로 가는 길은 상자 사이를 지나며 서로 엇갈리지 않는다', () => {
+  const launch = (agent: string, plan: string, steps: string, at: number) => row('launch', String(at), SESSION, agent, plan, steps, '-', '-', 'auto')
+  const rows = [launch('w1', SIX_PLAN, '1-3', 1797313600), launch('w2', COLOR_PLAN, '4-6', 1797313610), launch('w3', SIX_PLAN, '4-6', 1797313620), launch('w4', COLOR_PLAN, '1-3', 1797313630), launch('w5', SIX_PLAN, '2', 1797313640)]
+  const viewOf = (n: number) => leadView(leadWorkers(leadRows(`${rows.slice(0, n).join('\n')}\n`, [SESSION])), facts(1797313700))
+  const three = leadPlace(viewOf(3), 680)
+  expect(three.columns).toBe(2)
+  const [a, b, c] = three.cards
+  if (!a || !b || !c || !three.host) throw new Error('자리가 비었다')
+  expect(a.y).toBe(b.y)
+  // the third box: the next line, at the left, under both boxes of the first line
+  expect(c.x).toBe(a.x)
+  expect(c.y).toBeGreaterThan(Math.max(a.y + a.h, b.y + b.h))
+  // its way runs down the room between the boxes before it bends to the box
+  const gapLeft = a.x + a.w
+  const gapRight = b.x
+  const down = c.way.points[1]
+  expect(down?.[0]).toBeGreaterThan(gapLeft)
+  expect(down?.[0]).toBeLessThan(gapRight)
+  expect(down?.[1]).toBeGreaterThan(Math.max(a.y + a.h, b.y + b.h))
+  expect(c.way.d).toContain('V')
+
+  const five = leadPlace(viewOf(5), 680)
+  expect(five.cards.map(one => one.x)).toEqual([a.x, b.x, a.x, b.x, a.x])
+  const tops = five.cards.map(one => one.y)
+  expect(tops[0]).toBe(tops[1])
+  expect(tops[2]).toBe(tops[3])
+  expect(tops[2]).toBeGreaterThan(tops[0] ?? 0)
+  expect(tops[4]).toBeGreaterThan(tops[2] ?? 0)
+  // the ways down the room between the boxes: the later the line, the nearer the middle — and each side keeps its side
+  const laneOf = (i: number) => five.cards[i]?.way.points[1]?.[0] ?? 0
+  expect(laneOf(2)).toBeLessThan(laneOf(4))
+  expect(laneOf(4)).toBeLessThan(340)
+  expect(laneOf(3)).toBeGreaterThan(340)
+  // no box stands on another
+  five.cards.forEach((one, i) =>
+    five.cards.slice(i + 1).forEach(other => {
+      const apart = one.x + one.w <= other.x || other.x + other.w <= one.x || one.y + one.h <= other.y || other.y + other.h <= one.y
+      expect(apart).toBe(true)
+    }),
+  )
+  // narrow: five boxes, one a line
+  const narrow = leadPlace(viewOf(5), 400)
+  expect(narrow.columns).toBe(1)
+  narrow.cards.slice(1).forEach((one, i) => expect(one.y).toBeGreaterThan((narrow.cards[i]?.y ?? 0) + (narrow.cards[i]?.h ?? 0)))
 })
 
 test('lead T32 영어 · 일본어를 고르면 그림의 틀 글에 한글이 남지 않는다', () => {
