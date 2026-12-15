@@ -1344,11 +1344,11 @@ test('work-view T7 에이전트가 끝나면 그 줄이 사라진다', async ($,
 })
 
 test('work-view T8 에이전트가 6개면 5줄과 +1개 더', async ($, on) => {
-  const six = [1, 2, 3, 4, 5, 6].reduce((list, n) => applyAgentEvent(list, { kind: 'start', id: `x${n}`, name: `일꾼 ${n}`, at: 0 }), [] as ReturnType<typeof applyAgentEvent>)
+  const six = [1, 2, 3, 4, 5, 6].reduce((list, n) => applyAgentEvent(list, { kind: 'start', id: `x${n}`, name: `에이전트 ${n}`, at: 0 }), [] as ReturnType<typeof applyAgentEvent>)
   const lines = agentLines(six, 5_000, formatDuration)
   expect(lines).toHaveLength(6)
   expect(lines[5]).toBe('+1개 더')
-  expect(lines[0]).toBe('일꾼 1 · 준비 중 · 5초')
+  expect(lines[0]).toBe('에이전트 1 · 준비 중 · 5초')
 
   engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: FIVE }) })
   agentEngine(on)
@@ -16540,13 +16540,13 @@ const LEAD_PLANS = () => ({
 const LEAD_RUNNING = [leadLine('launch', 900, 'w-six', 'six'), leadLine('launch', 901, 'w-cards', 'cards'), leadLine('forward', 990, 'w-six', 'six', 'delete', 'b.txt 는 필요 없어. 지워 줘.')]
 const leadPicture = async ($: Engine) => {
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  const found = (await ui.findAll({ type: 'Svg' })).find(one => String(one.props.alt ?? '').startsWith('일꾼 그림') || String(one.props.source ?? '').includes('id="lead"'))
+  const found = (await ui.findAll({ type: 'Svg' })).find(one => String(one.props.alt ?? '').startsWith('에이전트 그림') || String(one.props.source ?? '').includes('id="lead"'))
   await ui.unmount()
 
   return found ? { alt: String(found.props.alt ?? ''), source: String(found.props.source ?? ''), isInteractive: found.props.isInteractive === true } : null
 }
 
-test('lead T33 지휘 기록이 없으면 일꾼 그림이 없고, 다른 세션의 기록만 있어도 없다', async ($, on) => {
+test('lead T33 지휘 기록이 없으면 에이전트 그림이 없고, 다른 세션의 기록만 있어도 없다', async ($, on) => {
   const kit = engine(on, LEAD_PLANS())
   await start($)
   expect(await leadPicture($)).toBe(null)
@@ -16557,46 +16557,46 @@ test('lead T33 지휘 기록이 없으면 일꾼 그림이 없고, 다른 세션
   expect(await leadPicture($)).toBe(null)
 })
 
-test('lead T33 일꾼이 도는 동안 그림이 보인다 — 넘긴 말은 그 일꾼의 줄로, 다른 일꾼은 전달 0개', async ($, on) => {
+test('lead T33 에이전트가 도는 동안 그림이 보인다 — 넘긴 말은 그 에이전트의 줄로, 다른 에이전트는 전달 0개', async ($, on) => {
   const kit = engine(on, LEAD_PLANS())
   kit.extra[LEAD_AT] = `${LEAD_RUNNING.join('\n')}\n`
   await start($)
   const picture = await leadPicture($)
 
-  expect(picture?.alt).toBe('일꾼 그림 — 일꾼 2명')
+  expect(picture?.alt).toBe('에이전트 그림 — 에이전트 2명')
   expect(picture?.isInteractive).toBe(true)
   const source = picture?.source ?? ''
-  for (const text of ['사람이 방금 보낸 말', 'b.txt 는 필요 없어. 지워 줘.', '호스트 세션', '삭제 → 여섯 줄의 일꾼에게만 넘김', '여섯 줄의 일꾼', '색 카드의 일꾼', '삭제 전달 · 방금', '전달 0개 · 안 멈춤', '잠시 내려놓음', '첫 글 파일 만들기', '둘째 카드 만들기']) expect(source).toContain(text)
+  for (const text of ['사람이 방금 보낸 말', 'b.txt 는 필요 없어. 지워 줘.', '호스트 세션', '삭제 → 여섯 줄의 에이전트에게만 넘김', '여섯 줄의 에이전트', '색 카드의 에이전트', '삭제 전달 · 방금', '전달 0개 · 안 멈춤', '잠시 내려놓음', '첫 글 파일 만들기', '둘째 카드 만들기']) expect(source).toContain(text)
   expect(source.split('class="way open"').length - 1).toBe(1)
   expect(source.split('class="way none"').length - 1).toBe(1)
   expect(source).not.toContain('Bash')
   const drawn = await drawnText($)
   expect(drawn).toContain('지휘 세션')
-  expect(drawn).toContain('일꾼 2명')
+  expect(drawn).toContain('에이전트 2명')
 })
 
-test('lead T33 모두 닫히면 일꾼 상자 없이 끝난 일만 남고, 그림은 움직이지 않는다', async ($, on) => {
+test('lead T33 모두 닫히면 에이전트 상자 없이 끝난 일만 남고, 그림은 움직이지 않는다', async ($, on) => {
   const kit = engine(on, LEAD_PLANS())
   kit.extra[LEAD_AT] = `${[...LEAD_RUNNING, leadLine('close', 960, 'w-cards', 'cards'), leadLine('close', 995, 'w-six', 'six')].join('\n')}\n`
   await start($)
   const picture = await leadPicture($)
 
-  expect(picture?.alt).toBe('일꾼 그림 — 끝난 일 2개')
+  expect(picture?.alt).toBe('에이전트 그림 — 끝난 일 2개')
   expect(picture?.isInteractive).toBe(false)
   const source = picture?.source ?? ''
   expect(source).toContain('끝난 일 (맡긴 범위 단위)')
   expect(source).toContain('✓ 여섯 줄 1–3단계 · 1분 35초 걸림')
   expect(source).toContain('✓ 색 카드 1–3단계 · 59초 걸림')
-  expect(source).not.toContain('의 일꾼')
+  expect(source).not.toContain('의 에이전트')
   expect(source).not.toContain('class="way')
 })
 
-test('lead T33 거울 창에는 일꾼 그림이 없다', async ($, on) => {
+test('lead T33 거울 창에는 에이전트 그림이 없다', async ($, on) => {
   const kit = engine(on, LEAD_PLANS())
   kit.extra[LEAD_AT] = `${LEAD_RUNNING.join('\n')}\n`
   kit.proc.stdout = JSON.stringify({ sessionId: 'local-id', bridgeSessionId: 'session_viewer' })
   await start($)
-  expect((await leadPicture($))?.alt).toBe('일꾼 그림 — 일꾼 2명')
+  expect((await leadPicture($))?.alt).toBe('에이전트 그림 — 에이전트 2명')
 
   await $.command.run({ command: 'scv-mirror', args: 'session_host' } as never)
   const hostPlan = { slug: 'p', isArchived: false, ...plan({ title: '작업 세션 계획', status: 'in_progress', steps: ['[x] a', '[~] b', 'c'] }) }
@@ -16605,14 +16605,14 @@ test('lead T33 거울 창에는 일꾼 그림이 없다', async ($, on) => {
   expect(await leadPicture($)).toBe(null)
 })
 
-test('lead T33 영어를 고르면 일꾼 그림 칸의 글에 한글이 남지 않는다 — 계획 이름과 사람의 말만 그대로', async ($, on) => {
+test('lead T33 영어를 고르면 에이전트 그림 칸의 글에 한글이 남지 않는다 — 계획 이름과 사람의 말만 그대로', async ($, on) => {
   const kit = engine(on, LEAD_PLANS())
   withProject(kit, { settings: EN })
   kit.extra[LEAD_AT] = `${LEAD_RUNNING.join('\n')}\n`
   await start($)
   const picture = await leadPicture($)
 
-  expect(picture?.alt).toBe('Workers — 2 workers')
+  expect(picture?.alt).toBe('Agents — 2 agents')
   const texts = [...(picture?.source ?? '').matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map(found => found[1] ?? '')
   const own = ['여섯 줄', '색 카드', 'b.txt 는 필요 없어. 지워 줘.', '첫 글 파일 만들기', '둘째 글 파일 만들기', '임시 글 파일 만들기', '첫 카드 만들기', '둘째 카드 만들기', '셋째 카드 만들기']
   expect(texts.map(text => own.reduce((left, one) => left.split(one).join(''), text)).filter(text => /[가-힣]/.test(text))).toEqual([])

@@ -55,7 +55,7 @@ const count = (text: string, part: string) => text.split(part).length - 1
 
 // ── T30: the ledger read as each worker's state ─────────────────────────────────
 
-test('lead T30 지휘 기록을 일꾼별 상태로 읽는다 — 넘긴 말은 연관 일꾼에게만, 끝난 일은 맡긴 범위로', () => {
+test('lead T30 지휘 기록을 에이전트별 상태로 읽는다 — 넘긴 말은 연관 에이전트에게만, 끝난 일은 맡긴 범위로', () => {
   expect(leadRows(ledger(), [SESSION])).toHaveLength(13)
 
   // up to the seventh row: both workers at work, everything passed went to one of them
@@ -162,10 +162,10 @@ const midView = (say?: (text: string) => string) => {
 test('lead T32 보라 길과 움직이는 점은 열린 전달에만, 깜빡임은 하는 중인 줄에만, 끝난 줄은 초록', () => {
   const view = midView()
   expect(view.said).toEqual({ head: '사람이 방금 보낸 말', text: 'b.txt 는 필요 없어. 지워 줘.' })
-  expect(view.host).toBe('삭제 → 여섯 줄의 일꾼에게만 넘김')
+  expect(view.host).toBe('삭제 → 여섯 줄의 에이전트에게만 넘김')
   expect(view.cards.map(card => [card.name, card.time, card.scope, card.link.tone, card.link.text, card.foot])).toEqual([
-    ['여섯 줄의 일꾼', '3분째', '맡은 범위: 1–3단계', 'open', '삭제 전달 · 방금', ''],
-    ['색 카드의 일꾼', '3분째', '맡은 범위: 1–3단계', 'none', '전달 0개 · 안 멈춤', '받은 전달 0개 · 멈춘 적 없음'],
+    ['여섯 줄의 에이전트', '3분째', '맡은 범위: 1–3단계', 'open', '삭제 전달 · 방금', ''],
+    ['색 카드의 에이전트', '3분째', '맡은 범위: 1–3단계', 'none', '전달 0개 · 안 멈춤', '받은 전달 0개 · 멈춘 적 없음'],
   ])
   expect(view.cards[0]?.rows.map(one => [one.tagText || one.step, one.label])).toEqual([
     [1, '끝'],
@@ -200,10 +200,10 @@ test('lead T32 보라 길과 움직이는 점은 열린 전달에만, 깜빡임�
   expect(leadSvg(midView(), 400).source).toBe(source)
 })
 
-test('lead T32 열린 전달이 없으면 움직이는 점이 없고, 끝난 일꾼은 상자 없이 끝난 일 줄로만 남는다', () => {
+test('lead T32 열린 전달이 없으면 움직이는 점이 없고, 끝난 에이전트는 상자 없이 끝난 일 줄로만 남는다', () => {
   const still = leadView(stateOf(2), facts(1797313880))
   expect(still.said).toBe(null)
-  expect(still.host).toBe('일꾼 2명에게 단계를 맡김')
+  expect(still.host).toBe('에이전트 2명에게 단계를 맡김')
   expect(still.cards.map(card => card.time)).toEqual(['방금 시작', '방금 시작'])
   const calm = leadSvg(still, 400).source
   expect(calm).not.toContain('class="go ')
@@ -212,7 +212,7 @@ test('lead T32 열린 전달이 없으면 움직이는 점이 없고, 끝난 일
 
   // the colour-cards worker is closed: one box left, its scope under what is over
   const oneLeft = leadView(stateOf(10), facts(1797314080))
-  expect(oneLeft.cards.map(card => card.name)).toEqual(['여섯 줄의 일꾼'])
+  expect(oneLeft.cards.map(card => card.name)).toEqual(['여섯 줄의 에이전트'])
   expect(oneLeft.done).toEqual([{ head: '✓ 색 카드 1–3단계 · 3분 16초 걸림', text: 'cards/red.txt 에 red 한 줄을 쓴다 외 2단계' }])
   expect(leadSvg(oneLeft, 400).source).toContain('끝난 일 (맡긴 범위 단위)')
 
@@ -228,7 +228,7 @@ test('lead T32 열린 전달이 없으면 움직이는 점이 없고, 끝난 일
   expect(count(last, 'class="gn"')).toBe(2)
 })
 
-test('lead T32 일꾼도 끝난 일도 없으면 빈 값이고, 끝난 일은 가장 새 것부터 정해진 수만 보인다', () => {
+test('lead T32 에이전트도 끝난 일도 없으면 빈 값이고, 끝난 일은 가장 새 것부터 정해진 수만 보인다', () => {
   expect(leadSvg(leadView({ workers: [], finished: [] }, facts(0)), 400)).toEqual({ source: '', width: 0, height: 0 })
   const many = { workers: [], finished: Array.from({ length: LEAD_DONE_MAX + 2 }, (_, i) => ({ agent: `a${i}`, plan: SIX_PLAN, steps: `${i + 1}`, startedAt: 0, endedAt: 60_000 })) }
   const view = leadView(many, facts(100))
@@ -247,7 +247,7 @@ test('lead T32 영어 · 일본어를 고르면 그림의 틀 글에 한글이 �
     expect(fixed.filter(text => /[가-힣]/.test(text))).toEqual([])
   }
   // the plan's own name stays as it was written
-  expect(midView(toLang(PACKS.english ?? null)).cards[0]?.name).toBe('Worker of 여섯 줄')
+  expect(midView(toLang(PACKS.english ?? null)).cards[0]?.name).toBe('Agent of 여섯 줄')
 })
 
 test('lead T32 긴 줄의 글은 두 줄로 놓이고(더 길면 둘째 줄 끝이 …), 그만큼 줄과 상자가 높아진다', () => {

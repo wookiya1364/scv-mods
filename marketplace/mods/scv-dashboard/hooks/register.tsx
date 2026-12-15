@@ -4365,7 +4365,7 @@ export const register: Register = on => {
         : null
     const leadDrawn = leadLook ? leadSvg(leadLook, pxOfCells(flowRoom)) : null
     // how many workers are at work and how many scopes are over: the card's top line, and the picture's other words
-    const leadCounts = leadState ? [leadState.workers.length > 0 ? `일꾼 ${leadState.workers.length}명` : '', leadState.finished.length > 0 ? `끝난 일 ${leadState.finished.length}개` : ''].filter(Boolean).join(' · ') : ''
+    const leadCounts = leadState ? [leadState.workers.length > 0 ? `에이전트 ${leadState.workers.length}명` : '', leadState.finished.length > 0 ? `끝난 일 ${leadState.finished.length}개` : ''].filter(Boolean).join(' · ') : ''
     const leadCardEl =
       Svg && leadLook && leadDrawn && leadDrawn.source !== '' && leadDrawn.source.length <= WHEEL_SOURCE_LIMIT
         ? card(
@@ -4378,7 +4378,7 @@ export const register: Register = on => {
               </Box>
               <Svg
                 source={leadDrawn.source}
-                alt={`일꾼 그림 — ${leadCounts}`}
+                alt={`에이전트 그림 — ${leadCounts}`}
                 width={leadDrawn.width}
                 height={leadDrawn.height}
                 {...(leadMoves(leadLook) ? { isInteractive: true } : {})}

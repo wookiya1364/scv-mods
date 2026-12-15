@@ -7043,7 +7043,7 @@ export const leadView = (
   const say = facts.say ?? ((text: string) => text)
   const ago = (at: number) => (leadMinutes(facts.now - at) < 1 ? '방금' : `${leadSpan(leadMinutes(facts.now - at))} 전`)
   const stepsText = (steps: string) => `${steps.replace(/-/g, '–')}단계`
-  const nameOf = (worker: { plan: string }) => `${leadShort(facts.titleOf(worker.plan))}의 일꾼`
+  const nameOf = (worker: { plan: string }) => `${leadShort(facts.titleOf(worker.plan))}의 에이전트`
   const last = state.workers
     .flatMap(worker => worker.forwards.map(one => ({ worker, one })))
     .reduce<{ worker: LeadWorker; one: LeadForward } | null>((latest, next) => (latest === null || next.one.at >= latest.one.at ? next : latest), null)
@@ -7083,7 +7083,7 @@ export const leadView = (
   return {
     said: last ? { head: leadMinutes(facts.now - last.one.at) < 1 ? say('사람이 방금 보낸 말') : say(`사람이 보낸 말 · ${ago(last.one.at)}`), text: last.one.note } : null,
     hostTitle: say('호스트 세션'),
-    host: last ? say(`${LEAD_TAG[last.one.kind]} → ${nameOf(last.worker)}에게만 넘김`) : cards.length > 0 ? say(`일꾼 ${cards.length}명에게 단계를 맡김`) : '',
+    host: last ? say(`${LEAD_TAG[last.one.kind]} → ${nameOf(last.worker)}에게만 넘김`) : cards.length > 0 ? say(`에이전트 ${cards.length}명에게 단계를 맡김`) : '',
     cards,
     doneTitle: say('끝난 일 (맡긴 범위 단위)'),
     done,
