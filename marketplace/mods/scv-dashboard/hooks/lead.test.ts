@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { LEAD_COLOR, LEAD_DONE_MAX, leadFlow, leadLines, leadMoves, leadPlace, leadRows, leadSettle, leadStepName, leadStepNumbers, leadSvg, leadView, leadWorkers } from './model'
+import { LEAD_COLOR, LEAD_DONE_MAX, leadFlow, leadLines, leadMoves, leadPlace, leadRows, leadLoose, leadSettle, leadStepName, leadStepNumbers, leadSvg, leadView, leadWorkers } from './model'
 import type { LeadWorker } from './model'
 import { PACKS, toLang } from './lang'
 import type { Stage, StepSignal } from '../types'
@@ -562,4 +562,69 @@ test('lead T32 긴 줄의 글은 두 줄로 놓이고(더 길면 둘째 줄 끝�
   expect(narrow.height).toBeGreaterThan(wide.height)
   // every row keeps its one coloured band
   expect(count(narrow.source, 'class="rw')).toBe(count(wide.source, 'class="rw'))
+})
+
+// ── T48: work given with no step numbers still says what the worker is doing ─────
+
+test('lead T48 단계 번호 없이 맡긴 일의 상자는 하는 일을 보인다 — 여러 계획에 걸친 에이전트는 상자 하나', () => {
+  const NOTES = '20261207-tester-notes'
+  const CARDS = '20261125-tester-cards'
+  const LISTS = '20261113-tester-lists'
+  const titles: Record<string, string> = { [NOTES]: '글 여섯 줄 — 줄마다 다른 파일', [CARDS]: '색 카드 석 장 — 카드마다 한 줄', [LISTS]: '목록 한 장 — 넘치면 줄인다' }
+  const loose = (now: number, say?: (text: string) => string) => ({ now: now * 1000, titleOf: (plan: string) => titles[plan] ?? plan, stagesOf: () => [], signals: [], ...(say ? { say } : {}) })
+  // the ledger as it stood: core's hook wrote the agent under its id with what the agent tool was told; the host wrote
+  // it under the name it gave, once a plan — none of the rows has a step number
+  const rows = [
+    row('launch', '1797375794', SESSION, 'a7d9', NOTES, '-', '글 · 카드 · 목록 고침', '-', 'auto'),
+    row('launch', '1797375804', SESSION, 'fb-fixes', NOTES, '-', '-', '-', '써 본 뒤 고칠 것'),
+    row('launch', '1797375804', SESSION, 'fb-fixes', CARDS, '-', '-', '-', '써 본 뒤 고칠 것'),
+    row('launch', '1797375804', SESSION, 'fb-fixes', LISTS, '-', '-', '-', '써 본 뒤 고칠 것'),
+  ]
+  const read = (list: string[]) => leadWorkers(leadRows(`${list.join('\n')}\n`, [SESSION]))
+  const state = read(rows)
+  // one agent, one box: the three plans are its; the host's words name it, what the agent tool was told is kept
+  expect(state.workers.map(one => [one.agent, one.plan, one.plans, one.aliases, one.note, one.told])).toEqual([['a7d9', NOTES, [CARDS, LISTS], ['fb-fixes'], '써 본 뒤 고칠 것', '글 · 카드 · 목록 고침']])
+  const view = leadView(state, loose(1797375900))
+  expect(view.host).toBe('에이전트 1명에게 단계를 맡김')
+  expect(view.cards.map(one => [one.name, one.scope])).toEqual([['에이전트 · 써 본 뒤 고칠 것', '맡은 범위: 계획 3개 · 단계 번호 없이 맡긴 일']])
+  expect(view.cards[0]?.rows.map(one => [one.step, one.name, one.state, one.label])).toEqual([
+    [null, '글 여섯 줄', 'doing', '하는 중'],
+    [null, '색 카드 석 장', 'doing', '하는 중'],
+    [null, '목록 한 장', 'doing', '하는 중'],
+  ])
+  expect(leadMoves(view)).toBe(true)
+  // the same row written again adds nothing
+  expect(read([...rows, rows[3] ?? '']).workers[0]?.plans).toEqual([CARDS, LISTS])
+
+  // one plan, no step number, no words of the host: the box is named by the plan and its one line is what the agent
+  // tool was told
+  const one = read(rows.slice(0, 1))
+  const single = leadView(one, loose(1797375900))
+  expect(single.cards.map(card => [card.name, card.scope, card.rows.map(line => [line.name, line.state])])).toEqual([['에이전트 · 글 여섯 줄', '맡은 범위: 단계 번호 없이 맡긴 일', [['글 · 카드 · 목록 고침', 'doing']]]])
+  expect(leadLoose({ ...(one.workers[0] as LeadWorker), status: 'ended' }, loose(0).titleOf).map(line => line.state)).toEqual(['waiting'])
+  expect(leadLoose({ ...(one.workers[0] as LeadWorker), status: 'reported' }, loose(0).titleOf).map(line => line.state)).toEqual(['done'])
+  // what the host passed to it follows its own line
+  const passed = read([...rows.slice(0, 1), row('forward', '1797375850', SESSION, 'a7d9', NOTES, '-', 'add', '-', '표도 봐 줘')])
+  expect(leadView(passed, loose(1797375900)).cards[0]?.rows.map(line => [line.tag, line.name, line.state])).toEqual([[null, '글 · 카드 · 목록 고침', 'doing'], ['add', '표도 봐 줘', 'doing']])
+
+  // no plan at all: the box is named by the words, says the work is outside a plan, and repeats nothing
+  const outside = read([row('launch', '1797374620', SESSION, 'a482', '-', '-', '-', '-', '묶어서 올리기')])
+  expect(leadView(outside, loose(1797374700)).cards.map(card => [card.name, card.scope, card.rows])).toEqual([['에이전트 · 묶어서 올리기', '맡은 범위: 계획 밖의 일', []]])
+
+  // a worker with step numbers is read as before: a launch under its id for other steps takes the first one's place
+  const stepped = read([row('launch', '1797375383', SESSION, 'a9a7', NOTES, '2,3', '직접 써 보기', '-', 'auto'), row('launch', '1797375391', SESSION, 'a9a7', NOTES, '7', '-', '-', '빈 줄 찾기')])
+  expect(stepped.workers.map(w => [w.agent, w.steps, w.note, w.plans])).toEqual([['a9a7', '7', '빈 줄 찾기', undefined]])
+  expect(leadView(stepped, loose(1797375500)).cards[0]?.scope).toBe('맡은 범위: 7단계')
+
+  // closed: the finished line still says what the scope was, with no bare '단계'
+  const closed = read([...rows, row('close', '1797376404', SESSION, 'a7d9', '-', '-', '-', '-', '-')])
+  expect(closed.workers).toEqual([])
+  expect(leadView(closed, loose(1797376500)).done).toEqual([{ head: '✓ 써 본 뒤 고칠 것 · 10분 10초 걸림', text: '글 여섯 줄 · 색 카드 석 장 · 목록 한 장' }])
+  const closedOne = read([...rows.slice(0, 1), row('close', '1797376404', SESSION, 'a7d9', '-', '-', '-', '-', '-')])
+  expect(leadView(closedOne, loose(1797376500)).done).toEqual([{ head: '✓ 글 여섯 줄 · 10분 10초 걸림', text: '글 · 카드 · 목록 고침' }])
+
+  // the picture carries the lines, and the other languages leave no Korean frame text
+  const svg = leadSvg(view, 520).source
+  expect(svg).toContain('색 카드 석 장')
+  expect(svg).not.toContain('>null<')
 })

@@ -6977,7 +6977,9 @@ export type LeadForward = { kind: LeadKind; at: number; note: string; doneAt: nu
 // said last, when the end row carries it. isSession: the scope was given to a dedicated session, not to an agent
 // that runs behind this one (the launch row's note is 'session') — the same box, named as a session. note: what the
 // launch row said the worker is to do (the host's words), when it says so. aliases: the other ids the ledger names
-// this worker by.
+// this worker by. told: what the agent tool was told the agent is to do (core's hook writes it into the launch row's
+// what column) — the box's words when the host wrote none. plans: the other plans of a worker that was given work
+// with no step numbers across several plans (one agent, one box).
 export type LeadWorker = {
   agent: string
   plan: string
@@ -6990,8 +6992,11 @@ export type LeadWorker = {
   isSession?: boolean
   note?: string
   aliases?: string[]
+  told?: string
+  plans?: string[]
 }
-export type LeadDone = { agent: string; plan: string; steps: string; startedAt: number; endedAt: number }
+// note · plans: what a scope with no step numbers was, kept so its finished line still says it.
+export type LeadDone = { agent: string; plan: string; steps: string; startedAt: number; endedAt: number; note?: string; plans?: string[] }
 export type LeadState = { workers: LeadWorker[]; finished: LeadDone[] }
 
 // The rows as the workers still open (launched, not closed), each with what was passed to it, and the scopes that
@@ -7008,6 +7013,21 @@ export const leadWorkers = (rows: readonly LeadRow[]): LeadState =>
         const tries = state.workers.filter(isRetried).reduce((sum, one) => sum + (one.tries ?? 1), 1)
         const isSession = row.note === 'session'
         const note = isSession || row.note === 'auto' ? '' : row.note
+        const told = isSession ? '' : row.what
+        const words = (one: LeadWorker) => ({ ...(one.note || note === '' ? {} : { note }), ...(one.told || told === '' ? {} : { told }) })
+        // work with no step numbers, given to a worker that is open with none, on another plan: the same worker over
+        // one plan more — never a second box, never the first plan lost
+        const own =
+          numbers.length === 0 && row.plan !== ''
+            ? state.workers.find(one => (one.agent === row.agent || (one.aliases ?? []).includes(row.agent)) && one.status !== 'ended' && leadStepNumbers(one.steps).length === 0 && one.plan !== '' && one.plan !== row.plan)
+            : undefined
+        if (own)
+          return {
+            ...state,
+            workers: state.workers.map(one =>
+              one === own ? { ...one, ...((one.plans ?? []).includes(row.plan) ? {} : { plans: [...(one.plans ?? []), row.plan] }), ...words(one) } : one,
+            ),
+          }
         // one scope written twice while its worker is open — by core's hook under the agent's id and by the host
         // under the name it gave the agent — is one worker: the first row's box stays, the second id is another
         // name for it, and rows under either id are that worker's
@@ -7017,14 +7037,14 @@ export const leadWorkers = (rows: readonly LeadRow[]): LeadState =>
         if (same)
           return {
             ...state,
-            workers: state.workers.map(one => (one === same ? { ...one, aliases: [...(one.aliases ?? []), row.agent], ...(one.note || note === '' ? {} : { note }) } : one)),
+            workers: state.workers.map(one => (one === same ? { ...one, aliases: [...(one.aliases ?? []), row.agent], ...words(one) } : one)),
           }
 
         return {
           ...state,
           workers: [
             ...state.workers.filter(one => one.agent !== row.agent && !isRetried(one)),
-            { agent: row.agent, plan: row.plan, steps: row.steps, startedAt: row.at, status: 'running', forwards: [], ...(tries > 1 ? { tries } : {}), ...(isSession ? { isSession: true } : {}), ...(note !== '' ? { note } : {}) },
+            { agent: row.agent, plan: row.plan, steps: row.steps, startedAt: row.at, status: 'running', forwards: [], ...(tries > 1 ? { tries } : {}), ...(isSession ? { isSession: true } : {}), ...(note !== '' ? { note } : {}), ...(told !== '' ? { told } : {}) },
           ],
         }
       }
@@ -7045,7 +7065,7 @@ export const leadWorkers = (rows: readonly LeadRow[]): LeadState =>
       if (row.kind === 'close')
         return {
           workers: state.workers.filter(one => one !== worker),
-          finished: [...state.finished, { agent: worker.agent, plan: worker.plan, steps: worker.steps, startedAt: worker.startedAt, endedAt: row.at }],
+          finished: [...state.finished, { agent: worker.agent, plan: worker.plan, steps: worker.steps, startedAt: worker.startedAt, endedAt: row.at, ...leadLooseFacts(worker) }],
         }
 
       return state
@@ -7117,6 +7137,26 @@ export const leadFlow = (worker: LeadWorker, stages: readonly Stage[], signals: 
   ]
 }
 
+// What the launch said the worker is to do: the host's words, else what the agent tool was told.
+const leadWords = (worker: { note?: string; told?: string }): string => worker.note ?? worker.told ?? ''
+
+// What a scope with no step numbers keeps when it is over: its words and its other plans.
+const leadLooseFacts = (worker: LeadWorker): { note?: string; plans?: string[] } =>
+  leadStepNumbers(worker.steps).length > 0 ? {} : { ...(leadWords(worker) !== '' ? { note: leadWords(worker) } : {}), ...(worker.plans ? { plans: worker.plans } : {}) }
+
+// The lines of a worker that was given work with no step numbers: it has no step to show, so its box says what it is
+// doing another way. Across several plans, one line a plan; on one plan the pane has, the launch's words (what the
+// worker is to do). A worker the box already names by those words (no plan, or a plan the pane does not have) has no
+// line of its own. What the host passed to it follows, as in a flow. The line's state is the worker's own.
+// titleOf: a plan's title (the folder name itself when the pane does not have the plan).
+export const leadLoose = (worker: LeadWorker, titleOf: (plan: string) => string): LeadFlowRow[] => {
+  const state: LeadFlowState = worker.status === 'running' ? 'doing' : worker.status === 'reported' ? 'done' : worker.status === 'stopped' ? 'held' : 'waiting'
+  const plans = [worker.plan, ...(worker.plans ?? [])].filter(plan => plan !== '')
+  const names = plans.length > 1 ? plans.map(plan => leadShort(titleOf(plan))) : leadWords(worker) !== '' && plans.length === 1 && titleOf(worker.plan) !== worker.plan ? [leadWords(worker)] : []
+
+  return [...names.map((name): LeadFlowRow => ({ tag: null, step: null, name, state })), ...leadFlow({ ...worker, steps: '' }, [], [])]
+}
+
 // A dedicated session is another session: no hook of this one writes its end row. So a session at work whose steps
 // are all over (done, or done and waiting for a look) and whose passed work is all over is a finished scope, as if
 // the host had closed it. It ended when the last of them ended — at its start, when nothing says when.
@@ -7179,11 +7219,15 @@ export const leadView = (
   const say = facts.say ?? ((text: string) => text)
   const ago = (at: number) => (leadMinutes(facts.now - at) < 1 ? '방금' : `${leadSpan(leadMinutes(facts.now - at))} 전`)
   const stepsText = (steps: string) => `${steps.replace(/-/g, '–')}단계`
+  const hasSteps = (steps: string) => leadStepNumbers(steps).length > 0
+  const plansOf = (worker: { plan: string; plans?: string[] }) => [worker.plan, ...(worker.plans ?? [])].filter(plan => plan !== '')
   // the kind stands first: a long plan name is cut at its end, and the kind is what tells two boxes apart. A plan the
   // pane does not have is named by what the launch said the worker is to do.
   const kindOf = (worker: { isSession?: boolean }) => (worker.isSession ? '전용 세션' : '에이전트')
-  const planOf = (worker: { plan: string; note?: string }) => (facts.titleOf(worker.plan) === worker.plan && worker.note ? worker.note : leadShort(facts.titleOf(worker.plan)))
-  const nameOf = (worker: { plan: string; isSession?: boolean; note?: string }) => `${kindOf(worker)} · ${planOf(worker)}`
+  // … and so is work across several plans: no one plan names it.
+  const planOf = (worker: { plan: string; note?: string; told?: string; plans?: string[] }) =>
+    (facts.titleOf(worker.plan) === worker.plan || (worker.plans ?? []).length > 0) && leadWords(worker) !== '' ? leadWords(worker) : leadShort(facts.titleOf(worker.plan))
+  const nameOf = (worker: { plan: string; isSession?: boolean; note?: string; told?: string; plans?: string[] }) => `${kindOf(worker)} · ${planOf(worker)}`
   const last = state.workers
     .flatMap(worker => worker.forwards.map(one => ({ worker, one })))
     .reduce<{ worker: LeadWorker; one: LeadForward } | null>((latest, next) => (latest === null || next.one.at >= latest.one.at ? next : latest), null)
@@ -7204,14 +7248,21 @@ export const leadView = (
               : minutes < 1
                 ? say('방금 시작')
                 : say(`${leadSpan(minutes)}째`),
-      scope: say(`맡은 범위: ${stepsText(worker.steps)}`),
+      // work with no step numbers says so: 'steps' with no number tells nothing
+      scope: hasSteps(worker.steps)
+        ? say(`맡은 범위: ${stepsText(worker.steps)}`)
+        : plansOf(worker).length > 1
+          ? say(`맡은 범위: 계획 ${plansOf(worker).length}개 · 단계 번호 없이 맡긴 일`)
+          : plansOf(worker).length === 1
+            ? say('맡은 범위: 단계 번호 없이 맡긴 일')
+            : say('맡은 범위: 계획 밖의 일'),
       isBusy: worker.status === 'running',
       link: newest
         ? { tone: 'open', text: say(`${LEAD_TAG[newest.kind]} 전달 · ${ago(newest.at)}`) }
         : worker.forwards.length > 0
           ? { tone: 'past', text: say(`전달 ${worker.forwards.length}개 · 모두 끝`) }
           : { tone: 'none', text: worker.status === 'ended' ? say('전달 0개') : say('전달 0개 · 안 멈춤') },
-      rows: leadFlow(worker, facts.stagesOf(worker.plan), facts.signals).map(row => ({ ...row, label: say(LEAD_STATE[row.state]), tagText: row.tag ? say(LEAD_TAG[row.tag]) : '' })),
+      rows: (hasSteps(worker.steps) ? leadFlow(worker, facts.stagesOf(worker.plan), facts.signals) : leadLoose(worker, facts.titleOf)).map(row => ({ ...row, label: say(LEAD_STATE[row.state]), tagText: row.tag ? say(LEAD_TAG[row.tag]) : '' })),
       foot:
         worker.status === 'ended'
           ? [(worker.tries ?? 1) > 1 ? say(`${worker.tries ?? 1}번째 시도`) : '', say('다시 맡겨야 함'), worker.endNote ? say(`${worker.isSession ? '세션' : '에이전트'}의 마지막 말: ${worker.endNote}`) : say('끝 보고 없이 끝남')].filter(one => one !== '').join(' · ')
@@ -7240,8 +7291,18 @@ export const leadView = (
 
       return {
         // a scope with no known end (a session settled with no signal) says no time
-        head: say(`✓ ${leadShort(facts.titleOf(one.plan))} ${stepsText(one.steps)}${one.endedAt > one.startedAt ? ` · ${formatDuration(one.endedAt - one.startedAt)} 걸림` : ''}`),
-        text: names.length > 1 ? say(`${names[0] ?? ''} 외 ${names.length - 1}단계`) : (names[0] ?? ''),
+        head: say(`✓ ${planOf(one)}${hasSteps(one.steps) ? ` ${stepsText(one.steps)}` : ''}${one.endedAt > one.startedAt ? ` · ${formatDuration(one.endedAt - one.startedAt)} 걸림` : ''}`),
+        // a scope with no step numbers: its plans when it ran across several, else its words — unless the head says them
+        text:
+          names.length > 1
+            ? say(`${names[0] ?? ''} 외 ${names.length - 1}단계`)
+            : names.length === 1 || hasSteps(one.steps)
+              ? (names[0] ?? '')
+              : plansOf(one).length > 1
+                ? plansOf(one).map(plan => leadShort(facts.titleOf(plan))).join(' · ')
+                : one.note && planOf(one) !== one.note
+                  ? one.note
+                  : '',
       }
     })
 
