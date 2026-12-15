@@ -16526,3 +16526,95 @@ function rowText(node: unknown): string {
 
   return kids
 }
+
+// ── the lead picture: the workers a lead session runs (T33) ─────────────────
+
+// A lead ledger as SCV core's lead.sh writes it: nine columns with a tab between, one row a line. The kit's clock
+// stands at 1 000 000 ms, so a row at 900 s is 100 s old.
+const leadLine = (kind: string, at: number, agent: string, plan: string, what = '-', note = '-', session = 'local-id') => [kind, String(at), session, agent, plan, '1-3', what, '-', note].join('\t')
+const LEAD_AT = 'scv/journal/.lead-ledger'
+const LEAD_PLANS = () => ({
+  six: plan({ title: '여섯 줄 — 글 파일을 만든다', status: 'in_progress', steps: ['[x] 첫 글 파일 만들기', '[~] 둘째 글 파일 만들기', '임시 글 파일 만들기'] }),
+  cards: plan({ title: '색 카드 — 카드 파일을 만든다', status: 'in_progress', steps: ['[x] 첫 카드 만들기', '[~] 둘째 카드 만들기', '셋째 카드 만들기'] }),
+})
+const LEAD_RUNNING = [leadLine('launch', 900, 'w-six', 'six'), leadLine('launch', 901, 'w-cards', 'cards'), leadLine('forward', 990, 'w-six', 'six', 'delete', 'b.txt 는 필요 없어. 지워 줘.')]
+const leadPicture = async ($: Engine) => {
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const found = (await ui.findAll({ type: 'Svg' })).find(one => String(one.props.alt ?? '').startsWith('일꾼 그림') || String(one.props.source ?? '').includes('id="lead"'))
+  await ui.unmount()
+
+  return found ? { alt: String(found.props.alt ?? ''), source: String(found.props.source ?? ''), isInteractive: found.props.isInteractive === true } : null
+}
+
+test('lead T33 지휘 기록이 없으면 일꾼 그림이 없고, 다른 세션의 기록만 있어도 없다', async ($, on) => {
+  const kit = engine(on, LEAD_PLANS())
+  await start($)
+  expect(await leadPicture($)).toBe(null)
+  expect(await drawnText($)).not.toContain('지휘 세션')
+
+  kit.extra[LEAD_AT] = `${leadLine('launch', 900, 'w-other', 'six', '-', '-', 'another-session')}\n`
+  await $.command.run({ command: 'scv-dashboard', args: '' } as never)
+  expect(await leadPicture($)).toBe(null)
+})
+
+test('lead T33 일꾼이 도는 동안 그림이 보인다 — 넘긴 말은 그 일꾼의 줄로, 다른 일꾼은 전달 0개', async ($, on) => {
+  const kit = engine(on, LEAD_PLANS())
+  kit.extra[LEAD_AT] = `${LEAD_RUNNING.join('\n')}\n`
+  await start($)
+  const picture = await leadPicture($)
+
+  expect(picture?.alt).toBe('일꾼 그림 — 일꾼 2명')
+  expect(picture?.isInteractive).toBe(true)
+  const source = picture?.source ?? ''
+  for (const text of ['사람이 방금 보낸 말', 'b.txt 는 필요 없어. 지워 줘.', '호스트 세션', '삭제 → 여섯 줄의 일꾼에게만 넘김', '여섯 줄의 일꾼', '색 카드의 일꾼', '삭제 전달 · 방금', '전달 0개 · 안 멈춤', '잠시 내려놓음', '첫 글 파일 만들기', '둘째 카드 만들기']) expect(source).toContain(text)
+  expect(source.split('class="way open"').length - 1).toBe(1)
+  expect(source.split('class="way none"').length - 1).toBe(1)
+  expect(source).not.toContain('Bash')
+  const drawn = await drawnText($)
+  expect(drawn).toContain('지휘 세션')
+  expect(drawn).toContain('일꾼 2명')
+})
+
+test('lead T33 모두 닫히면 일꾼 상자 없이 끝난 일만 남고, 그림은 움직이지 않는다', async ($, on) => {
+  const kit = engine(on, LEAD_PLANS())
+  kit.extra[LEAD_AT] = `${[...LEAD_RUNNING, leadLine('close', 960, 'w-cards', 'cards'), leadLine('close', 995, 'w-six', 'six')].join('\n')}\n`
+  await start($)
+  const picture = await leadPicture($)
+
+  expect(picture?.alt).toBe('일꾼 그림 — 끝난 일 2개')
+  expect(picture?.isInteractive).toBe(false)
+  const source = picture?.source ?? ''
+  expect(source).toContain('끝난 일 (맡긴 범위 단위)')
+  expect(source).toContain('✓ 여섯 줄 1–3단계 · 1분 35초 걸림')
+  expect(source).toContain('✓ 색 카드 1–3단계 · 59초 걸림')
+  expect(source).not.toContain('의 일꾼')
+  expect(source).not.toContain('class="way')
+})
+
+test('lead T33 거울 창에는 일꾼 그림이 없다', async ($, on) => {
+  const kit = engine(on, LEAD_PLANS())
+  kit.extra[LEAD_AT] = `${LEAD_RUNNING.join('\n')}\n`
+  kit.proc.stdout = JSON.stringify({ sessionId: 'local-id', bridgeSessionId: 'session_viewer' })
+  await start($)
+  expect((await leadPicture($))?.alt).toBe('일꾼 그림 — 일꾼 2명')
+
+  await $.command.run({ command: 'scv-mirror', args: 'session_host' } as never)
+  const hostPlan = { slug: 'p', isArchived: false, ...plan({ title: '작업 세션 계획', status: 'in_progress', steps: ['[x] a', '[~] b', 'c'] }) }
+  await $.session.receive({ origin: { kind: 'peer' }, text: envelope(mirrorText({ kind: 'state', body: JSON.stringify({ snapshot: { plans: [hostPlan], cwd: '/host', root: '/host' } }) })) })
+  expect(await drawnText($)).toContain('거울: session_host')
+  expect(await leadPicture($)).toBe(null)
+})
+
+test('lead T33 영어를 고르면 일꾼 그림 칸의 글에 한글이 남지 않는다 — 계획 이름과 사람의 말만 그대로', async ($, on) => {
+  const kit = engine(on, LEAD_PLANS())
+  withProject(kit, { settings: EN })
+  kit.extra[LEAD_AT] = `${LEAD_RUNNING.join('\n')}\n`
+  await start($)
+  const picture = await leadPicture($)
+
+  expect(picture?.alt).toBe('Workers — 2 workers')
+  const texts = [...(picture?.source ?? '').matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map(found => found[1] ?? '')
+  const own = ['여섯 줄', '색 카드', 'b.txt 는 필요 없어. 지워 줘.', '첫 글 파일 만들기', '둘째 글 파일 만들기', '임시 글 파일 만들기', '첫 카드 만들기', '둘째 카드 만들기', '셋째 카드 만들기']
+  expect(texts.map(text => own.reduce((left, one) => left.split(one).join(''), text)).filter(text => /[가-힣]/.test(text))).toEqual([])
+  expect(texts).toContain('Host session')
+})

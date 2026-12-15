@@ -1,0 +1,251 @@
+import { expect, test } from 'claude-code/testing'
+
+import { LEAD_COLOR, LEAD_DONE_MAX, leadFlow, leadMoves, leadRows, leadStepName, leadStepNumbers, leadSvg, leadView, leadWorkers } from './model'
+import type { LeadWorker } from './model'
+import { PACKS, toLang } from './lang'
+import type { Stage, StepSignal } from '../types'
+
+// The lead picture: the workers a lead session runs, what the host passed to which of them, each worker's steps as
+// a flow, and the scopes that are over. The rows below are a real lead ledger (13 rows of one session with two
+// workers, three things passed to one of them and none to the other), as SCV core's lead.sh wrote it.
+
+const SESSION = 'f5e0b218-ad72-4337-8447-052f0435b131'
+const SIX = 'a8c960813dd436e6f'
+const COLOR = 'a73c4a77fdc9ddcb2'
+const SIX_PLAN = '20261215-tester-six-lines'
+const COLOR_PLAN = '20261215-tester-color-cards'
+const row = (...cells: string[]) => cells.join('\t')
+const ROWS = [
+  row('launch', '1797313873', SESSION, SIX, SIX_PLAN, '1-3', 'notes/a.txt notes/b.txt notes/c.txt scv/promote/20261215-tester-six-lines/', '-', '-'),
+  row('launch', '1797313874', SESSION, COLOR, COLOR_PLAN, '1-3', 'cards/red.txt cards/green.txt cards/blue.txt scv/promote/20261215-tester-color-cards/', '-', '-'),
+  row('forward', '1797313931', SESSION, SIX, SIX_PLAN, '1-3', 'add', '-', 'notes 에 d.txt 도 만들어 줘. 내용은 extra 한 줄.'),
+  row('forward', '1797313977', SESSION, SIX, SIX_PLAN, '1-3', 'change', '-', 'a.txt 의 글을 hello 에서 hi 로 바꿔 줘.'),
+  row('forward', '1797314025', SESSION, SIX, SIX_PLAN, '1-3', 'delete', '-', 'b.txt 는 필요 없어. 지워 줘.'),
+  row('grant', '1797314025', SESSION, SIX, SIX_PLAN, '1-3', 'notes/b.txt', '-', 'b.txt 는 필요 없어. 지워 줘.'),
+  row('use', '1797314059', SESSION, SIX, '-', '-', 'grant', '-', 'notes/b.txt'),
+  row('report', '1797314062', SESSION, COLOR, COLOR_PLAN, '1-3', '-', 'scv/promote/20261215-tester-color-cards/evidence/step1-red.svg', '-'),
+  row('shown', '1797314070', SESSION, COLOR, COLOR_PLAN, '1-3', '-', '-', '-'),
+  row('close', '1797314070', SESSION, COLOR, COLOR_PLAN, '1-3', '-', '-', '-'),
+  row('report', '1797314135', SESSION, SIX, SIX_PLAN, '1-3', '-', 'scv/promote/20261215-tester-six-lines/evidence/step1-a.svg', '-'),
+  row('shown', '1797314143', SESSION, SIX, SIX_PLAN, '1-3', '-', '-', '-'),
+  row('close', '1797314143', SESSION, SIX, SIX_PLAN, '1-3', '-', '-', '-'),
+]
+const ledger = (count = ROWS.length, more: string[] = []) => `${[...ROWS.slice(0, count), ...more].join('\n')}\n`
+const stateOf = (count?: number, more?: string[]) => leadWorkers(leadRows(ledger(count, more), [SESSION]))
+
+const stage = (name: string, state: Stage['state']): Stage => ({ name, state, refs: [] })
+// the two trial plans' steps, as their Suggested path names them
+const SIX_STEPS = ['`notes/a.txt` 에 `hi` 한 줄을 쓴다', '`notes/b.txt` 에 `world` 한 줄을 쓴다', '`notes/c.txt` 에 `draft` 한 줄을 쓴다', '`notes/d.txt` 에 `extra` 한 줄을 쓴다']
+const COLOR_STEPS = ['`cards/red.txt` 에 `red` 한 줄을 쓴다', '`cards/green.txt` 에 `green` 한 줄을 쓴다', '`cards/blue.txt` 에 `blue` 한 줄을 쓴다']
+// work stands at step 2 of both plans: step 1 is over, step 2 is in hand
+const stagesAtTwo = (names: readonly string[]) => names.map((name, i) => stage(name, i === 0 ? 'done' : i === 1 ? 'doing' : 'waiting'))
+const TITLES: Record<string, string> = { [SIX_PLAN]: '여섯 줄 — 글 파일을 만들고, 합치고, 임시 파일을 지우고, 커밋한다', [COLOR_PLAN]: '색 카드 — 카드 파일 셋을 만들고, 목록과 개수를 적고, 커밋한다' }
+const signal = (plan: string, step: number, state: StepSignal['state'], atSeconds: number): StepSignal => ({ plan, step, state, note: '', at: atSeconds * 1000 })
+// step 1 of the six-lines plan ended before anything was passed
+const SIGNALS = [signal(SIX_PLAN, 1, 'done', 1797313900), signal(SIX_PLAN, 2, 'doing', 1797313901), signal(COLOR_PLAN, 1, 'done', 1797313900), signal(COLOR_PLAN, 2, 'doing', 1797313901)]
+const facts = (now: number, say?: (text: string) => string) => ({
+  now: now * 1000,
+  titleOf: (plan: string) => TITLES[plan] ?? plan,
+  stagesOf: (plan: string) => (plan === SIX_PLAN ? stagesAtTwo(SIX_STEPS) : plan === COLOR_PLAN ? stagesAtTwo(COLOR_STEPS) : []),
+  signals: SIGNALS,
+  ...(say ? { say } : {}),
+})
+const worker = (forwards: LeadWorker['forwards']): LeadWorker => ({ agent: SIX, plan: SIX_PLAN, steps: '1-3', startedAt: 1797313873000, status: 'running', forwards })
+const count = (text: string, part: string) => text.split(part).length - 1
+
+// ── T30: the ledger read as each worker's state ─────────────────────────────────
+
+test('lead T30 지휘 기록을 일꾼별 상태로 읽는다 — 넘긴 말은 연관 일꾼에게만, 끝난 일은 맡긴 범위로', () => {
+  expect(leadRows(ledger(), [SESSION])).toHaveLength(13)
+
+  // up to the seventh row: both workers at work, everything passed went to one of them
+  const mid = stateOf(7)
+  expect(mid.workers.map(one => one.agent)).toEqual([SIX, COLOR])
+  expect(mid.workers[0]?.forwards.map(one => one.kind)).toEqual(['add', 'change', 'delete'])
+  expect(mid.workers[0]?.forwards.every(one => one.doneAt === null)).toBe(true)
+  expect(mid.workers[1]?.forwards).toEqual([])
+  expect(mid.finished).toEqual([])
+
+  // to the end: no worker left, two scopes over — the plan, the steps given and how long it took
+  const end = stateOf()
+  expect(end.workers).toEqual([])
+  expect(end.finished.map(one => [one.plan, one.steps, (one.endedAt - one.startedAt) / 1000])).toEqual([
+    [COLOR_PLAN, '1-3', 196],
+    [SIX_PLAN, '1-3', 270],
+  ])
+})
+
+test('lead T30 다른 세션의 줄은 세지 않고, 줄이 아닌 글은 버린다', () => {
+  const other = row('launch', '1797313880', 'another-session', 'zzz', SIX_PLAN, '4-6', '-', '-', '-')
+  expect(leadRows(ledger(7, [other, 'not a row', row('launch', 'soon', SESSION, 'x', 'p', '1', '-', '-', '-')]), [SESSION])).toHaveLength(7)
+  expect(stateOf(7, [other]).workers).toHaveLength(2)
+  // with no session named nothing is read
+  expect(leadRows(ledger(), [])).toEqual([])
+  expect(leadWorkers(leadRows(ledger(), ['another-session'])).workers).toEqual([])
+})
+
+test('lead T30 넘긴 일의 끝 줄은 그 종류의 가장 오래 열린 전달을 닫고, 끝 보고 · 멈춤은 상태가 된다', () => {
+  const finish = (kind: string, at: string) => row('finish', at, SESSION, SIX, SIX_PLAN, '1-3', kind, '-', '-')
+  const forwards = stateOf(7, [finish('change', '1797314040')]).workers[0]?.forwards ?? []
+  expect(forwards.map(one => [one.kind, one.doneAt])).toEqual([
+    ['add', null],
+    ['change', 1797314040000],
+    ['delete', null],
+  ])
+  // a finish row with nothing open of its kind changes nothing
+  expect(stateOf(2, [finish('delete', '1797314040')]).workers[0]?.forwards).toEqual([])
+  expect(stateOf(8).workers.map(one => one.status)).toEqual(['running', 'reported'])
+  expect(stateOf(7, [row('stop', '1797314050', SESSION, SIX, SIX_PLAN, '1-3', '-', '-', 'rm')]).workers[0]?.status).toBe('stopped')
+  expect(leadStepNumbers('1-3')).toEqual([1, 2, 3])
+  expect(leadStepNumbers('4, 5,7')).toEqual([4, 5, 7])
+  expect(leadStepNumbers('')).toEqual([])
+})
+
+// ── T31: a worker's flow ────────────────────────────────────────────────────────
+
+const flowOf = (forwards: LeadWorker['forwards']) => leadFlow(worker(forwards), stagesAtTwo(SIX_STEPS), SIGNALS).map(one => [one.tag ?? one.step, one.state])
+const DELETE = { kind: 'delete' as const, at: 1797314025000, note: 'b.txt 는 필요 없어. 지워 줘.' }
+const ADD = { kind: 'add' as const, at: 1797313931000, note: 'notes 에 d.txt 도 만들어 줘. 내용은 extra 한 줄.' }
+
+test('lead T31 열린 삭제는 하는 중이고 하던 단계는 잠시 내려놓음 — 끝 줄이 생기면 삭제는 끝, 단계는 다시 하는 중', () => {
+  expect(flowOf([])).toEqual([
+    [1, 'done'],
+    [2, 'doing'],
+    [3, 'waiting'],
+  ])
+  expect(flowOf([{ ...DELETE, doneAt: null }])).toEqual([
+    [1, 'done'],
+    ['delete', 'doing'],
+    [2, 'held'],
+    [3, 'waiting'],
+  ])
+  // over: the line stays where it was, with its tag
+  expect(flowOf([{ ...DELETE, doneAt: 1797314060000 }])).toEqual([
+    [1, 'done'],
+    ['delete', 'done'],
+    [2, 'doing'],
+    [3, 'waiting'],
+  ])
+})
+
+test('lead T31 추가는 하던 단계 뒤에 대기로 끼이고, 줄의 글은 단계 이름과 사람의 말뿐이다', () => {
+  expect(flowOf([{ ...ADD, doneAt: null }])).toEqual([
+    [1, 'done'],
+    [2, 'doing'],
+    ['add', 'waiting'],
+    [3, 'waiting'],
+  ])
+  const rows = leadFlow(worker([{ ...ADD, doneAt: null }, { ...DELETE, doneAt: null }]), stagesAtTwo(SIX_STEPS), SIGNALS)
+  // (a step's name is said as plain words: the code marks of its plan line are taken off)
+  expect(rows.map(one => one.name)).toEqual(['notes/a.txt 에 hi 한 줄을 쓴다', DELETE.note, 'notes/b.txt 에 world 한 줄을 쓴다', ADD.note, 'notes/c.txt 에 draft 한 줄을 쓴다'])
+  expect(leadStepName({ name: '`a` 를 만든다 — `fa`', state: 'waiting', refs: [] })).toBe('a 를 만든다')
+  expect(leadStepName(undefined)).toBe('')
+  // a step over with no signal counts as over before anything came; with no step left the passed work stands last
+  const allDone = SIX_STEPS.slice(0, 3).map(name => stage(name, 'done'))
+  expect(leadFlow(worker([{ ...ADD, doneAt: null }]), allDone, []).map(one => [one.tag ?? one.step, one.state])).toEqual([
+    [1, 'done'],
+    [2, 'done'],
+    [3, 'done'],
+    ['add', 'doing'],
+  ])
+})
+
+// ── T32: the picture's text ─────────────────────────────────────────────────────
+
+// the delete is open (its row came 35 s ago), nothing was passed to the other worker
+const midView = (say?: (text: string) => string) => {
+  const finish = (kind: string) => row('finish', '1797314030', SESSION, SIX, SIX_PLAN, '1-3', kind, '-', '-')
+
+  return leadView(stateOf(7, [finish('add'), finish('change')]), facts(1797314060, say))
+}
+
+test('lead T32 보라 길과 움직이는 점은 열린 전달에만, 깜빡임은 하는 중인 줄에만, 끝난 줄은 초록', () => {
+  const view = midView()
+  expect(view.said).toEqual({ head: '사람이 방금 보낸 말', text: 'b.txt 는 필요 없어. 지워 줘.' })
+  expect(view.host).toBe('삭제 → 여섯 줄의 일꾼에게만 넘김')
+  expect(view.cards.map(card => [card.name, card.time, card.scope, card.link.tone, card.link.text, card.foot])).toEqual([
+    ['여섯 줄의 일꾼', '3분째', '맡은 범위: 1–3단계', 'open', '삭제 전달 · 방금', ''],
+    ['색 카드의 일꾼', '3분째', '맡은 범위: 1–3단계', 'none', '전달 0개 · 안 멈춤', '받은 전달 0개 · 멈춘 적 없음'],
+  ])
+  expect(view.cards[0]?.rows.map(one => [one.tagText || one.step, one.label])).toEqual([
+    [1, '끝'],
+    ['변경', '끝'],
+    ['삭제', '하는 중'],
+    [2, '잠시 내려놓음'],
+    ['추가', '끝'],
+    [3, '대기'],
+  ])
+  expect(leadMoves(view)).toBe(true)
+
+  const { source, width, height } = leadSvg(view, 400)
+  expect(width).toBe(400)
+  expect(height).toBeGreaterThan(300)
+  // one purple way with one moving dot (the worker the delete went to), one grey dashed way (the other)
+  expect(count(source, 'class="way open"')).toBe(1)
+  expect(count(source, 'class="go go0"')).toBe(1)
+  expect(count(source, 'class="way none"')).toBe(1)
+  expect(source).toContain('@keyframes go0')
+  expect(source).not.toContain('@keyframes go1')
+  // the lines in hand blink amber (the delete, and the other worker's step 2); the lines over are green
+  expect(count(source, 'class="rw am blink"')).toBe(2)
+  expect(count(source, 'class="rw gn"')).toBe(4)
+  // a purple tag on every passed line, over or not; both workers at work have the blinking dot
+  expect(count(source, 'width="38" height="18" rx="9"')).toBe(3)
+  expect(count(source, 'class="dot beat"')).toBe(2)
+  expect(count(source, 'class="lg ')).toBe(4)
+  for (const colour of Object.values(LEAD_COLOR)) expect(source).toContain(colour)
+  // what a tool line would say is nowhere
+  for (const word of ['Bash', 'rm notes', 'Write:', 'Edit:', '<script', '<a ', '<image']) expect(source).not.toContain(word)
+  // the same view, the same text
+  expect(leadSvg(midView(), 400).source).toBe(source)
+})
+
+test('lead T32 열린 전달이 없으면 움직이는 점이 없고, 끝난 일꾼은 상자 없이 끝난 일 줄로만 남는다', () => {
+  const still = leadView(stateOf(2), facts(1797313880))
+  expect(still.said).toBe(null)
+  expect(still.host).toBe('일꾼 2명에게 단계를 맡김')
+  expect(still.cards.map(card => card.time)).toEqual(['방금 시작', '방금 시작'])
+  const calm = leadSvg(still, 400).source
+  expect(calm).not.toContain('class="go ')
+  expect(calm).not.toContain('class="way open"')
+  expect(count(calm, 'class="way none"')).toBe(2)
+
+  // the colour-cards worker is closed: one box left, its scope under what is over
+  const oneLeft = leadView(stateOf(10), facts(1797314080))
+  expect(oneLeft.cards.map(card => card.name)).toEqual(['여섯 줄의 일꾼'])
+  expect(oneLeft.done).toEqual([{ head: '✓ 색 카드 1–3단계 · 3분 16초 걸림', text: 'cards/red.txt 에 red 한 줄을 쓴다 외 2단계' }])
+  expect(leadSvg(oneLeft, 400).source).toContain('끝난 일 (맡긴 범위 단위)')
+
+  // all closed: no worker box, no way, no legend — only what is over, newest first
+  const over = leadView(stateOf(), facts(1797314200))
+  expect(over.cards).toEqual([])
+  expect(over.done.map(one => one.head)).toEqual(['✓ 여섯 줄 1–3단계 · 4분 30초 걸림', '✓ 색 카드 1–3단계 · 3분 16초 걸림'])
+  expect(leadMoves(over)).toBe(false)
+  const last = leadSvg(over, 400).source
+  expect(last).not.toContain('class="bx"')
+  expect(last).not.toContain('class="way')
+  expect(last).not.toContain('class="lg ')
+  expect(count(last, 'class="gn"')).toBe(2)
+})
+
+test('lead T32 일꾼도 끝난 일도 없으면 빈 값이고, 끝난 일은 가장 새 것부터 정해진 수만 보인다', () => {
+  expect(leadSvg(leadView({ workers: [], finished: [] }, facts(0)), 400)).toEqual({ source: '', width: 0, height: 0 })
+  const many = { workers: [], finished: Array.from({ length: LEAD_DONE_MAX + 2 }, (_, i) => ({ agent: `a${i}`, plan: SIX_PLAN, steps: `${i + 1}`, startedAt: 0, endedAt: 60_000 })) }
+  const view = leadView(many, facts(100))
+  expect(view.done).toHaveLength(LEAD_DONE_MAX)
+  expect(view.done[0]?.head).toBe(`✓ 여섯 줄 ${LEAD_DONE_MAX + 2}단계 · 1분 0초 걸림`)
+  expect(view.doneMore).toBe('외 2개')
+  // the picture is never wider than it reads well, and never narrower than its lines need
+  expect(leadSvg(midView(), 2000).width).toBe(560)
+  expect(leadSvg(midView(), 100).width).toBe(260)
+})
+
+test('lead T32 영어 · 일본어를 고르면 그림의 틀 글에 한글이 남지 않는다', () => {
+  for (const lang of ['english', 'japanese']) {
+    const view = midView(toLang(PACKS[lang] ?? null))
+    const fixed = [view.said?.head ?? '', view.hostTitle, view.doneTitle, ...view.legend, ...view.cards.flatMap(card => [card.time, card.scope, card.link.text, card.foot, ...card.rows.flatMap(one => [one.label, one.tagText])])]
+    expect(fixed.filter(text => /[가-힣]/.test(text))).toEqual([])
+  }
+  // the plan's own name stays as it was written
+  expect(midView(toLang(PACKS.english ?? null)).cards[0]?.name).toBe('Worker of 여섯 줄')
+})

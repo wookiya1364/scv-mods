@@ -460,6 +460,7 @@ import {
 import type { StepBoxStep } from './model'
 import { APPLIED_LINE, LIVE_IMPORT_KEY, LIVE_ON_NOTE, applyOutcome, importPlan, isLiveRoot, liveArgv, liveRow, liveStoreDir, parseLive, storeFileOf } from './model'
 import type { LiveState } from './model'
+import { LEAD_COLOR, leadMoves, leadRows, leadSvg, leadView, leadWorkers } from './model'
 import type { AskMode, BranchNow, ClearKept, CompactState, Talk, Visual, Gallery, GalleryItem, GalleryOpened, GalleryPublished, GalleryRow, GalleryShelf, GalleryWire, ReviewMode, ReviewData, ReviewWire, FoldFacts, FoldId, Folds, VersionWire, ConfirmStop, Flight, FlowEnd, FlowScene, GearRunRow, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
 
 const PANE = 'scv-dashboard'
@@ -482,6 +483,11 @@ const ownIds: string[] = []
 type SessionsSeen = { own: string[]; known: KnownSession[] }
 const sessionsSeen = atom({ plugin: 'scv-dashboard', key: 'sessions-seen' } as const, { own: [], known: [] } as SessionsSeen)
 const KNOWN_GAP_MS = 30_000
+// The lead ledger's text (scv/journal/.lead-ledger, written by SCV core's lead.sh): which workers a lead session
+// started, what it passed to which of them, and which are over. Read at every refresh; '' where there is none.
+const leadLedger = atom({ plugin: 'scv-dashboard', key: 'lead-ledger' } as const, '' as string)
+// Only the ledger's end is kept: the rows of the workers at work now are its newest ones.
+const LEAD_LEDGER_KEEP = 65_536
 const knownRead = { at: 0, list: [] as KnownSession[] }
 const expanded = atom({ plugin: 'scv-dashboard', key: 'expanded' } as const, { steps: false, tests: false, blocks: true } as Expanded)
 const runs = atom({ plugin: 'scv-dashboard', key: 'runs' } as const, [])
@@ -1918,6 +1924,14 @@ const setFold = async ($: Api, id: FoldId, isFolded?: boolean): Promise<Folds> =
   return next
 }
 
+// Reads the project's lead ledger (its end, from a whole row on) into the pane's state; written only when it changed,
+// so a pane with no lead session never redraws for it.
+const loadLead = async ($: Api, cwd: string) => {
+  const whole = String(await $.fs.read(`${cwd ? `${cwd}/` : ''}scv/journal/.lead-ledger`).catch(() => ''))
+  const text = whole.length > LEAD_LEDGER_KEEP ? whole.slice(whole.indexOf('\n', whole.length - LEAD_LEDGER_KEEP) + 1) : whole
+  await update($, leadLedger, was => (was === text ? was : text))
+}
+
 const refresh = async ($: Api) => {
   const at = await $.clock.now()
   // The agent card lets go of the agents that ended a while ago (only when one leaves is the list written).
@@ -1960,6 +1974,7 @@ const refresh = async ($: Api) => {
   await syncLight($, current, next, gen)
   await update($, now, () => at)
   await loadSignals($, next.cwd)
+  await loadLead($, next.cwd)
   await readPlace($, root)
   await checkUsage($, at)
   const plan = await planInView($)
@@ -4330,6 +4345,49 @@ export const register: Register = on => {
     // How many lines of the pane are in view (0: the surface does not say): a wheel box takes half of them.
     const paneRows = (e.props as { scroll?: { bodyRows?: number } } | undefined)?.scroll?.bodyRows ?? 0
 
+    // The lead picture, in the working session's own pane, over the agent card: the workers this session's lead
+    // ledger names — what the host passed to which worker, each worker's steps as a flow, the scopes that are over.
+    // Nothing is drawn without a ledger row of this session, where no picture can be drawn, or in a viewer's pane.
+    const leadState = mirrored || !Svg ? null : leadWorkers(leadRows(await read($, leadLedger), seenNow.own))
+    const leadLook =
+      leadState && (leadState.workers.length > 0 || leadState.finished.length > 0)
+        ? leadView(leadState, {
+            now: at,
+            titleOf: slug => titleOf(plans, slug),
+            stagesOf: slug => {
+              const one = plans.find(each => each.slug === slug)
+
+              return one ? deriveStages(mergeMarks(one, reported)).stages : []
+            },
+            signals: reported,
+            say,
+          })
+        : null
+    const leadDrawn = leadLook ? leadSvg(leadLook, pxOfCells(flowRoom)) : null
+    // how many workers are at work and how many scopes are over: the card's top line, and the picture's other words
+    const leadCounts = leadState ? [leadState.workers.length > 0 ? `일꾼 ${leadState.workers.length}명` : '', leadState.finished.length > 0 ? `끝난 일 ${leadState.finished.length}개` : ''].filter(Boolean).join(' · ') : ''
+    const leadCardEl =
+      Svg && leadLook && leadDrawn && leadDrawn.source !== '' && leadDrawn.source.length <= WHEEL_SOURCE_LIMIT
+        ? card(
+            <Box key="lead-card" flexDirection="column">
+              <Box flexDirection="row" gap={1}>
+                <Text bold color={LEAD_COLOR.passed}>
+                  지휘 세션
+                </Text>
+                <Text dimColor>{leadCounts}</Text>
+              </Box>
+              <Svg
+                source={leadDrawn.source}
+                alt={`일꾼 그림 — ${leadCounts}`}
+                width={leadDrawn.width}
+                height={leadDrawn.height}
+                {...(leadMoves(leadLook) ? { isInteractive: true } : {})}
+              />
+            </Box>,
+            LEAD_COLOR.passed,
+          )
+        : null
+
     // 대화로 · Claude 에게 시키기: the gear's command into the prompt box — sent, Claude asks for the values the
     // gear needs and runs it.
     const useGear = (name: string) => handToChat($, name, 'card')
@@ -5528,6 +5586,7 @@ export const register: Register = on => {
           {turnCardEl}
           <Text bold>SCV 대시보드</Text>
           {topCards(sections)}
+          {leadCardEl}
           {agentCardEl}
           <Text dimColor>이 폴더에 진행 중인 SCV 계획이 없습니다. /scv:promote 로 계획을 만들면 여기에 보입니다.</Text>
           <Text dimColor>{`확인한 곳: ${shot.cwd || '(작업 폴더 모름)'}/scv/promote`}</Text>
@@ -6134,6 +6193,7 @@ export const register: Register = on => {
         {mirrorLine}
         {order[0] === 'card' ? turnCardEl : null}
         {topCards(sections)}
+        {leadCardEl}
         {agentCardEl}
         {reviewCard()}
         {reviewNoneLine ? <Text key="review-none" dimColor>{reviewNoneLine}</Text> : null}
