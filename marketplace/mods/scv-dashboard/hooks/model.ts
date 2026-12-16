@@ -6984,7 +6984,9 @@ export type LeadForward = { kind: LeadKind; at: number; note: string; doneAt: nu
 // what column) — the box's words when the host wrote none. plans: the other plans of a worker that was given work
 // with no step numbers across several plans (one agent, one box). made: the plans this worker itself wrote while at
 // work (the ledger's made rows, written by core's write hook) — told apart from plans, the ones it was given: a made
-// plan is never part of its scope.
+// plan is never part of its scope. endedAt: when its own end row came. isTaken: after the agent's own last words the
+// host wrote an end row too — it took the result (and did not say the work stopped short). isBlocked: a tool call the
+// agent needed was refused to it (core's block row) — kept only for work with no step numbers, where no step says so.
 export type LeadWorker = {
   agent: string
   plan: string
@@ -7000,7 +7002,12 @@ export type LeadWorker = {
   told?: string
   plans?: string[]
   made?: string[]
+  endedAt?: number
+  isTaken?: boolean
+  isBlocked?: boolean
 }
+// The host's words for work that stopped short: such an end row does not finish anything.
+const LEAD_SHORT_END = /멈춤|멈췄|막힘|막혀|막혔|못 ?끝|끝내지 못|stopped|blocked|unfinished|not finished/i
 // note · plans: what a scope with no step numbers was, kept so its finished line still says it. made: the plans the
 // worker wrote while at work.
 export type LeadDone = { agent: string; plan: string; steps: string; startedAt: number; endedAt: number; note?: string; plans?: string[]; made?: string[] }
@@ -7037,6 +7044,23 @@ export const leadWorkers = (rows: readonly LeadRow[]): LeadState =>
               one === own ? { ...one, ...((one.plans ?? []).includes(row.plan) ? {} : { plans: [...(one.plans ?? []), row.plan] }), ...words(one) } : one,
             ),
           }
+        // the hook guesses the steps from the words given to the agent; the host's row, a moment later under a name of
+        // its own, says them. One agent of this plan waits for its name: it is that one, and the host's steps hold
+        const guesses =
+          isSession || row.note === 'auto' || LEAD_ENGINE_ID.test(row.agent)
+            ? []
+            : state.workers.filter(one => one.plan === row.plan && one.status !== 'ended' && !one.isSession && LEAD_ENGINE_ID.test(one.agent) && one.aliases === undefined && row.at - one.startedAt <= LEAD_START_MS)
+        const guess = guesses.length === 1 && numbers.length > 0 && leadStepNumbers(guesses[0]?.steps ?? '').join(',') !== numbers.join(',') ? guesses[0] : undefined
+        if (guess) {
+          const { tries: _, ...rest } = guess
+
+          return {
+            ...state,
+            workers: state.workers
+              .filter(one => one === guess || !isRetried(one))
+              .map(one => (one === guess ? { ...rest, steps: row.steps, ...(tries > 1 ? { tries } : {}), aliases: [row.agent], ...words(one) } : one)),
+          }
+        }
         // one scope written twice while its worker is open — by core's hook under the agent's id and by the host
         // under the name it gave the agent — is one worker: the first row's box stays, the second id is another
         // name for it, and rows under either id are that worker's
@@ -7077,7 +7101,14 @@ export const leadWorkers = (rows: readonly LeadRow[]): LeadState =>
           workers: state.workers.filter(one => one !== worker),
           finished: [...state.finished, { agent: worker.agent, plan: worker.plan, steps: worker.steps, startedAt: worker.startedAt, endedAt: row.at, ...leadLooseFacts(worker), ...(worker.made ? { made: worker.made } : {}) }],
         }
-      if (row.kind === 'end') return put({ ...worker, status: 'ended', ...(row.note !== '' && row.note !== '-' && row.note !== 'auto' ? { endNote: row.note } : {}) })
+      if (row.kind === 'block' && leadStepNumbers(worker.steps).length === 0) return put({ ...worker, isBlocked: true })
+      if (row.kind === 'end') {
+        // a second end row, with nothing passed since the first, is the host's: the agent's own last words stay
+        const endedAt = worker.status === 'ended' ? worker.endedAt : undefined
+        if (endedAt !== undefined && worker.endNote !== undefined && !worker.forwards.some(one => one.at >= endedAt)) return put({ ...worker, isTaken: !LEAD_SHORT_END.test(row.note) })
+
+        return put({ ...worker, status: 'ended', endedAt: row.at, isTaken: false, ...(row.note !== '' && row.note !== 'auto' ? { endNote: row.note } : {}) })
+      }
       if (row.kind === 'close')
         return {
           workers: state.workers.filter(one => one !== worker),
@@ -7269,23 +7300,31 @@ export const leadLoose = (worker: LeadWorker, titleOf: (plan: string) => string)
   return [...names.map((name): LeadFlowRow => ({ tag: null, step: null, name, state })), ...leadFlow({ ...worker, steps: '' }, [], [])]
 }
 
-// A dedicated session is another session: no hook of this one writes its end row. So a session at work whose steps
-// are all over (done, or done and waiting for a look) and whose passed work is all over is a finished scope, as if
-// the host had closed it. It ended when the last of them ended — at its start, when nothing says when.
+// A scope that is over without the host having closed it is a finished scope, not a box that says it must be given
+// again. Its passed work is all over, and one of these holds:
+// - its steps are all over (done, or done and waiting for a look), and its agent ended. A dedicated session needs no
+//   end: it is another session, and no hook of this one writes its end row.
+// - it has no step numbers to look at, and the host took the result after its agent's own end (isTaken), with no tool
+//   call refused to the agent on the way.
+// It ended when its agent did; with no end row, when the last of its steps ended — at its start, when nothing says
+// when. Asked after leadTrue, so an agent that is at work again is never settled.
 // stagesOf: a plan's steps as the pane has them, signals: the step signals (for when a step ended).
 export const leadSettle = (state: LeadState, facts: { stagesOf: (plan: string) => readonly Stage[]; signals: readonly StepSignal[] }): LeadState => {
   const endOf = (worker: LeadWorker): number | null => {
-    if (!worker.isSession || worker.status !== 'running' || worker.forwards.some(one => one.doneAt === null)) return null
+    const isAtRest = worker.isSession ? worker.status !== 'stopped' && worker.status !== 'reported' : worker.status === 'ended'
+    if (!isAtRest || worker.forwards.some(one => one.doneAt === null)) return null
     const stages = facts.stagesOf(worker.plan)
     const numbers = leadStepNumbers(worker.steps)
     const isOver = (step: number) => stages[step - 1]?.state === 'done' || stages[step - 1]?.state === 'review'
-    if (numbers.length === 0 || !numbers.every(isOver)) return null
+    if (numbers.length === 0) return worker.isTaken && !worker.isBlocked ? (worker.endedAt ?? null) : null
+    if (!numbers.every(isOver)) return null
+    if (worker.endedAt !== undefined) return worker.endedAt
     const overAt = (step: number) => facts.signals.find(one => one.plan === worker.plan && one.step === step && (one.state === 'done' || one.state === 'review'))?.at ?? 0
 
     return Math.max(worker.startedAt, ...numbers.map(overAt), ...worker.forwards.map(one => one.doneAt ?? 0))
   }
   const ends = state.workers.map(worker => ({ worker, endedAt: endOf(worker) }))
-  const over = ends.flatMap(({ worker, endedAt }): LeadDone[] => (endedAt === null ? [] : [{ agent: worker.agent, plan: worker.plan, steps: worker.steps, startedAt: worker.startedAt, endedAt }]))
+  const over = ends.flatMap(({ worker, endedAt }): LeadDone[] => (endedAt === null ? [] : [{ agent: worker.agent, plan: worker.plan, steps: worker.steps, startedAt: worker.startedAt, endedAt, ...leadLooseFacts(worker), ...(worker.made ? { made: worker.made } : {}) }]))
 
   return over.length === 0 ? state : { workers: ends.filter(one => one.endedAt === null).map(one => one.worker), finished: [...state.finished, ...over].sort((a, b) => a.endedAt - b.endedAt) }
 }
