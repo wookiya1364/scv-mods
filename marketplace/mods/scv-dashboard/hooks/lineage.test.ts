@@ -36,8 +36,9 @@ test('lead T42 같은 범위를 두 번 적은 줄은 에이전트 하나다 —
   expect(closed.workers).toEqual([])
   expect(closed.finished.map(one => [one.agent, one.steps])).toEqual([['a1b2c3d4e5f6a7b8c', '4']])
 
-  // other steps, another plan, or a dedicated session beside an agent: two workers, two boxes
-  expect(stateOf([HOOK_ROW, row('launch', '1797347666', SESSION, 'other', CANYON, '5', '-', '-', '-')]).workers.length).toBe(2)
+  // other steps given later, another plan, or a dedicated session beside an agent: two workers, two boxes
+  // (other steps within a minute are the same launch, said right by the host — lead T61)
+  expect(stateOf([HOOK_ROW, row('launch', '1797347866', SESSION, 'other', CANYON, '5', '-', '-', '-')]).workers.length).toBe(2)
   expect(stateOf([HOOK_ROW, row('launch', '1797347666', SESSION, 'other', SWAMP, '4', '-', '-', '-')]).workers.length).toBe(2)
   expect(stateOf([HOOK_ROW, row('launch', '1797347666', SESSION, 'own-session', CANYON, '4', '-', '-', 'session')]).workers.length).toBe(2)
 })

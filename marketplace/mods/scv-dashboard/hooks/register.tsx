@@ -4399,19 +4399,21 @@ export const register: Register = on => {
     }
     const leadArchivedNames = await read($, leadArchivedPlans)
     const isLeadArchived = (slug: string) => leadArchivedNames.includes(slug) || plans.some(one => one.slug === slug && one.isArchived)
-    // a dedicated session whose steps and passed work are all over is a finished scope: nothing writes its end row.
-    // A finished scope leaves a day after it ended, or when its plan is archived
+    // the ledger says who was given what, the app says who is at work now; a scope that is over is a finished one even
+    // when nobody closed it. A finished scope leaves a day after it ended, or when its plan is archived
     const leadState =
       !Svg
         ? null
         : leadKept(
-            // the ledger says who was given what; the app says who is at work now
-            leadTrue(leadSettle(leadWorkers(leadRows(await read($, leadLedger), seenNow.own).map(row => ({ ...row, plan: leadPlanSlug(planSlugs, row.plan) }))), { stagesOf: leadStagesOf, signals: reported }), {
-              seen: await read($, leadSeenNow),
-              now: at,
-              own: seenNow.own,
-              signals: reported,
-            }),
+            leadSettle(
+              leadTrue(leadWorkers(leadRows(await read($, leadLedger), seenNow.own).map(row => ({ ...row, plan: leadPlanSlug(planSlugs, row.plan) }))), {
+                seen: await read($, leadSeenNow),
+                now: at,
+                own: seenNow.own,
+                signals: reported,
+              }),
+              { stagesOf: leadStagesOf, signals: reported, now: at },
+            ),
             { now: at, isArchived: isLeadArchived },
           )
     const leadLook =

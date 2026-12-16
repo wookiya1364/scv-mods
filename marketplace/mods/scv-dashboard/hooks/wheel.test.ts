@@ -129,6 +129,8 @@ test('wheel T3b 단계 칸의 긴 줄 — 칸의 너비에 맞춰 나뉘고, 나
 test('wheel T4 그림 글 — 스스로 도는 문서 · 창 안에서 도는 목록 · 목록 창 아래의 단계 칸 · 줄을 누르면 그 칸이 그 단계로 · 시작 자리 · 진행 중의 움직임, 앱이 지우는 것은 없다', () => {
   const rows = stepBoxRows(STEPS, 40)
   const source = stepBoxSource(rows, { startAt: 2, room: 120, card: 80, isMoving: true })
+  // its words follow the app's own text colour, not only the system's choice
+  expect(source.slice(source.indexOf('@supports'))).toContain('{fill:rgb(from currentColor ')
   // (1) the frame's own document scrolls. It is taller than the picture (the list's window, a gap, the card: 208)
   // by what the list (216) has more than its window — the window's height is one value (--w).
   // The picture itself is held to the frame: the document scrolls under it

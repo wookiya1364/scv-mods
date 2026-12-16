@@ -15319,6 +15319,8 @@ test('pane-review R2 순수함수 — 한 단계가 칠하는 것과 색 넣기:
   expect(auto).toContain('#n-b .shape,#n-c .shape{fill:#4f8cff;stroke:#4f8cff}')
   expect(auto).toContain('@media (prefers-color-scheme:light){')
   expect(auto.slice(auto.indexOf('@media'))).toContain('#n-b .shape,#n-c .shape{fill:#0b6bcb;stroke:#0b6bcb}')
+  // and last the rules that follow the app's own text colour, for an app whose look differs from the system's
+  expect(auto.slice(auto.indexOf('@supports'))).toContain('#n-b .shape,#n-c .shape{fill:rgb(from currentColor ')
   // a name a style rule cannot carry safely makes no rule; a text that is no svg comes back as it is
   expect(reviewPaint(FLOW_SVG, ['n-a}*{display:none', 'n-b'], [], 'dark')).not.toContain('display:none')
   expect(reviewPaint('<p>그림 아님</p>', ['n-a'], [])).toBe('<p>그림 아님</p>')
@@ -16705,6 +16707,24 @@ test('lead T59 창과 거울 창은 앱이 실제로 돌리는 에이전트만 �
   expect((await leadPicture($))?.alt).toBe('에이전트 그림 — 에이전트 1명')
   await hostSends($, there)
   expect((await leadPicture($))?.alt).toBe('에이전트 그림 — 에이전트 2명')
+})
+
+test('lead T62 창은 단계가 다 끝난 에이전트를 닫음 줄이 없어도 끝난 일로 보이고, 남은 것은 끝내지 못함으로 둔다', async ($, on) => {
+  const [DONE, LEFT] = ['a0000000000000001', 'a0000000000000002'] as const
+  const running = { ids: [DONE] as readonly string[] }
+  on('agent.list', () => ({ value: [DONE, LEFT].map(id => ({ id, description: id, type: 'x', status: running.ids.includes(id) ? 'running' : 'completed' })) }) as never)
+  const kit = engine(on, { ...LEAD_PLANS(), six: plan({ title: '여섯 줄 — 글 파일을 만든다', status: 'in_progress', steps: ['[x] 첫 글 파일 만들기', '[x] 둘째 글 파일 만들기', '[x] 임시 글 파일 만들기', '글 올리기'] }) })
+  kit.extra[LEAD_AT] = `${[leadLine('launch', 900, DONE, 'six', '-', 'auto'), leadLine('launch', 901, LEFT, 'cards', '-', 'auto')].join('\n')}\n`
+  await start($)
+  // its steps are over and it still runs: a box at work, not a finished line
+  expect((await leadPicture($))?.alt).toBe('에이전트 그림 — 에이전트 1명')
+
+  // it ended and no row says so: the app does
+  running.ids = []
+  await $.command.run({ command: 'scv-dashboard', args: '' } as never)
+  const picture = await leadPicture($)
+  expect(picture?.alt).toBe('에이전트 그림 — 지금 도는 에이전트 없음 · 끝난 일 1개')
+  expect((picture?.source ?? '').split('>끝내지 못함<').length - 1).toBe(1)
 })
 
 test('lead T33 영어를 고르면 에이전트 그림 칸의 글에 한글이 남지 않는다 — 계획 이름과 사람의 말만 그대로', async ($, on) => {
