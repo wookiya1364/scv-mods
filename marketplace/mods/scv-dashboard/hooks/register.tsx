@@ -168,6 +168,8 @@ import {
   originLine,
   planLineage,
   lineageText,
+  leadArchived,
+  leadKept,
   leadPlanSlug,
   suggestNext,
   summarizeAway,
@@ -490,6 +492,9 @@ const KNOWN_GAP_MS = 30_000
 // The lead ledger's text (scv/journal/.lead-ledger, written by SCV core's lead.sh): which workers a lead session
 // started, what it passed to which of them, and which are over. Read at every refresh; '' where there is none.
 const leadLedger = atom({ plugin: 'scv-dashboard', key: 'lead-ledger' } as const, '' as string)
+// The plans it names that stand in the archive, as its rows write them.
+const leadArchivedPlans = atom({ plugin: 'scv-dashboard', key: 'lead-archived' } as const, [] as string[])
+const setLeadArchived = ($: Api, names: string[]) => update($, leadArchivedPlans, was => (was.join('\n') === names.join('\n') ? was : names))
 // Only the ledger's end is kept: the rows of the workers at work now are its newest ones.
 const LEAD_LEDGER_KEEP = 65_536
 const knownRead = { at: 0, list: [] as KnownSession[] }
@@ -1930,11 +1935,14 @@ const setFold = async ($: Api, id: FoldId, isFolded?: boolean): Promise<Folds> =
 }
 
 // Reads the project's lead ledger (its end, from a whole row on) into the pane's state; written only when it changed,
-// so a pane with no lead session never redraws for it.
+// so a pane with no lead session never redraws for it. The archive's folder names are listed only where there is a
+// ledger: which of the plans it names are archived.
 const loadLead = async ($: Api, cwd: string) => {
   const whole = String(await $.fs.read(`${cwd ? `${cwd}/` : ''}scv/journal/.lead-ledger`).catch(() => ''))
   const text = whole.length > LEAD_LEDGER_KEEP ? whole.slice(whole.indexOf('\n', whole.length - LEAD_LEDGER_KEEP) + 1) : whole
   await update($, leadLedger, was => (was === text ? was : text))
+  const archive = text === '' ? [] : await $.fs.list(`${cwd ? `${cwd}/` : ''}scv/archive`).catch(() => [])
+  await setLeadArchived($, leadArchived(text, archive.filter(one => one.kind === 'dir').map(one => one.name)))
 }
 
 const refresh = async ($: Api) => {
@@ -2599,6 +2607,8 @@ const mirrorState = async ($: Api) => ({
   // After 0.35.0: this session's rows of the lead ledger — a viewer draws the same lead picture from them, with the
   // plans, the step signals and the session list above.
   lead: leadWire(await read($, leadLedger), (await read($, sessionsSeen)).own),
+  // After 0.35.0: the plans those rows name that are archived here — the viewer lets the same finished scopes go.
+  leadArchived: leadArchived(leadWire(await read($, leadLedger), (await read($, sessionsSeen)).own), await read($, leadArchivedPlans)),
   // After 0.7.2: the question open here with what was sent for its card — a viewer shows the card, with no button.
   ...((await read($, openQuestion)) ? { question: await read($, openQuestion), cardExtra: await read($, cardExtra) } : {}),
 })
@@ -2725,6 +2735,7 @@ const takeMirror = async ($: Api, body: string) => {
   // the working session's lead rows (a version before 0.35.0 sends none: no lead picture here)
   const leadThere = typeof state.lead === 'string' ? state.lead : ''
   await update($, leadLedger, was => (was === leadThere ? was : leadThere))
+  await setLeadArchived($, Array.isArray(state.leadArchived) ? state.leadArchived.filter((one: unknown): one is string => typeof one === 'string') : [])
   await takeControls($, state)
   // the work there moved to another plan: a plan picked here to look at is let go, so this pane follows the work
   if (mirrored.at !== 0 && hasMovedPlan(workedOn, (await viewNow($)).current?.slug ?? null)) await update($, chosen, () => null)
@@ -4366,11 +4377,14 @@ export const register: Register = on => {
 
       return one ? deriveStages(mergeMarks(one, reported)).stages : []
     }
-    // a dedicated session whose steps and passed work are all over is a finished scope: nothing writes its end row
+    const leadArchivedNames = await read($, leadArchivedPlans)
+    const isLeadArchived = (slug: string) => leadArchivedNames.includes(slug) || plans.some(one => one.slug === slug && one.isArchived)
+    // a dedicated session whose steps and passed work are all over is a finished scope: nothing writes its end row.
+    // A finished scope leaves a day after it ended, or when its plan is archived
     const leadState =
       !Svg
         ? null
-        : leadSettle(leadWorkers(leadRows(await read($, leadLedger), seenNow.own).map(row => ({ ...row, plan: leadPlanSlug(planSlugs, row.plan) }))), { stagesOf: leadStagesOf, signals: reported })
+        : leadKept(leadSettle(leadWorkers(leadRows(await read($, leadLedger), seenNow.own).map(row => ({ ...row, plan: leadPlanSlug(planSlugs, row.plan) }))), { stagesOf: leadStagesOf, signals: reported }), { now: at, isArchived: isLeadArchived })
     const leadLook =
       leadState && (leadState.workers.length > 0 || leadState.finished.length > 0)
         ? leadView(leadState, {

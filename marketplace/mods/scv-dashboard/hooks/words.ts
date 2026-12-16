@@ -794,6 +794,8 @@ export const WORDS: Readonly<Record<string, readonly [english: string, japanese:
   '멈춤 · 허가를 기다림': ['stopped · waiting for a yes', '停止 · 許可待ち'],  '하는 중': ['doing', '作業中'],
   '잠시 내려놓음': ['set down for now', 'いったん置いた'],
   '끝 · 확인 기다림': ['done · waiting for a look', '完了 · 確認待ち'],
+  '새 계획 만듦 · {0}': ['New plan written · {0}', '新しい計画を作成 · {0}'],
+  '새 계획: {0}': ['New plan: {0}', '新しい計画: {0}'],
   '끝난 일 (맡긴 범위 단위)': ['Finished (by the scope given)', '完了した仕事 (任せた範囲ごと)'],
   '✓ {0}단계 · {1} 걸림': ['✓ {0} steps · took {1}', '✓ {0}ステップ · {1}かかった'],
   '✓ {0}단계': ['✓ {0} steps', '✓ {0}ステップ'],

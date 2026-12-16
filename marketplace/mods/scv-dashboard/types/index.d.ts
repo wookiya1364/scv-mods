@@ -298,6 +298,8 @@ declare module 'claude-code' {
       'sessions-seen': { own: string[]; known: { id: string; name: string | null }[] }
       // The end of the project's lead ledger (scv/journal/.lead-ledger): the workers a lead session runs. '' with none.
       'lead-ledger': string
+      // The plans that ledger names that stand in the archive: a finished scope of theirs leaves the lead picture.
+      'lead-archived': string[]
       expanded: Expanded
       runs: TestRun[]
       jobs: JobBoard
