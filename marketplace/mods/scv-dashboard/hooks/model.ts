@@ -6165,11 +6165,28 @@ export const reviewMove = (at: number, how: 'prev' | 'next' | 'first', count: nu
   return Math.max(0, Math.min(last, (Number.isInteger(at) ? at : 0) + (how === 'next' ? 1 : -1)))
 }
 
+// A picture's colour that follows the app's own look. The app writes its text colour on the svg tag (color="…"), so
+// currentColor is dark on a light app and light on a dark one; the red part of it decides which of the two is used.
+// The system's choice (prefers-color-scheme) can differ from the app's — then pale words stood on a white pane.
+export const inkPick = (light: string, dark: string): string => {
+  const parts = (hex: string) => [1, 3, 5].map(at => Number.parseInt(hex.slice(at, at + 2), 16))
+  const from = parts(light)
+  const to = parts(dark)
+
+  return `rgb(from currentColor ${from.map((value, i) => (value === to[i] ? `${value}` : `calc(${value} + ${(to[i] ?? 0) - value}*clamp(0,r - 128,1))`)).join(' ')})`
+}
+// Rules made with inkPick, put after a picture's other rules: a drawer that cannot read such a colour keeps those,
+// and a picture whose tag carries no colour goes by the system's choice, as before.
+export const inkRules = (rules: string): string =>
+  `@supports (color:rgb(from currentColor r g b)){${rules}}:root:not([color]){color:#fff}@media (prefers-color-scheme:light){:root:not([color]){color:#000}}`
+
 // The colours of the picture, dark and light: a box and an arrow as drawn, one no step went through yet while the
 // log replays (dim), one a step before went through (seen), and the step in view (now).
 type ReviewTone = { box: string; line: string; text: string; label: string; dimLine: string; dimText: string; seenFill: string; seenLine: string; seenText: string; nowFill: string; nowText: string }
 const REVIEW_DARK: ReviewTone = { box: '#161b22', line: '#6e7681', text: '#c9d1d9', label: '#8b949e', dimLine: '#3d444d', dimText: '#8b949e', seenFill: '#153326', seenLine: '#3fb950', seenText: '#e6edf3', nowFill: '#4f8cff', nowText: '#06121f' }
 const REVIEW_LIGHT: ReviewTone = { box: '#ffffff', line: '#5d6b79', text: '#17222d', label: '#5d6b79', dimLine: '#cfd8e0', dimText: '#5d6b79', seenFill: '#e3f4ec', seenLine: '#1f8a5b', seenText: '#17222d', nowFill: '#0b6bcb', nowText: '#ffffff' }
+// Both looks in one: every colour follows the app's own.
+const REVIEW_INK = Object.fromEntries((Object.keys(REVIEW_DARK) as (keyof ReviewTone)[]).map(part => [part, inkPick(REVIEW_LIGHT[part], REVIEW_DARK[part])])) as ReviewTone
 const REVIEW_FONT = '"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",system-ui,sans-serif'
 const reviewRules = (tone: ReviewTone, now: readonly string[], seen: readonly string[], isReplay: boolean): string => {
   const pick = (names: readonly string[], prefix: string, part: string) => names.filter(name => name.startsWith(prefix) && REVIEW_NAME.test(name)).map(name => `#${name} ${part}`).join(',')
@@ -6195,8 +6212,8 @@ const reviewRules = (tone: ReviewTone, now: readonly string[], seen: readonly st
 // The picture with its colours put in. The pane draws an svg as an image, which the page's own styles do not
 // reach: one style element goes right after the opening tag — the colours as drawn, then a rule for each box and
 // arrow of the step in view (now) and of the steps before it (seen). isReplay false: before anything was run, the
-// picture has no step colours and nothing is dimmed. theme 'auto' carries both looks and lets the surface's own
-// choice pick. The opening tag also gets what an image needs (the svg namespace) and the width the pane draws it
+// picture has no step colours and nothing is dimmed. theme 'auto' carries both looks and goes by the
+// app's own text colour (inkRules). The opening tag also gets what an image needs (the svg namespace) and the width the pane draws it
 // at (it shrinks with a narrower pane). Everything after the opening tag is the core's picture as written.
 export const reviewPaint = (svg: string, now: readonly string[], seen: readonly string[], theme: 'dark' | 'light' | 'auto' = 'auto', isReplay = true): string => {
   const open = svg.match(/^<svg\b[^>]*>/)?.[0]
@@ -6211,7 +6228,7 @@ export const reviewPaint = (svg: string, now: readonly string[], seen: readonly 
   ].join('')
   const rules =
     theme === 'auto'
-      ? `${reviewRules(REVIEW_DARK, now, seen, isReplay)}@media (prefers-color-scheme:light){${reviewRules(REVIEW_LIGHT, now, seen, isReplay)}}`
+      ? `${reviewRules(REVIEW_DARK, now, seen, isReplay)}@media (prefers-color-scheme:light){${reviewRules(REVIEW_LIGHT, now, seen, isReplay)}}${inkRules(reviewRules(REVIEW_INK, now, seen, isReplay))}`
       : reviewRules(theme === 'light' ? REVIEW_LIGHT : REVIEW_DARK, now, seen, isReplay)
 
   return `${open.slice(0, -1)}${sized}><style>${rules}</style>${svg.slice(open.length)}`
@@ -6859,6 +6876,7 @@ export const stepBoxSource = (rows: readonly StepBoxRow[], opts: { startAt: numb
       ? `@keyframes spread{from{transform:scale(1);opacity:.8}to{transform:scale(2);opacity:0}}${ROW}>.spread{transform-box:fill-box;transform-origin:center;animation:spread 1.6s ease-out infinite}@media (prefers-reduced-motion:reduce){${ROW}>.spread{animation:none;transform:scale(1.4);opacity:.5}}`
       : '',
     `@media (prefers-color-scheme:light){${ROW}>text,${INNER}>text{fill:#24292f}${ROW}>.lk,${INNER}>.k-dim{fill:#57606a}${INNER}>.k-made{fill:#1a7f37}${INNER}>.k-used{fill:#0969da}${INNER}>.k-warn{fill:#cf222e}${WHEEL_STATES.map(state => `${ROW}>.s-${state},${INNER}>.s-${state}{fill:${WHEEL_LIGHT[state]}}`).join('')}}`,
+    inkRules(`${ROW}>text,${INNER}>text{fill:${inkPick('#24292f', '#c9d1d9')}}${ROW}>.lk,${INNER}>.k-dim{fill:${inkPick('#57606a', '#8b949e')}}${INNER}>.k-made{fill:${inkPick('#1a7f37', '#3fb950')}}${INNER}>.k-used{fill:${inkPick('#0969da', '#4f8cff')}}${INNER}>.k-warn{fill:${inkPick('#cf222e', '#f85149')}}${WHEEL_STATES.map(state => `${ROW}>.s-${state},${INNER}>.s-${state}{fill:${inkPick(WHEEL_LIGHT[state], stateFill(state))}}`).join('')}`),
   ].join('')
   const list = rows.map((row, i) => stepBoxRow(row, tops[i] ?? 0, opts.isMoving, row.step === nowStep)).join('')
   const cards = hasCard ? rows.map(row => stepBoxCard(row, place, row.step === nowStep)).join('') : ''
@@ -7003,11 +7021,17 @@ export type LeadWorker = {
   plans?: string[]
   made?: string[]
   endedAt?: number
-  isTaken?: boolean
+  isTaken?: boolean | undefined
   isBlocked?: boolean
 }
 // The host's words for work that stopped short: such an end row does not finish anything.
-const LEAD_SHORT_END = /멈춤|멈췄|막힘|막혀|막혔|못 ?끝|끝내지 못|stopped|blocked|unfinished|not finished/i
+const LEAD_SHORT_END = /멈춤|멈췄|막힘|막혀|막혔|못 ?끝|끝내지 못|못 ?받|찾지 못|끊겨|끊김|실패|stopped|blocked|unfinished|not finished|failed/i
+// How long an agent's own last words wait for the host to read them.
+export const LEAD_READ_MS = 10 * 60_000
+// An agent that ended with a result in its own words, which the host has not answered (isTaken not set yet), and
+// nothing on the way stopped it.
+const isLeadUnread = (worker: LeadWorker): boolean =>
+  worker.status === 'ended' && !worker.isSession && worker.endedAt !== undefined && worker.isTaken === undefined && worker.endNote !== undefined && !worker.isBlocked && !LEAD_SHORT_END.test(worker.endNote)
 // note · plans: what a scope with no step numbers was, kept so its finished line still says it. made: the plans the
 // worker wrote while at work.
 export type LeadDone = { agent: string; plan: string; steps: string; startedAt: number; endedAt: number; note?: string; plans?: string[]; made?: string[] }
@@ -7107,7 +7131,7 @@ export const leadWorkers = (rows: readonly LeadRow[]): LeadState =>
         const endedAt = worker.status === 'ended' ? worker.endedAt : undefined
         if (endedAt !== undefined && worker.endNote !== undefined && !worker.forwards.some(one => one.at >= endedAt)) return put({ ...worker, isTaken: !LEAD_SHORT_END.test(row.note) })
 
-        return put({ ...worker, status: 'ended', endedAt: row.at, isTaken: false, ...(row.note !== '' && row.note !== 'auto' ? { endNote: row.note } : {}) })
+        return put({ ...worker, status: 'ended', endedAt: row.at, isTaken: undefined, ...(row.note !== '' && row.note !== 'auto' ? { endNote: row.note } : {}) })
       }
       if (row.kind === 'close')
         return {
@@ -7224,6 +7248,8 @@ export type LeadFlowRow = { tag: LeadKind | null; step: number | null; name: str
 // A step's name as the picture says it: the sentence of its plan line, the code marks (`) around names taken off —
 // the picture is read as plain words. ('`notes/a.txt` 에 한 줄을 쓴다 — …' → 'notes/a.txt 에 한 줄을 쓴다')
 export const leadStepName = (stage: Stage | undefined) => ((stage?.name ?? '').split(' — ')[0] ?? '').replace(/`/g, '').trim()
+// How core names the step it adds to a plan when a finished one is done once more (plan-link --redo).
+const LEAD_REDO = '다시 하기: '
 
 // A worker's flow: the steps of its bundle, each with its name and state, and what the host passed to it as lines
 // of their own between them. A change or a delete stands before the step the worker had in hand when it came (that
@@ -7234,9 +7260,14 @@ export const leadStepName = (stage: Stage | undefined) => ((stage?.name ?? '').s
 // stages: the plan's steps as the pane has them (name and state), signals: the step signals (for when a step ended).
 export const leadFlow = (worker: LeadWorker, stages: readonly Stage[], signals: readonly StepSignal[]): LeadFlowRow[] => {
   const numbers = leadStepNumbers(worker.steps).filter(step => stages[step - 1] !== undefined)
-  const stateOf = (step: number) => stages[step - 1]?.state
-  const isOver = (step: number) => stateOf(step) === 'done' || stateOf(step) === 'review'
+  const isOverNow = (step: number) => stages[step - 1]?.state === 'done' || stages[step - 1]?.state === 'review'
   const overAt = (step: number) => signals.find(one => one.plan === worker.plan && one.step === step && (one.state === 'done' || one.state === 'review'))?.at ?? 0
+  // steps all over that this worker, now at work, was given again are in its hands: each was over before the launch,
+  // or the plan has a step that does it once more and is still open
+  const isGivenAgain = (step: number) => (overAt(step) > 0 && overAt(step) < worker.startedAt) || stages.some(one => leadStepName(one) === `${LEAD_REDO}${leadStepName(stages[step - 1])}` && one.state !== 'done' && one.state !== 'review')
+  const isAgain = worker.status === 'running' && numbers.length > 0 && numbers.every(step => isOverNow(step) && isGivenAgain(step))
+  const stateOf = (step: number) => (isAgain ? 'doing' : stages[step - 1]?.state)
+  const isOver = (step: number) => !isAgain && isOverNow(step)
   const standAt = (at: number) => numbers.find(step => !isOver(step) || overAt(step) > at) ?? null
   const isAtWork = worker.status === 'running'
   const isHeld = worker.forwards.some(one => one.doneAt === null && one.kind !== 'add')
@@ -7305,18 +7336,20 @@ export const leadLoose = (worker: LeadWorker, titleOf: (plan: string) => string)
 // - its steps are all over (done, or done and waiting for a look), and its agent ended. A dedicated session needs no
 //   end: it is another session, and no hook of this one writes its end row.
 // - it has no step numbers to look at, and the host took the result after its agent's own end (isTaken), with no tool
-//   call refused to the agent on the way.
+//   call refused to the agent on the way — or the host said nothing about that result for LEAD_READ_MS (now: the
+//   clock; without it only the host's word counts).
 // It ended when its agent did; with no end row, when the last of its steps ended — at its start, when nothing says
 // when. Asked after leadTrue, so an agent that is at work again is never settled.
 // stagesOf: a plan's steps as the pane has them, signals: the step signals (for when a step ended).
-export const leadSettle = (state: LeadState, facts: { stagesOf: (plan: string) => readonly Stage[]; signals: readonly StepSignal[] }): LeadState => {
+export const leadSettle = (state: LeadState, facts: { stagesOf: (plan: string) => readonly Stage[]; signals: readonly StepSignal[]; now?: number }): LeadState => {
+  const isLeft = (worker: LeadWorker) => isLeadUnread(worker) && facts.now !== undefined && facts.now - (worker.endedAt ?? facts.now) >= LEAD_READ_MS
   const endOf = (worker: LeadWorker): number | null => {
     const isAtRest = worker.isSession ? worker.status !== 'stopped' && worker.status !== 'reported' : worker.status === 'ended'
     if (!isAtRest || worker.forwards.some(one => one.doneAt === null)) return null
     const stages = facts.stagesOf(worker.plan)
     const numbers = leadStepNumbers(worker.steps)
     const isOver = (step: number) => stages[step - 1]?.state === 'done' || stages[step - 1]?.state === 'review'
-    if (numbers.length === 0) return worker.isTaken && !worker.isBlocked ? (worker.endedAt ?? null) : null
+    if (numbers.length === 0) return (worker.isTaken && !worker.isBlocked) || isLeft(worker) ? (worker.endedAt ?? null) : null
     if (!numbers.every(isOver)) return null
     if (worker.endedAt !== undefined) return worker.endedAt
     const overAt = (step: number) => facts.signals.find(one => one.plan === worker.plan && one.step === step && (one.state === 'done' || one.state === 'review'))?.at ?? 0
@@ -7410,11 +7443,13 @@ export const leadView = (
     const open = worker.forwards.filter(one => one.doneAt === null)
     const newest = open[open.length - 1]
     const minutes = leadMinutes(facts.now - worker.startedAt)
+    // its agent said its result a moment ago: not "not finished" until the host has had time to read it
+    const isUnread = isLeadUnread(worker) && facts.now - (worker.endedAt ?? 0) < LEAD_READ_MS
 
     return {
       name: say(nameOf(worker)),
       time:
-        worker.status === 'reported'
+        worker.status === 'reported' || isUnread
           ? say('끝 보고함 · 호스트가 확인 중')
           : worker.status === 'stopped'
             ? say('멈춤 · 허가를 기다림')
@@ -7454,7 +7489,7 @@ export const leadView = (
       ],
       foot:
         worker.status === 'ended'
-          ? [(worker.tries ?? 1) > 1 ? say(`${worker.tries ?? 1}번째 시도`) : '', say('다시 맡겨야 함'), worker.endNote ? say(`${worker.isSession ? '세션' : '에이전트'}의 마지막 말: ${worker.endNote}`) : say('끝 보고 없이 끝남')].filter(one => one !== '').join(' · ')
+          ? [(worker.tries ?? 1) > 1 ? say(`${worker.tries ?? 1}번째 시도`) : '', isUnread ? '' : say('다시 맡겨야 함'), worker.endNote ? say(`${worker.isSession ? '세션' : '에이전트'}의 마지막 말: ${worker.endNote}`) : say('끝 보고 없이 끝남')].filter(one => one !== '').join(' · ')
           : worker.forwards.length === 0 && (worker.status === 'running' || worker.status === 'reported')
             ? say('받은 전달 0개 · 멈춘 적 없음')
             : '',
@@ -7803,7 +7838,9 @@ export const leadSvg = (view: LeadView, width: number): { source: string; width:
     '@keyframes blink{0%,100%{opacity:1}50%{opacity:.3}}#lead .blink,#lead .beat{animation:blink 1.2s ease-in-out infinite}',
     ...rules,
     '@media (prefers-reduced-motion:reduce){#lead .blink,#lead .beat,#lead .go{animation:none}}',
-    '@media (prefers-color-scheme:light){#lead text{fill:#24292f}#lead .dim{fill:#57606a}#lead .wh{fill:#fff}#lead .pu{fill:#534AB7}}',
+    // a light app: black words (grey ones a little softer); white stays on the purple tags alone
+    '@media (prefers-color-scheme:light){#lead text,#lead .pu{fill:#000000}#lead .dim{fill:#3d444d}#lead .wh{fill:#ffffff}}',
+    inkRules(`#lead text{fill:${inkPick('#000000', '#c9d1d9')}}#lead .dim{fill:${inkPick('#3d444d', '#8b949e')}}#lead .pu{fill:${inkPick('#000000', '#a8a2ee')}}#lead .wh{fill:#ffffff}`),
   ].join('')
 
   return { source: `<svg id="lead" xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><style>${style}</style>${parts.join('')}</svg>`, width: W, height: H }

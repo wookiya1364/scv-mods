@@ -15319,6 +15319,8 @@ test('pane-review R2 순수함수 — 한 단계가 칠하는 것과 색 넣기:
   expect(auto).toContain('#n-b .shape,#n-c .shape{fill:#4f8cff;stroke:#4f8cff}')
   expect(auto).toContain('@media (prefers-color-scheme:light){')
   expect(auto.slice(auto.indexOf('@media'))).toContain('#n-b .shape,#n-c .shape{fill:#0b6bcb;stroke:#0b6bcb}')
+  // and last the rules that follow the app's own text colour, for an app whose look differs from the system's
+  expect(auto.slice(auto.indexOf('@supports'))).toContain('#n-b .shape,#n-c .shape{fill:rgb(from currentColor ')
   // a name a style rule cannot carry safely makes no rule; a text that is no svg comes back as it is
   expect(reviewPaint(FLOW_SVG, ['n-a}*{display:none', 'n-b'], [], 'dark')).not.toContain('display:none')
   expect(reviewPaint('<p>그림 아님</p>', ['n-a'], [])).toBe('<p>그림 아님</p>')

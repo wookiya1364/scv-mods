@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { LEAD_COLOR, LEAD_DONE_MAX, leadArchived, leadFlow, leadKept, leadLines, leadMoves, leadPlace, leadRows, leadLoose, leadSessions, leadSettle, leadStepName, leadStepNumbers, leadSvg, leadTrue, leadView, leadWorkers, parseLeadSeen } from './model'
+import { LEAD_COLOR, LEAD_DONE_MAX, inkPick, leadArchived, leadFlow, leadKept, leadLines, leadMoves, leadPlace, leadRows, leadLoose, leadSessions, leadSettle, leadStepName, leadStepNumbers, leadSvg, leadTrue, leadView, leadWorkers, parseLeadSeen } from './model'
 import type { LeadSeen, LeadWorker } from './model'
 import { PACKS, toLang } from './lang'
 import type { Stage, StepSignal } from '../types'
@@ -855,6 +855,74 @@ test('lead T61 훅이 짐작한 단계와 호스트가 적은 단계가 달라�
   // too late to be the same launch, or two agents that could be meant: each row keeps its own box
   expect(read([hook(ONE, '1797313800', '1-2'), host('later', '1797313900', '3')]).workers.length).toBe(2)
   expect(read([hook(ONE, '1797313800', '1'), hook(TWO, '1797313801', '2'), host('either', '1797313809', '3')]).workers.length).toBe(3)
+})
+
+test('lead T64 끝난 단계를 다시 맡은 에이전트는, 일하는 동안 그 단계가 하는 중이다', () => {
+  const WRITE = '첫 글을 쓴다'
+  const rows = [row('launch', '1797313800', SESSION, SIX, SIX_PLAN, '1', '-', '-', 'auto')]
+  const labels = (stages: Stage[], signals: StepSignal[], status = 'running') => {
+    const seen = agentsAre({ id: SIX, status })
+    const state = leadTrue(leadWorkers(leadRows(rows.join('\n'), [SESSION])), { seen, now: WORK_AT * 1000, own: [SESSION], signals })
+
+    return leadView(state, { now: WORK_AT * 1000, titleOf: plan => plan, stagesOf: () => stages, signals }).cards.map(card => card.rows.map(line => line.label))
+  }
+  const over = stage(WRITE, 'done')
+
+  // over before the launch, or the plan holds an open step that does it once more
+  expect(labels([over], [signal(SIX_PLAN, 1, 'done', 1797313000)])).toEqual([['하는 중']])
+  expect(labels([over, stage(`다시 하기: ${WRITE}`, 'waiting')], [])).toEqual([['하는 중']])
+  // over since the launch, over with nothing said about when, or done once more already: over
+  expect(labels([over], [signal(SIX_PLAN, 1, 'done', 1797313900)])).toEqual([['끝']])
+  expect(labels([over], [])).toEqual([['끝']])
+  expect(labels([over, stage(`다시 하기: ${WRITE}`, 'done')], [])).toEqual([['끝']])
+  // an agent at rest has nothing in hand
+  expect(labels([over, stage(`다시 하기: ${WRITE}`, 'waiting')], [], 'completed')).toEqual([['끝']])
+})
+
+test('lead T65 끝 보고를 호스트가 아직 안 읽은 동안은 끝내지 못함이 아니다', () => {
+  const END = 1797314000
+  const launch = (steps: string) => row('launch', '1797313800', SESSION, SIX, SIX_PLAN, steps, '속도 측정', '-', 'auto')
+  const end = (at: number, note: string) => row('end', String(at), SESSION, SIX, '-', '-', '-', '-', note)
+  const at = (rows: string[], seconds: number) => {
+    const now = (END + seconds) * 1000
+    const state = leadSettle(leadWorkers(leadRows(rows.join('\n'), [SESSION])), { stagesOf: () => [stage('첫 글을 쓴다', 'doing')], signals: [], now })
+
+    return [leadView(state, { now, titleOf: plan => plan, stagesOf: () => [stage('첫 글을 쓴다', 'doing')], signals: [] }).cards.map(card => [card.time, card.foot]), state.finished.map(one => one.endedAt)]
+  }
+  const unread = [[['끝 보고함 · 호스트가 확인 중', '에이전트의 마지막 말: 다 썼습니다']], []]
+  const short = (words: string) => [[['끝내지 못함', `다시 맡겨야 함 · 에이전트의 마지막 말: ${words}`]], []]
+
+  expect(at([launch('1'), end(END, '다 썼습니다')], 60)).toEqual(unread)
+  expect(at([launch('-'), end(END, '다 썼습니다')], 60)).toEqual(unread)
+  // ten minutes with no word from the host: a step still open is not finished, work with no step to look at is
+  expect(at([launch('1'), end(END, '다 썼습니다')], 600)).toEqual(short('다 썼습니다'))
+  expect(at([launch('-'), end(END, '다 썼습니다')], 600)).toEqual([[], [END * 1000]])
+  // the agent itself says it stopped, the host says so, or a tool call was refused on the way: never finished by time
+  expect(at([launch('-'), end(END, '화면 조작이 막혀 멈춤')], 600)).toEqual(short('화면 조작이 막혀 멈춤'))
+  expect(at([launch('-'), end(END, '다 썼습니다'), end(END + 20, '멈춤. 다른 세션이 이어서 함')], 600)).toEqual(short('다 썼습니다'))
+  expect(at([launch('-'), row('block', '1797313900', SESSION, SIX, SIX_PLAN, '-', 'screen', '-', 'tool'), end(END, '다 썼습니다')], 600)).toEqual(short('다 썼습니다'))
+  // the foot's words are in the language table too
+  for (const pack of [PACKS.english, PACKS.japanese]) expect(/[가-힣]/.test(toLang('에이전트의 마지막 말: ok', pack))).toBe(false)
+})
+
+test('lead T63 그림의 글자색은 앱이 적어 준 글자색을 따른다 — 밝은 앱에서는 검은색, 어두운 앱에서는 전과 같은 색', () => {
+  // the red part of the app's text colour decides: a dark one means a light app, a light one a dark app
+  const read = (css: string, red: number) =>
+    [...css.matchAll(/calc\((\d+) \+ (-?\d+)\*clamp\(0,r - 128,1\)\)/g)].map(([, from, more]) => Number(from) + Number(more) * Math.max(0, Math.min(1, red - 128)))
+  expect([read(inkPick('#000000', '#c9d1d9'), 20), read(inkPick('#000000', '#c9d1d9'), 250)]).toEqual([
+    [0, 0, 0],
+    [201, 209, 217],
+  ])
+  expect(inkPick('#ffffff', '#ffffff')).toBe('rgb(from currentColor 255 255 255)')
+
+  const source = leadSvg(trueView([row('launch', '1797313800', SESSION, SIX, SIX_PLAN, '1-2', '-', '-', 'auto')], agentsAre({ id: SIX, status: 'running' })), 580).source
+  // the rules that follow the app come last, so they hold over the dark colours and the system's choice
+  const last = source.slice(source.indexOf('@supports'), source.indexOf('</style>'))
+  expect(last).toContain(`#lead text{fill:${inkPick('#000000', '#c9d1d9')}}#lead .dim{fill:${inkPick('#3d444d', '#8b949e')}}`)
+  expect(source.indexOf('@supports')).toBeGreaterThan(source.indexOf('#lead .dim{fill:#8b949e}'))
+  // a tag with no colour goes by the system's choice; the picture names none, or the app would not write its own
+  expect(last).toContain(':root:not([color]){color:#fff}@media (prefers-color-scheme:light){:root:not([color]){color:#000}}')
+  expect(source.slice(0, source.indexOf('>'))).not.toContain('color=')
 })
 
 test('lead T58 새 상태의 글은 영어와 일본어에도 있다', () => {

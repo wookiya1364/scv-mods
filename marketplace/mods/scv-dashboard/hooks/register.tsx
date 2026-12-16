@@ -4412,7 +4412,7 @@ export const register: Register = on => {
                 own: seenNow.own,
                 signals: reported,
               }),
-              { stagesOf: leadStagesOf, signals: reported },
+              { stagesOf: leadStagesOf, signals: reported, now: at },
             ),
             { now: at, isArchived: isLeadArchived },
           )
