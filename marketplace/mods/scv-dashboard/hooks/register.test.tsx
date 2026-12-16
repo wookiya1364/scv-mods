@@ -8865,7 +8865,9 @@ test('real-work T7 가장 새 신호를 받은 열린 계획이 지금 하는 �
 test('real-work T8 띠의 값과 가기 버튼을 보일지가 정해진다', async () => {
   const now = Date.UTC(2026, 10, 30, 0, 48)
   const current = { slug: 'b', title: '환불 버튼', step: 11, at: Date.UTC(2026, 10, 29, 21, 7) }
-  expect(nowBarOf(current, 'a', now, SEOUL)).toEqual({ slug: 'b', title: '환불 버튼', line: '11단계 · 마지막 신호 06:07 (3시간 41분 전)', canJump: true })
+  expect(nowBarOf(current, 'a', now, SEOUL)).toEqual({ slug: 'b', label: '지금 하는 계획', title: '환불 버튼', line: '11단계 · 마지막 신호 06:07 (3시간 41분 전)', canJump: true })
+  // a signal older than 12 hours: the last plan that was worked on, not the one being worked on
+  expect(nowBarOf({ ...current, at: now - 13 * 60 * 60_000 }, 'a', now, SEOUL)?.label).toBe('마지막으로 하던 계획')
   expect(nowBarOf(current, 'b', now, SEOUL)?.canJump).toBe(false)
   expect(nowBarOf({ ...current, at: now - 60_000 }, 'b', now, SEOUL)?.line).toBe('11단계 · 마지막 신호 09:47')
   expect(nowBarOf(null, 'a', now, SEOUL)).toBeNull()
@@ -16725,6 +16727,42 @@ test('lead T62 창은 단계가 다 끝난 에이전트를 닫음 줄이 없어�
   const picture = await leadPicture($)
   expect(picture?.alt).toBe('에이전트 그림 — 지금 도는 에이전트 없음 · 끝난 일 1개')
   expect((picture?.source ?? '').split('>끝내지 못함<').length - 1).toBe(1)
+})
+
+test('lead T74 계획 없이 띄운 에이전트는 창과 거울 창에서 임시 계획 상자 하나로 보이고, 띠도 그 임시 계획을 가리킨다', async ($, on) => {
+  const IDS = ['a0000000000000001', 'a0000000000000002', 'a0000000000000003'] as const
+  const TEMP = 'temp-20261216-1'
+  const WHAT = ['카드 뒷판 바꾸기', '재도전 규칙', '기록에 없는 일']
+  const list = { value: [] as { id: string; description: string; type: string; status: string; parentId?: string }[] }
+  on('agent.list', () => ({ value: list.value }) as never)
+  const at = (running: readonly number[]) => IDS.map((id, n) => ({ id, description: WHAT[n] ?? '', type: 'x', status: running.includes(n) ? 'running' : 'completed' }))
+  const launch = (n: number, session?: string) => leadLine('launch', 900 + n, IDS[n] ?? '', TEMP, '-', 'auto', session).split('\t').map((cell, i) => (i === 6 ? (WHAT[n] ?? '') : i === 5 ? '-' : cell)).join('\t')
+  const rows = (session?: string) => [launch(0, session), launch(1, session)].join('\n')
+  const kit = engine(on, LEAD_PLANS())
+  kit.proc.stdout = JSON.stringify({ sessionId: 'local-id', bridgeSessionId: 'session_viewer' })
+  kit.extra[LEAD_AT] = `${rows()}\n`
+  list.value = [...at([0, 1]).slice(0, 2), { id: 'a0000000000000009', description: '아래 일', type: 'x', status: 'running', parentId: IDS[0] }]
+  await start($)
+  const picture = await leadPicture($)
+  expect(picture?.alt).toBe('에이전트 그림 — 에이전트 2명')
+  for (const part of ['에이전트 2명이 일하는 중', '임시 계획 · 12-16 (1)', '2명 하는 중', '계획 없이 맡긴 일 2개', '카드 뒷판 바꾸기', '재도전 규칙']) expect(picture?.source ?? '').toContain(part)
+  expect(picture?.source ?? '').not.toContain('기록에 없는')
+  expect(textsOf(await drawnNodes($))).toContain('지금 하는 계획 · 임시 계획 · 12-16 (1)')
+  expect(buttons(await drawnNodes($), 'now-bar-go')).toEqual([])
+
+  // one at work that no row names: counted, and never "no agent at work"
+  list.value = at([2])
+  await $.command.run({ command: 'scv-dashboard', args: '' } as never)
+  const stray = await leadPicture($)
+  expect(stray?.alt).toBe('에이전트 그림 — 에이전트 1명 · 끝난 일 1개')
+  for (const part of ['기록에 없는 에이전트 1명', '기록에 없는 일', '✓ 임시 계획 12-16 (1) · 일 2개']) expect(stray?.source ?? '').toContain(part)
+
+  // the viewer draws the same from what the working session sends
+  await $.command.run({ command: 'scv-mirror', args: 'session_host' } as never)
+  const shot = { plans: Object.entries(LEAD_PLANS()).map(([slug, one]) => ({ slug, isArchived: false, ...one })), cwd: '/host', root: '/host' }
+  await hostSends($, { snapshot: shot, sessionsSeen: { own: ['host-id'], known: [] }, lead: rows('host-id'), leadSeen: { agents: at([2]).map(one => ({ id: one.id, status: one.status, what: one.description })), sessions: [] } })
+  const there = await leadPicture($)
+  expect([there?.alt, there?.source]).toEqual([stray?.alt, stray?.source])
 })
 
 test('lead T33 영어를 고르면 에이전트 그림 칸의 글에 한글이 남지 않는다 — 계획 이름과 사람의 말만 그대로', async ($, on) => {

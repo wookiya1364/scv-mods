@@ -173,6 +173,12 @@ import {
   leadPlanSlug,
   leadSessions,
   leadTrue,
+  leadRealRows,
+  leadTemp,
+  leadTempNow,
+  leadUnknown,
+  leadAtWork,
+  isPlanNow,
   parseLeadSeen,
   type LeadSeen,
   suggestNext,
@@ -1952,13 +1958,21 @@ const loadLead = async ($: Api, cwd: string) => {
   await setLeadArchived($, leadArchived(text, archive.filter(one => one.kind === 'dir').map(one => one.name)))
 }
 
-// Asks the app what is at work, only while the lead ledger has an open box of this session: its agents always, the
-// session files only for a box that is a dedicated session. An app that cannot say leaves null.
+// Asks the app what is at work, only where the lead ledger has a row of this session: its agents always (one no row
+// names is shown too), the session files only for an open box that is a dedicated session. An app that cannot say
+// leaves null.
 const loadLeadSeen = async ($: Api) => {
-  const open = leadWorkers(leadRows(await read($, leadLedger), [...new Set([...ownIds, ...(await read($, sessionsSeen)).own])])).workers
-  const agents = open.length === 0 ? null : await $.agent.list().catch(() => null)
-  const sessions = agents && open.some(one => one.isSession) ? leadSessions(await sessionFiles($)) : []
-  await setLeadSeen($, Array.isArray(agents) ? { agents: agents.map(one => ({ id: one.id, ...(one.name ? { name: one.name } : {}), status: one.status })), sessions } : null)
+  const rows = leadRows(await read($, leadLedger), [...new Set([...ownIds, ...(await read($, sessionsSeen)).own])])
+  const agents = rows.length === 0 ? null : await $.agent.list().catch(() => null)
+  const sessions = agents && leadWorkers(rows).workers.some(one => one.isSession) ? leadSessions(await sessionFiles($)) : []
+  const seen = (one: { id: string; name?: string; status: string; description?: string; parentId?: string; spawnedBy?: string }) => ({
+    id: one.id,
+    ...(one.name ? { name: one.name } : {}),
+    status: one.status,
+    what: one.description ?? '',
+    ...(one.parentId || one.spawnedBy ? { isChild: true } : {}),
+  })
+  await setLeadSeen($, Array.isArray(agents) ? { agents: agents.map(seen), sessions } : null)
 }
 
 const refresh = async ($: Api) => {
@@ -4400,24 +4414,23 @@ export const register: Register = on => {
     const leadArchivedNames = await read($, leadArchivedPlans)
     const isLeadArchived = (slug: string) => leadArchivedNames.includes(slug) || plans.some(one => one.slug === slug && one.isArchived)
     // the ledger says who was given what, the app says who is at work now; a scope that is over is a finished one even
-    // when nobody closed it. A finished scope leaves a day after it ended, or when its plan is archived
-    const leadState =
-      !Svg
-        ? null
-        : leadKept(
-            leadSettle(
-              leadTrue(leadWorkers(leadRows(await read($, leadLedger), seenNow.own).map(row => ({ ...row, plan: leadPlanSlug(planSlugs, row.plan) }))), {
-                seen: await read($, leadSeenNow),
-                now: at,
-                own: seenNow.own,
-                signals: reported,
-              }),
-              { stagesOf: leadStagesOf, signals: reported, now: at },
-            ),
-            { now: at, isArchived: isLeadArchived },
-          )
+    // when nobody closed it. A finished scope leaves a day after it ended, or when its plan is archived. Agents started
+    // with no plan named stand together in a temp plan, and the ones at work that no row names are counted
+    const leadAppSays = await read($, leadSeenNow)
+    const leadRowsNow = leadRows(await read($, leadLedger), seenNow.own).map(row => ({ ...row, plan: leadPlanSlug(planSlugs, row.plan) }))
+    const leadState = leadUnknown(
+      leadKept(
+        leadSettle(leadTemp(leadTrue(leadWorkers(leadRealRows(leadRowsNow)), { seen: leadAppSays, now: at, own: seenNow.own, signals: reported }), { seen: leadAppSays }), {
+          stagesOf: leadStagesOf,
+          signals: reported,
+          now: at,
+        }),
+        { now: at, isArchived: isLeadArchived },
+      ),
+      { seen: leadAppSays, now: at },
+    )
     const leadLook =
-      leadState && (leadState.workers.length > 0 || leadState.finished.length > 0)
+      Svg && (leadState.workers.length > 0 || leadState.finished.length > 0 || (leadState.unknown ?? []).length > 0)
         ? leadView(leadState, {
             now: at,
             titleOf: slug => titleOf(plans, slug),
@@ -4429,10 +4442,16 @@ export const register: Register = on => {
     const leadDrawn = leadLook ? leadSvg(leadLook, pxOfCells(flowRoom)) : null
     // how many workers are at work and how many scopes are over: the card's top line, and the picture's other words.
     // Only a worker at work is counted: one that ended, waits or rests has its box in the picture, which says so.
-    const leadAtWork = leadState ? leadState.workers.filter(one => one.status === 'running' && !one.isSession).length : 0
-    const leadSessionsAtWork = leadState ? leadState.workers.filter(one => one.status === 'running' && one.isSession).length : 0
-    const isLeadQuiet = leadState !== null && leadState.workers.length > 0 && leadAtWork + leadSessionsAtWork === 0
-    const leadCounts = leadState ? [isLeadQuiet ? '지금 도는 에이전트 없음' : '', leadAtWork > 0 ? `에이전트 ${leadAtWork}명` : '', leadSessionsAtWork > 0 ? `전용 세션 ${leadSessionsAtWork}개` : '',leadState.finished.length > 0 ? `끝난 일 ${leadState.finished.length}개` : ''].filter(Boolean).join(' · ') : ''
+    const leadGoing = leadAtWork(leadState)
+    const isLeadQuiet = leadState.workers.length > 0 && leadGoing.agents + leadGoing.sessions === 0
+    const leadCounts = [
+      isLeadQuiet ? '지금 도는 에이전트 없음' : '',
+      leadGoing.agents > 0 ? `에이전트 ${leadGoing.agents}명` : '',
+      leadGoing.sessions > 0 ? `전용 세션 ${leadGoing.sessions}개` : '',
+      leadState.finished.length > 0 ? `끝난 일 ${leadState.finished.length}개` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ')
     const leadCardEl =
       Svg && leadLook && leadDrawn && leadDrawn.source !== '' && leadDrawn.source.length <= WHEEL_SOURCE_LIMIT
         ? card(
@@ -5692,7 +5711,8 @@ export const register: Register = on => {
     // The plan being worked on now (the newest step signal's), its band at the top, and — in a plan that grew —
     // where the plan as written ends and the steps added after it begin.
     // This session's plan: its own signals choose it; what the project's other sessions work on goes under the band.
-    const barNow = nowBarOf(currentNow, plan.slug, at, zone)
+    // A temp plan whose agents are at work is the one going on when it is newer than the newest signal.
+    const barNow = nowBarOf(currentNow, plan.slug, at, zone, leadTempNow(leadState))
     const othersNow = otherRows(othersAtWork(plans, reported, seenNow.own, seenNow.known, at), at, zone)
     // The plan on screen with the plans it came out of and the plans that came out of it, oldest first.
     const lineageNow = planLineage(plans, plan.slug)
@@ -6273,12 +6293,12 @@ export const register: Register = on => {
         {barNow ? (
           <Box key="now-bar" flexDirection="row" gap={1} alignItems="center" borderStyle="round" borderColor={STATE_COLOR.doing} paddingX={1}>
             {Svg ? (
-              <Svg source={nowDotSvg(isMoving)} alt="지금 하는 계획" width={NOW_DOT_PX} height={NOW_DOT_PX} {...(isMoving ? { isInteractive: true } : {})} />
+              <Svg source={nowDotSvg(isMoving)} alt={barNow.label} width={NOW_DOT_PX} height={NOW_DOT_PX} {...(isMoving ? { isInteractive: true } : {})} />
             ) : (
               <Text color={STATE_COLOR.doing}>●</Text>
             )}
             <Box flexDirection="column" flexGrow={1} flexShrink={1}>
-              <Text bold>{`지금 하는 계획 · ${barNow.title}`}</Text>
+              <Text bold>{`${barNow.label} · ${barNow.title}`}</Text>
               <Text dimColor>{barNow.line}</Text>
             </Box>
             {barNow.canJump ? <Button key="now-bar-go" label="이 계획으로 가기" onPress={goPlan({ plan: barNow.slug, step: null })} /> : null}
@@ -6307,7 +6327,7 @@ export const register: Register = on => {
             key="plan"
             label="계획"
             value={plan.slug}
-            options={pickerOptions(plans, plan.slug, currentNow?.slug ?? null)}
+            options={pickerOptions(plans, plan.slug, currentNow && isPlanNow(currentNow, at) ? currentNow.slug : null)}
             onSelect={(value: string) => void update($, chosen, () => value)}
           />
         ) : null}
