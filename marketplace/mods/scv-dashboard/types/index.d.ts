@@ -300,6 +300,9 @@ declare module 'claude-code' {
       'lead-ledger': string
       // The plans that ledger names that stand in the archive: a finished scope of theirs leaves the lead picture.
       'lead-archived': string[]
+      // What the app says is at work now: its agents, and the sessions here when a box is a session's. null: not
+      // asked (no open box), or the app cannot say — the ledger's word stands.
+      'lead-seen': { agents: { id: string; name?: string; status: string }[]; sessions: { id: string; name?: string; status?: string }[] } | null
       expanded: Expanded
       runs: TestRun[]
       jobs: JobBoard
