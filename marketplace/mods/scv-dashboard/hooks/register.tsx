@@ -171,6 +171,10 @@ import {
   leadArchived,
   leadKept,
   leadPlanSlug,
+  leadSessions,
+  leadTrue,
+  parseLeadSeen,
+  type LeadSeen,
   suggestNext,
   summarizeAway,
   usageAlerts,
@@ -494,6 +498,9 @@ const KNOWN_GAP_MS = 30_000
 const leadLedger = atom({ plugin: 'scv-dashboard', key: 'lead-ledger' } as const, '' as string)
 // The plans it names that stand in the archive, as its rows write them.
 const leadArchivedPlans = atom({ plugin: 'scv-dashboard', key: 'lead-archived' } as const, [] as string[])
+// what the app says is at work now: it tells a box at work from one at rest
+const leadSeenNow = atom({ plugin: 'scv-dashboard', key: 'lead-seen' } as const, null as LeadSeen | null)
+const setLeadSeen = ($: Api, next: LeadSeen | null) => update($, leadSeenNow, was => (JSON.stringify(was) === JSON.stringify(next) ? was : next))
 const setLeadArchived = ($: Api, names: string[]) => update($, leadArchivedPlans, was => (was.join('\n') === names.join('\n') ? was : names))
 // Only the ledger's end is kept: the rows of the workers at work now are its newest ones.
 const LEAD_LEDGER_KEEP = 65_536
@@ -1945,6 +1952,15 @@ const loadLead = async ($: Api, cwd: string) => {
   await setLeadArchived($, leadArchived(text, archive.filter(one => one.kind === 'dir').map(one => one.name)))
 }
 
+// Asks the app what is at work, only while the lead ledger has an open box of this session: its agents always, the
+// session files only for a box that is a dedicated session. An app that cannot say leaves null.
+const loadLeadSeen = async ($: Api) => {
+  const open = leadWorkers(leadRows(await read($, leadLedger), [...new Set([...ownIds, ...(await read($, sessionsSeen)).own])])).workers
+  const agents = open.length === 0 ? null : await $.agent.list().catch(() => null)
+  const sessions = agents && open.some(one => one.isSession) ? leadSessions(await sessionFiles($)) : []
+  await setLeadSeen($, Array.isArray(agents) ? { agents: agents.map(one => ({ id: one.id, ...(one.name ? { name: one.name } : {}), status: one.status })), sessions } : null)
+}
+
 const refresh = async ($: Api) => {
   const at = await $.clock.now()
   // The agent card lets go of the agents that ended a while ago (only when one leaves is the list written).
@@ -1988,6 +2004,7 @@ const refresh = async ($: Api) => {
   await update($, now, () => at)
   await loadSignals($, next.cwd)
   await loadLead($, next.cwd)
+  await loadLeadSeen($)
   await readPlace($, root)
   await checkUsage($, at)
   const plan = await planInView($)
@@ -2609,6 +2626,8 @@ const mirrorState = async ($: Api) => ({
   lead: leadWire(await read($, leadLedger), (await read($, sessionsSeen)).own),
   // After 0.35.0: the plans those rows name that are archived here — the viewer lets the same finished scopes go.
   leadArchived: leadArchived(leadWire(await read($, leadLedger), (await read($, sessionsSeen)).own), await read($, leadArchivedPlans)),
+  // After 0.36.0: what the app here says is at work — the viewer marks the same boxes as at work, and no other.
+  leadSeen: await read($, leadSeenNow),
   // After 0.7.2: the question open here with what was sent for its card — a viewer shows the card, with no button.
   ...((await read($, openQuestion)) ? { question: await read($, openQuestion), cardExtra: await read($, cardExtra) } : {}),
 })
@@ -2736,6 +2755,7 @@ const takeMirror = async ($: Api, body: string) => {
   const leadThere = typeof state.lead === 'string' ? state.lead : ''
   await update($, leadLedger, was => (was === leadThere ? was : leadThere))
   await setLeadArchived($, Array.isArray(state.leadArchived) ? state.leadArchived.filter((one: unknown): one is string => typeof one === 'string') : [])
+  await setLeadSeen($, parseLeadSeen(state.leadSeen))
   await takeControls($, state)
   // the work there moved to another plan: a plan picked here to look at is let go, so this pane follows the work
   if (mirrored.at !== 0 && hasMovedPlan(workedOn, (await viewNow($)).current?.slug ?? null)) await update($, chosen, () => null)
@@ -4384,7 +4404,16 @@ export const register: Register = on => {
     const leadState =
       !Svg
         ? null
-        : leadKept(leadSettle(leadWorkers(leadRows(await read($, leadLedger), seenNow.own).map(row => ({ ...row, plan: leadPlanSlug(planSlugs, row.plan) }))), { stagesOf: leadStagesOf, signals: reported }), { now: at, isArchived: isLeadArchived })
+        : leadKept(
+            // the ledger says who was given what; the app says who is at work now
+            leadTrue(leadSettle(leadWorkers(leadRows(await read($, leadLedger), seenNow.own).map(row => ({ ...row, plan: leadPlanSlug(planSlugs, row.plan) }))), { stagesOf: leadStagesOf, signals: reported }), {
+              seen: await read($, leadSeenNow),
+              now: at,
+              own: seenNow.own,
+              signals: reported,
+            }),
+            { now: at, isArchived: isLeadArchived },
+          )
     const leadLook =
       leadState && (leadState.workers.length > 0 || leadState.finished.length > 0)
         ? leadView(leadState, {
@@ -4397,10 +4426,11 @@ export const register: Register = on => {
         : null
     const leadDrawn = leadLook ? leadSvg(leadLook, pxOfCells(flowRoom)) : null
     // how many workers are at work and how many scopes are over: the card's top line, and the picture's other words.
-    // An agent that ended before its scope was over is not at work: it is not counted, and its box in the picture says so.
-    const leadAtWork = leadState ? leadState.workers.filter(one => one.status !== 'ended' && !one.isSession).length : 0
-    const leadSessions = leadState ? leadState.workers.filter(one => one.status !== 'ended' && one.isSession).length : 0
-    const leadCounts = leadState ? [leadAtWork > 0 ? `에이전트 ${leadAtWork}명` : '', leadSessions > 0 ? `전용 세션 ${leadSessions}개` : '', leadState.finished.length > 0 ? `끝난 일 ${leadState.finished.length}개` : ''].filter(Boolean).join(' · ') : ''
+    // Only a worker at work is counted: one that ended, waits or rests has its box in the picture, which says so.
+    const leadAtWork = leadState ? leadState.workers.filter(one => one.status === 'running' && !one.isSession).length : 0
+    const leadSessionsAtWork = leadState ? leadState.workers.filter(one => one.status === 'running' && one.isSession).length : 0
+    const isLeadQuiet = leadState !== null && leadState.workers.length > 0 && leadAtWork + leadSessionsAtWork === 0
+    const leadCounts = leadState ? [isLeadQuiet ? '지금 도는 에이전트 없음' : '', leadAtWork > 0 ? `에이전트 ${leadAtWork}명` : '', leadSessionsAtWork > 0 ? `전용 세션 ${leadSessionsAtWork}개` : '',leadState.finished.length > 0 ? `끝난 일 ${leadState.finished.length}개` : ''].filter(Boolean).join(' · ') : ''
     const leadCardEl =
       Svg && leadLook && leadDrawn && leadDrawn.source !== '' && leadDrawn.source.length <= WHEEL_SOURCE_LIMIT
         ? card(

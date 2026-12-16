@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
-import { LEAD_COLOR, LEAD_DONE_MAX, leadArchived, leadFlow, leadKept, leadLines, leadMoves, leadPlace, leadRows, leadLoose, leadSettle, leadStepName, leadStepNumbers, leadSvg, leadView, leadWorkers } from './model'
-import type { LeadWorker } from './model'
+import { LEAD_COLOR, LEAD_DONE_MAX, leadArchived, leadFlow, leadKept, leadLines, leadMoves, leadPlace, leadRows, leadLoose, leadSessions, leadSettle, leadStepName, leadStepNumbers, leadSvg, leadTrue, leadView, leadWorkers, parseLeadSeen } from './model'
+import type { LeadSeen, LeadWorker } from './model'
 import { PACKS, toLang } from './lang'
 import type { Stage, StepSignal } from '../types'
 
@@ -697,4 +697,105 @@ test('lead T48 단계 번호 없이 맡긴 일의 상자는 하는 일을 보인
   const svg = leadSvg(view, 520).source
   expect(svg).toContain('색 카드 석 장')
   expect(svg).not.toContain('>null<')
+})
+
+// ── T54–T58: only what is really at work says 하는 중 ────────────────────────────
+
+// the first box's launch, at 1797313873 s; what the app says is at work, and the picture a given time later
+const LAUNCH = ROWS[0] ?? ''
+const PASSED = ROWS[2] ?? ''
+const WORK_AT = 1797314200
+const agentsAre = (...agents: LeadSeen['agents']): LeadSeen => ({ agents, sessions: [] })
+const trueView = (rows: string[], seen: LeadSeen | null, now = WORK_AT, signals: StepSignal[] = SIGNALS) =>
+  leadView(leadTrue(leadWorkers(leadRows(rows.join('\n'), [SESSION])), { seen, now: now * 1000, own: [SESSION], signals }), facts(now))
+const doingIn = (view: ReturnType<typeof leadView>) => view.cards.flatMap(card => card.rows).filter(line => line.state === 'doing').length
+// nothing in the picture moves or blinks
+const isStill = (view: ReturnType<typeof leadView>) => !leadMoves(view) && doingIn(view) === 0 && view.cards.every(card => !card.isBusy && card.link.tone !== 'open') && !/class="(?:way open"|go |dot beat)/.test(leadSvg(view, 400).source)
+
+test('lead T54 일하지 않는 에이전트는 어디에도 하는 중이 없다 — 남은 전달의 길도 멈춘다', () => {
+  // it ended with passed work open: the line waits, and so does the way to it
+  const ended = trueView([LAUNCH, PASSED, row('end', '1797314000', SESSION, SIX, SIX_PLAN, '1-3', '-', '-', '-')], agentsAre({ id: SIX, status: 'idle' }))
+  expect(ended.cards[0]?.link).toEqual({ tone: 'past', text: '추가 전달 · 대기' })
+  expect(isStill(ended)).toBe(true)
+  // the same with the app not asked: the ledger alone says it ended
+  expect(isStill(trueView([LAUNCH, PASSED, row('end', '1797314000', SESSION, SIX, SIX_PLAN, '1-3', '-', '-', '-')], null))).toBe(true)
+
+  // no end row: at rest, stopped by hand, failed, or not in the list at all
+  for (const seen of [agentsAre({ id: SIX, status: 'idle' }), agentsAre({ id: SIX, status: 'killed' }), agentsAre({ id: SIX, status: 'failed' }), agentsAre()]) {
+    const view = trueView([LAUNCH, PASSED], seen)
+    expect([view.cards[0]?.time, view.cards[0]?.foot]).toEqual(['끝내지 못함', '다시 맡겨야 함 · 끝 보고 없이 끝남'])
+    expect(isStill(view)).toBe(true)
+  }
+  // another agent at work does not lend its state to a box that has the engine's own id
+  expect(isStill(trueView([LAUNCH], agentsAre({ id: COLOR, status: 'running' })))).toBe(true)
+
+  // its turn is over and a command it left behind goes on
+  const waits = trueView([LAUNCH], agentsAre({ id: SIX, status: 'waiting' }))
+  expect([waits.cards[0]?.time, waits.host]).toEqual(['뒤에서 돌린 일을 기다림', '지금 도는 에이전트 없음'])
+  expect(isStill(waits)).toBe(true)
+
+  // given a moment ago and not there yet; a minute later it is not coming
+  expect(trueView([LAUNCH], agentsAre(), 1797313903).cards[0]?.time).toBe('시작을 기다림')
+  expect(isStill(trueView([LAUNCH], agentsAre(), 1797313903))).toBe(true)
+  expect(trueView([LAUNCH], agentsAre(), 1797313934).cards[0]?.time).toBe('끝내지 못함')
+
+  // it waits for the person's yes: its step is set down; it said its steps are over: none is in hand
+  const stopped = trueView([LAUNCH, row('stop', '1797314000', SESSION, SIX, SIX_PLAN, '1-3', '-', '-', 'rm')], agentsAre({ id: SIX, status: 'idle' }))
+  expect([stopped.cards[0]?.time, stopped.cards[0]?.rows[1]?.label]).toEqual(['멈춤 · 허가를 기다림', '잠시 내려놓음'])
+  expect(isStill(stopped)).toBe(true)
+  const reported = trueView([LAUNCH, row('report', '1797314000', SESSION, SIX, SIX_PLAN, '1-3', '-', '-', '-')], agentsAre({ id: SIX, status: 'idle' }))
+  expect([reported.cards[0]?.time, reported.cards[0]?.rows[1]?.label]).toEqual(['끝 보고함 · 호스트가 확인 중', '대기'])
+  expect(isStill(reported)).toBe(true)
+})
+
+test('lead T55 실제로 도는 에이전트는 하는 중이다 — 번호로도 이름으로도, 끝난 뒤 다시 돌아도', () => {
+  const busy = trueView([LAUNCH], agentsAre({ id: SIX, name: 'six', status: 'running' }))
+  expect([busy.cards[0]?.isBusy, busy.cards[0]?.time, busy.host, doingIn(busy)]).toEqual([true, '5분째', '에이전트 1명에게 단계를 맡김', 1])
+
+  // the host wrote only the name it gave the agent
+  const named = [row('launch', '1797313873', SESSION, 'six-lines', SIX_PLAN, '1-3', '-', '-', '-')]
+  expect(trueView(named, agentsAre({ id: SIX, name: 'six-lines', status: 'running' })).cards[0]?.isBusy).toBe(true)
+  expect(isStill(trueView(named, agentsAre({ id: SIX, name: 'six-lines', status: 'idle' })))).toBe(true)
+  // … or words the app does not know: as many boxes as there are such agents at work keep the ledger's word, newest first
+  const worded = [...named, row('launch', '1797313900', SESSION, '카드 다시', COLOR_PLAN, '1-3', '-', '-', '-')]
+  expect(trueView(worded, agentsAre({ id: 'a1', status: 'running' })).cards.map(card => card.isBusy)).toEqual([false, true])
+  expect(trueView(worded, agentsAre({ id: 'a1', status: 'idle' })).cards.map(card => card.isBusy)).toEqual([false, false])
+
+  // sent more work after its end: at work again, counted from when that was passed
+  const again = trueView([LAUNCH, row('end', '1797313900', SESSION, SIX, SIX_PLAN, '1-3', '-', '-', '-'), PASSED], agentsAre({ id: SIX, status: 'running' }))
+  expect([again.cards[0]?.isBusy, again.cards[0]?.time, again.cards[0]?.link.tone]).toEqual([true, '4분째', 'open'])
+})
+
+test('lead T56 전용 세션은 그 세션이 바쁠 때만 하는 중이다', () => {
+  const rows = [row('launch', '1797313873', SESSION, '여섯 줄 세션', SIX_PLAN, '1-3', '-', '-', 'session')]
+  const signals = [signal(SIX_PLAN, 1, 'done', 1797313900), { ...signal(SIX_PLAN, 2, 'doing', 1797313950), by: 'other-session' }]
+  const at = (sessions: LeadSeen['sessions'], given = signals) => trueView(rows, { agents: [], sessions }, WORK_AT, given)
+
+  expect(at([{ id: 'other-session', status: 'busy' }]).cards[0]?.isBusy).toBe(true)
+  const rests = at([{ id: 'other-session', status: 'idle' }])
+  expect(rests.cards[0]?.time).toBe('쉬는 중')
+  expect(isStill(rests)).toBe(true)
+  // it reported and runs no more; no session here is known to be it
+  expect(at([]).cards[0]?.time).toBe('쉬는 중')
+  const unseen = at([{ id: 'x', name: '다른 일', status: 'busy' }], SIGNALS)
+  expect(unseen.cards[0]?.time).toBe('상태를 알 수 없음')
+  expect(isStill(unseen)).toBe(true)
+  // the ledger's own name for it is enough
+  expect(at([{ id: 'x', name: '여섯 줄 세션', status: 'busy' }], SIGNALS).cards[0]?.isBusy).toBe(true)
+})
+
+test('lead T57 앱에 물을 수 없으면 기록에 적힌 대로다, 거울로 온 값은 모양을 보고 읽는다', () => {
+  const state = leadWorkers(leadRows([LAUNCH, PASSED].join('\n'), [SESSION]))
+  expect(leadTrue(state, { seen: null, now: WORK_AT * 1000, own: [SESSION], signals: [] })).toBe(state)
+
+  const seen: LeadSeen = { agents: [{ id: SIX, name: 'six', status: 'running' }], sessions: [{ id: 's', status: 'busy' }] }
+  expect(parseLeadSeen(JSON.parse(JSON.stringify(seen)))).toEqual(seen)
+  expect([undefined, null, 'x', {}, { agents: 'x' }].map(parseLeadSeen)).toEqual([null, null, null, null, null])
+  expect(parseLeadSeen({ agents: [null, { name: 'no id' }, { id: 'a' }] })).toEqual({ agents: [{ id: 'a', status: '' }], sessions: [] })
+  expect(leadSessions([JSON.stringify({ sessionId: 'one', name: '첫째', status: 'busy' }), 'not json', JSON.stringify({ name: '번호 없음' }), JSON.stringify({ sessionId: 'two' })].join('\n'))).toEqual([{ id: 'one', name: '첫째', status: 'busy' }, { id: 'two' }])
+})
+
+test('lead T58 새 상태의 글은 영어와 일본어에도 있다', () => {
+  for (const text of ['시작을 기다림', '뒤에서 돌린 일을 기다림', '상태를 알 수 없음', '쉬는 중', '추가 전달 · 대기', '변경 전달 · 대기', '삭제 전달 · 대기'])
+    for (const pack of [PACKS.english, PACKS.japanese]) expect([text, /[가-힣]/.test(toLang(text, pack))]).toEqual([text, false])
 })

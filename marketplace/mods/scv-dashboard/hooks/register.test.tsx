@@ -16668,6 +16668,45 @@ test('lead T52 끝난 지 하루가 지난 일과 보관된 계획의 일은 창
   expect(await leadPicture($)).toBe(null)
 })
 
+test('lead T59 창과 거울 창은 앱이 실제로 돌리는 에이전트만 하는 중으로 보인다', async ($, on) => {
+  const IDS = ['a0000000000000001', 'a0000000000000002'] as const
+  const rows = (session?: string) => [leadLine('launch', 900, IDS[0], 'six', '-', '-', session), leadLine('launch', 901, IDS[1], 'cards', '-', '-', session)]
+  const asked = { times: 0 }
+  const running = { ids: [IDS[1]] as readonly string[] }
+  on('agent.list', () => {
+    asked.times += 1
+
+    return { value: IDS.map(id => ({ id, description: id, type: 'x', status: running.ids.includes(id) ? 'running' : 'idle' })) } as never
+  })
+  const kit = engine(on, LEAD_PLANS())
+  kit.proc.stdout = JSON.stringify({ sessionId: 'local-id', bridgeSessionId: 'session_viewer' })
+  await start($)
+  // no ledger: the app is not asked
+  expect(asked.times).toBe(0)
+
+  kit.extra[LEAD_AT] = `${rows().join('\n')}\n`
+  await $.command.run({ command: 'scv-dashboard', args: '' } as never)
+  const picture = await leadPicture($)
+  expect(picture?.alt).toBe('에이전트 그림 — 에이전트 1명')
+  expect((picture?.source ?? '').split('>하는 중<').length - 1).toBe(1)
+  expect(picture?.source).toContain('끝내지 못함')
+
+  // the last one ends and no row says so
+  running.ids = []
+  await $.command.run({ command: 'scv-dashboard', args: '' } as never)
+  const still = await leadPicture($)
+  expect([still?.alt, still?.isInteractive, (still?.source ?? '').includes('>하는 중<')]).toEqual(['에이전트 그림 — 지금 도는 에이전트 없음', false, false])
+
+  // the viewer draws the same from what the working session sends; an older one sends nothing: its ledger's word
+  await $.command.run({ command: 'scv-mirror', args: 'session_host' } as never)
+  const shot = { plans: Object.entries(LEAD_PLANS()).map(([slug, one]) => ({ slug, isArchived: false, ...one })), cwd: '/host', root: '/host' }
+  const there = { snapshot: shot, sessionsSeen: { own: ['host-id'], known: [] }, lead: rows('host-id').join('\n') }
+  await hostSends($, { ...there, leadSeen: { agents: [{ id: IDS[0], status: 'idle' }, { id: IDS[1], status: 'running' }], sessions: [] } })
+  expect((await leadPicture($))?.alt).toBe('에이전트 그림 — 에이전트 1명')
+  await hostSends($, there)
+  expect((await leadPicture($))?.alt).toBe('에이전트 그림 — 에이전트 2명')
+})
+
 test('lead T33 영어를 고르면 에이전트 그림 칸의 글에 한글이 남지 않는다 — 계획 이름과 사람의 말만 그대로', async ($, on) => {
   const kit = engine(on, LEAD_PLANS())
   withProject(kit, { settings: EN })
