@@ -16638,6 +16638,36 @@ test('lead T49 거울 창도 같은 에이전트 그림을 그린다 — 작업 
   expect(await leadPicture($)).toBe(null)
 })
 
+test('lead T52 끝난 지 하루가 지난 일과 보관된 계획의 일은 창에서도 거울 창에서도 내려간다', async ($, on) => {
+  const HOUR = 3600
+  const now = 30 * HOUR
+  const ended = (agent: string, slug: string, hoursAgo: number, session = 'local-id') => [leadLine('launch', now - hoursAgo * HOUR - 60, agent, slug, '-', '-', session), leadLine('close', now - hoursAgo * HOUR, agent, slug, '-', '-', session)]
+  const rows = (session?: string) => [...ended('w-old', 'six', 25, session), ...ended('w-gone', 'shelved', 1, session), ...ended('w-new', 'cards', 1, session)]
+  const kit = engine(on, LEAD_PLANS(), { at: now * 1000 }, { shelved: plan({ title: '보관된 일', status: 'done', steps: ['[x] 하나'] }) })
+  kit.proc.stdout = JSON.stringify({ sessionId: 'local-id', bridgeSessionId: 'session_viewer' })
+  kit.extra[LEAD_AT] = `${rows().join('\n')}\n`
+  await start($)
+  const picture = await leadPicture($)
+  expect(picture?.alt).toBe('에이전트 그림 — 끝난 일 1개')
+  expect(picture?.source).toContain('✓ 색 카드')
+  expect(picture?.source).not.toContain('여섯 줄')
+  expect(picture?.source).not.toContain('shelved')
+
+  // the viewer lets the same ones go: the working session says which plans are archived there
+  await $.command.run({ command: 'scv-mirror', args: 'session_host' } as never)
+  const shot = { plans: Object.entries(LEAD_PLANS()).map(([slug, one]) => ({ slug, isArchived: false, ...one })), cwd: '/host', root: '/host' }
+  const there = { snapshot: shot, sessionsSeen: { own: ['host-id'], known: [] }, lead: rows('host-id').join('\n') }
+  await hostSends($, { ...there, leadArchived: ['shelved'] })
+  expect((await leadPicture($))?.alt).toBe('에이전트 그림 — 끝난 일 1개')
+  // a working session that does not say it (an older version): time alone
+  await hostSends($, there)
+  expect((await leadPicture($))?.alt).toBe('에이전트 그림 — 끝난 일 2개')
+
+  // nothing left to show: no picture at all
+  await hostSends($, { ...there, lead: ended('w-old', 'six', 25, 'host-id').join('\n') })
+  expect(await leadPicture($)).toBe(null)
+})
+
 test('lead T33 영어를 고르면 에이전트 그림 칸의 글에 한글이 남지 않는다 — 계획 이름과 사람의 말만 그대로', async ($, on) => {
   const kit = engine(on, LEAD_PLANS())
   withProject(kit, { settings: EN })

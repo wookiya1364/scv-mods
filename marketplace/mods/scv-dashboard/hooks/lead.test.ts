@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { LEAD_COLOR, LEAD_DONE_MAX, leadFlow, leadLines, leadMoves, leadPlace, leadRows, leadLoose, leadSettle, leadStepName, leadStepNumbers, leadSvg, leadView, leadWorkers } from './model'
+import { LEAD_COLOR, LEAD_DONE_MAX, leadArchived, leadFlow, leadKept, leadLines, leadMoves, leadPlace, leadRows, leadLoose, leadSettle, leadStepName, leadStepNumbers, leadSvg, leadView, leadWorkers } from './model'
 import type { LeadWorker } from './model'
 import { PACKS, toLang } from './lang'
 import type { Stage, StepSignal } from '../types'
@@ -530,6 +530,72 @@ test('lead T41 에이전트가 늘면 줄이 아래로 늘고, 아래 줄로 가
   const narrow = leadPlace(viewOf(5), 400)
   expect(narrow.columns).toBe(1)
   narrow.cards.slice(1).forEach((one, i) => expect(one.y).toBeGreaterThan((narrow.cards[i]?.y ?? 0) + (narrow.cards[i]?.h ?? 0)))
+})
+
+test('lead T50 끝난 일은 끝난 지 하루가 지났거나 그 계획이 보관되면 그림에서 내려간다 — 도는 상자는 그대로', () => {
+  const HOUR = 60 * 60 * 1000
+  const now = 100 * HOUR
+  const over = (agent: string, hoursAgo: number, plan = SIX_PLAN, plans?: string[]) => ({ agent, plan, steps: '1', startedAt: now - hoursAgo * HOUR - 60_000, endedAt: now - hoursAgo * HOUR, ...(plans ? { plans } : {}) })
+  const names = (finished: ReturnType<typeof over>[], archived: string[] = []) => leadKept({ workers: [], finished }, { now, isArchived: plan => archived.includes(plan) }).finished.map(one => one.agent)
+
+  // a day
+  expect(names([over('a25', 25), over('a24', 24), over('a23', 23), over('a0', 0)])).toEqual(['a23', 'a0'])
+  // the plan is archived; across several plans, one still open keeps it
+  expect(names([over('six', 1), over('cards', 1, COLOR_PLAN)], [SIX_PLAN])).toEqual(['cards'])
+  expect(names([over('both', 1, SIX_PLAN, [COLOR_PLAN])], [SIX_PLAN])).toEqual(['both'])
+  expect(names([over('both', 1, SIX_PLAN, [COLOR_PLAN])], [SIX_PLAN, COLOR_PLAN])).toEqual([])
+  // work outside a plan: time alone
+  expect(names([over('none', 1, ''), over('old', 30, '')], [SIX_PLAN])).toEqual(['none'])
+  // the archive is not known: nothing is archived, time alone
+  expect(names([over('six', 1), over('old', 30)])).toEqual(['six'])
+  // an open box is never let go, whatever its age and its plan
+  const open = { workers: [{ ...worker([]), startedAt: 0, status: 'ended' as const }, { ...worker([]), agent: 'b', startedAt: 0 }], finished: [] }
+  expect(leadKept(open, { now, isArchived: () => true })).toBe(open)
+
+  // which of the ledger's plans are archived: as the rows write them, a short name too
+  const text = [row('launch', '1', SESSION, 'a', SIX_PLAN, '1', '-', '-', '-'), row('launch', '2', SESSION, 'b', 'color-cards', '1', '-', '-', '-'), row('launch', '3', SESSION, 'c', '-', '-', '-', '-', '-'), row('close', '4', SESSION, 'a', SIX_PLAN, '1', '-', '-', '-')].join('\n')
+  expect(leadArchived(text, [SIX_PLAN, COLOR_PLAN])).toEqual([SIX_PLAN, 'color-cards'])
+  expect(leadArchived(text, ['20261215-tester-other'])).toEqual([])
+  expect(leadArchived('', [SIX_PLAN])).toEqual([])
+})
+
+test('lead T53 끝내지 못하고 끝난 에이전트에게 남은 전달은 하는 중이 아니라 대기다', () => {
+  const passed = [row('forward', '1797313931', SESSION, SIX, SIX_PLAN, '1-3', 'change', '-', '이름을 바꿔 줘.')]
+  const tagged = (more: string[]) => leadView(stateOf(1, [...passed, ...more]), facts(1797314200)).cards[0]?.rows.filter(one => one.tag !== null).map(one => one.state)
+  expect(tagged([])).toEqual(['doing'])
+  expect(tagged([row('end', '1797314100', SESSION, SIX, SIX_PLAN, '1-3', '-', '-', 'auto')])).toEqual(['waiting'])
+})
+
+test('lead T51 에이전트가 만든 새 계획은 상자와 끝난 일에 이름이 나온다 — 맡은 범위는 그대로', () => {
+  const NEW = '20261216-tester-empty-state'
+  const titles = { ...TITLES, [NEW]: '빈 화면 — 글이 없을 때의 안내' } as Record<string, string>
+  const look = (now: number, say?: (text: string) => string) => ({ ...facts(now, say), titleOf: (plan: string) => titles[plan] ?? plan })
+  const made = (agent: string, plan = NEW) => row('made', '1797314000', SESSION, agent, plan, '-', '-', '-', '-')
+  const running = stateOf(2, [made(SIX), made(SIX)])
+  // once, on the agent that wrote it; its scope and state stay
+  expect(running.workers.map(one => [one.agent, one.plan, one.status, one.made])).toEqual([[SIX, SIX_PLAN, 'running', [NEW]], [COLOR, COLOR_PLAN, 'running', undefined]])
+  const view = leadView(running, look(1797314060))
+  expect(view.cards[0]?.scope).toBe('맡은 범위: 1–3단계')
+  expect(view.cards[0]?.rows.slice(-1).map(one => [one.name, one.label, one.state])).toEqual([['새 계획 만듦 · 빈 화면', '', 'done']])
+  expect(leadSvg(view, 400).source).toContain('새 계획 만듦 · 빈 화면')
+
+  // over: the finished line says it first, then its steps
+  const over = leadView(stateOf(2, [made(SIX), row('close', '1797314100', SESSION, SIX, SIX_PLAN, '1-3', '-', '-', '-')]), look(1797314160))
+  expect(over.done[0]?.text.startsWith('새 계획: 빈 화면 · ')).toBe(true)
+  // work outside a plan ends by itself and says it too
+  const loose = leadWorkers(leadRows([row('launch', '1797313873', SESSION, 'x', '-', '-', '화면 조사', '-', 'auto'), made('x'), row('end', '1797314100', SESSION, 'x', '-', '-', '-', '-', 'auto')].join('\n'), [SESSION]))
+  expect(leadView(loose, look(1797314160)).done.map(one => one.text)).toEqual(['새 계획: 빈 화면'])
+  // a scope given again keeps what the earlier try wrote
+  const again = stateOf(1, [made(SIX), row('end', '1797314100', SESSION, SIX, SIX_PLAN, '1-3', '-', '-', 'auto'), row('launch', '1797314110', SESSION, 'second', SIX_PLAN, '1-3', '-', '-', '-')])
+  expect(again.workers.map(one => [one.agent, one.tries, one.made])).toEqual([['second', 2, [NEW]]])
+  // with no made row the picture is what it was; a row of an agent nobody launched says nothing
+  expect(stateOf(2, [made('nobody')])).toEqual(stateOf(2, []))
+
+  for (const [lang, box, done] of [['english', 'New plan written · 빈 화면', 'New plan: 빈 화면'], ['japanese', '新しい計画を作成 · 빈 화면', '新しい計画: 빈 화면']] as const) {
+    const say = toLang(PACKS[lang] ?? null)
+    expect(leadView(running, look(1797314060, say)).cards[0]?.rows.slice(-1)[0]?.name).toBe(box)
+    expect(leadView(loose, look(1797314160, say)).done[0]?.text).toBe(done)
+  }
 })
 
 test('lead T32 영어 · 일본어를 고르면 그림의 틀 글에 한글이 남지 않는다', () => {
