@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { LEAD_COLOR, LEAD_DONE_KEEP_MS, LEAD_DONE_MAX, inkPick, leadArchived, leadAtWork, leadFlow, leadKept, leadLines, leadMoves, leadPlace, leadRealRows, leadRows, leadLoose, leadSessions, leadSettle, leadStepName, leadStepNumbers, leadSvg, leadTemp, leadTempNow, leadTrue, leadUnknown, leadView, leadWorkers, nowBarOf, parseLeadSeen } from './model'
+import { LEAD_COLOR, LEAD_DONE_KEEP_MS, inkPick, leadArchived, leadAtWork, leadDoneByPlan, leadFlow, leadKept, leadLines, leadMoves, leadPlace, leadPlanOver, leadRealRows, leadRows, leadLoose, leadSessions, leadSettle, leadStepName, leadStepNumbers, leadSvg, leadTemp, leadTempNow, leadTrue, leadUnknown, leadView, leadWorkers, nowBarOf, parseLeadSeen, parsePlan } from './model'
 import type { LeadSeen, LeadWorker } from './model'
 import { PACKS, toLang } from './lang'
 import type { Stage, StepSignal } from '../types'
@@ -381,7 +381,7 @@ test('lead T32 열린 전달이 없으면 움직이는 점이 없고, 끝난 에
   const oneLeft = leadView(stateOf(10), facts(1797314080))
   expect(oneLeft.cards.map(card => card.name)).toEqual(['에이전트 · 여섯 줄'])
   expect(oneLeft.done).toEqual([{ head: '✓ 색 카드 1–3단계 · 3분 16초 걸림', text: 'cards/red.txt 에 red 한 줄을 쓴다 외 2단계' }])
-  expect(leadSvg(oneLeft, 400).source).toContain('끝난 일 (맡긴 범위 단위)')
+  expect(leadSvg(oneLeft, 400).source).toContain('아직 안 끝난 계획의 끝난 일')
 
   // all closed: no worker box, no way, no legend — only what is over, newest first
   const over = leadView(stateOf(), facts(1797314200))
@@ -395,13 +395,19 @@ test('lead T32 열린 전달이 없으면 움직이는 점이 없고, 끝난 에
   expect(count(last, 'class="gn"')).toBe(2)
 })
 
-test('lead T32 에이전트도 끝난 일도 없으면 빈 값이고, 끝난 일은 가장 새 것부터 정해진 수만 보인다', () => {
+test('lead T32 에이전트도 끝난 일도 없으면 빈 값이고, 끝난 일은 계획마다 한 칸이다 — 남은 수를 세는 줄이 없다', () => {
   expect(leadSvg(leadView({ workers: [], finished: [] }, facts(0)), 400)).toEqual({ source: '', width: 0, height: 0 })
-  const many = { workers: [], finished: Array.from({ length: LEAD_DONE_MAX + 2 }, (_, i) => ({ agent: `a${i}`, plan: SIX_PLAN, steps: `${i + 1}`, startedAt: 0, endedAt: 60_000 })) }
+  const scope = (agent: string, plan: string, steps: string) => ({ agent, plan, steps, startedAt: 0, endedAt: 60_000 })
+  const many = { workers: [], finished: [scope('b', COLOR_PLAN, '2'), ...[1, 2, 3, 4, 5, 6, 7].map(n => scope(`a${n}`, SIX_PLAN, `${n}`))] }
   const view = leadView(many, facts(100))
-  expect(view.done).toHaveLength(LEAD_DONE_MAX)
-  expect(view.done[0]?.head).toBe(`✓ 여섯 줄 ${LEAD_DONE_MAX + 2}단계 · 1분 0초 걸림`)
-  expect(view.doneMore).toBe('외 2개')
+  expect(view.done.map(one => one.head)).toEqual(['✓ 여섯 줄 · 맡긴 일 7개 끝', '✓ 색 카드 2단계 · 1분 0초 걸림'])
+  // under the count: what the newest one was
+  expect(view.done[0]?.text).toBe(leadView({ workers: [], finished: [scope('a7', SIX_PLAN, '7')] }, facts(100)).done[0]?.text)
+  expect(leadSvg(view, 400).source).not.toMatch(/>외 \d/)
+  // the plan with the newest one stands first; work with no plan is never put together
+  const mixed = [scope('a', SIX_PLAN, '1'), scope('x', '', '-'), scope('b', COLOR_PLAN, '1'), scope('y', '', '-'), scope('c', SIX_PLAN, '2')]
+  expect(leadDoneByPlan(mixed).map(one => [one.last.agent, one.count])).toEqual([['c', 2], ['y', 1], ['b', 1], ['x', 1]])
+  expect(leadDoneByPlan([])).toEqual([])
   // the picture is never wider than it reads well, and never narrower than its lines need: two boxes side by side
   // take up to 760, one box a line up to 560
   expect(leadSvg(midView(), 2000).width).toBe(760)
@@ -532,25 +538,33 @@ test('lead T41 에이전트가 늘면 줄이 아래로 늘고, 아래 줄로 가
   narrow.cards.slice(1).forEach((one, i) => expect(one.y).toBeGreaterThan((narrow.cards[i]?.y ?? 0) + (narrow.cards[i]?.h ?? 0)))
 })
 
-test('lead T50 끝난 일은 끝난 지 하루가 지났거나 그 계획이 보관되면 그림에서 내려간다 — 도는 상자는 그대로', () => {
+test('lead T50 끝난 일은 그 계획이 완료되거나 끝난 지 하루가 지나면 그림에서 내려간다 — 도는 상자는 그대로', () => {
   const HOUR = 60 * 60 * 1000
   const now = 100 * HOUR
   const over = (agent: string, hoursAgo: number, plan = SIX_PLAN, plans?: string[]) => ({ agent, plan, steps: '1', startedAt: now - hoursAgo * HOUR - 60_000, endedAt: now - hoursAgo * HOUR, ...(plans ? { plans } : {}) })
-  const names = (finished: ReturnType<typeof over>[], archived: string[] = []) => leadKept({ workers: [], finished }, { now, isArchived: plan => archived.includes(plan) }).finished.map(one => one.agent)
+  const names = (finished: ReturnType<typeof over>[], gone: string[] = []) => leadKept({ workers: [], finished }, { now, isOver: plan => gone.includes(plan) }).finished.map(one => one.agent)
 
   // a day
   expect(names([over('a25', 25), over('a24', 24), over('a23', 23), over('a0', 0)])).toEqual(['a23', 'a0'])
-  // the plan is archived; across several plans, one still open keeps it
+  // the plan is over; across several plans, one still open keeps it
   expect(names([over('six', 1), over('cards', 1, COLOR_PLAN)], [SIX_PLAN])).toEqual(['cards'])
   expect(names([over('both', 1, SIX_PLAN, [COLOR_PLAN])], [SIX_PLAN])).toEqual(['both'])
   expect(names([over('both', 1, SIX_PLAN, [COLOR_PLAN])], [SIX_PLAN, COLOR_PLAN])).toEqual([])
   // work outside a plan: time alone
   expect(names([over('none', 1, ''), over('old', 30, '')], [SIX_PLAN])).toEqual(['none'])
-  // the archive is not known: nothing is archived, time alone
+  // nothing is known of the plans: time alone
   expect(names([over('six', 1), over('old', 30)])).toEqual(['six'])
   // an open box is never let go, whatever its age and its plan
   const open = { workers: [{ ...worker([]), startedAt: 0, status: 'ended' as const }, { ...worker([]), agent: 'b', startedAt: 0 }], finished: [] }
-  expect(leadKept(open, { now, isArchived: () => true })).toBe(open)
+  expect(leadKept(open, { now, isOver: () => true })).toBe(open)
+
+  // a plan is over: archived, said to be done, or every step done — not while a step waits for a person's look
+  const planOf = (status: string, steps: string[], isArchived = false) =>
+    parsePlan({ slug: SIX_PLAN, planText: `---\ntitle: 여섯 줄\nstatus: ${status}\n---\n\n## Suggested path\n\n${steps.map((one, i) => `${i + 1}. ${one}`).join('\n')}\n`, testsText: '', isArchived })
+  const bothDone = planOf('testing', ['[x] 하나', '[x] 둘'])
+  expect([planOf('in_progress', ['[x] 하나', '둘'], true), planOf('done', ['하나']), bothDone].map(leadPlanOver)).toEqual([true, true, true])
+  expect([planOf('testing', ['[x] 하나', '둘']), planOf('in_progress', []), undefined].map(leadPlanOver)).toEqual([false, false, false])
+  expect(leadPlanOver({ ...bothDone, steps: bothDone.steps.map((one, i) => (i === 1 ? { ...one, mark: 'review' as const } : one)) })).toBe(false)
 
   // which of the ledger's plans are archived: as the rows write them, a short name too
   const text = [row('launch', '1', SESSION, 'a', SIX_PLAN, '1', '-', '-', '-'), row('launch', '2', SESSION, 'b', 'color-cards', '1', '-', '-', '-'), row('launch', '3', SESSION, 'c', '-', '-', '-', '-', '-'), row('close', '4', SESSION, 'a', SIX_PLAN, '1', '-', '-', '-')].join('\n')
@@ -941,7 +955,7 @@ const wholeOf = (rows: string[], seen: LeadSeen | null, now = WORK_AT, signals: 
   const at = now * 1000
   const settled = leadSettle(leadTemp(leadTrue(leadWorkers(leadRealRows(leadRows(rows.join('\n'), [SESSION]))), { seen, now: at, own: [SESSION], signals }), { seen }), { stagesOf: facts(now).stagesOf, signals, now: at })
 
-  return leadUnknown(leadKept(settled, { now: at, isArchived: () => false }), { seen, now: at })
+  return leadUnknown(leadKept(settled, { now: at, isOver: () => false }), { seen, now: at })
 }
 const wholeView = (rows: string[], seen: LeadSeen | null, now = WORK_AT, say?: (text: string) => string) => leadView(wholeOf(rows, seen, now), facts(now, say))
 const EIGHT = [1, 2, 3, 4, 5, 6, 7, 8].map(n => temp(n, 1797313800 + n, `일 ${n}`))
@@ -973,7 +987,7 @@ test('lead T66 계획 없이 맡긴 일은 임시 계획 상자 하나에 모인
 
 test('lead T67 결과를 말하고 끝난 일은 끝, 말 없이 끊겼거나 멈췄다고 말한 일은 끝내지 못함이다', () => {
   const stateFor = (ends: string[], seen: LeadSeen | null) => wholeOf([temp(1, 1797313800, '일 하나'), ...ends], seen)
-  const wordOf = (ends: string[], seen: LeadSeen | null = agentsAre()) => (stateFor(ends, seen).finished.length === 1 ? '끝' : leadView(stateFor(ends, seen), facts(WORK_AT)).cards[0]?.rows[0]?.label)
+  const wordOf = (ends: string[], seen: LeadSeen | null = agentsAre()) => (stateFor(ends, seen).workers.length === 0 ? '끝' : leadView(stateFor(ends, seen), facts(WORK_AT)).cards[0]?.rows[0]?.label)
   const says = (words: string) => wordOf([over(1, 1797314000, words)])
 
   expect(says('소리 두 개를 바꿈. 시험 41개 통과')).toBe('끝')
@@ -1003,13 +1017,12 @@ test('lead T67 결과를 말하고 끝난 일은 끝, 말 없이 끊겼거나 �
   expect(short.host).toBe('지금 도는 에이전트 없음')
 })
 
-test('lead T68 담긴 일이 모두 끝나면 끝난 일 한 줄이 되고 하루 뒤 내려간다', () => {
+test('lead T68 임시 계획은 담긴 일이 모두 끝나면 바로 사라진다 — 끝내지 못한 일이 있으면 하루 남는다', () => {
   const all = [...EIGHT, ...FIVE_OVER, over(6, 1797314100, '마침'), over(7, 1797314101, '마침'), over(8, 1797314102, '마침')]
   const view = wholeView(all, agentsAre())
-  expect([view.cards, view.done]).toEqual([[], [{ head: '✓ 임시 계획 12-16 (1) · 일 8개', text: '일 1 외 7개' }]])
+  expect([view.cards, view.done]).toEqual([[], []])
+  expect(wholeOf(all, agentsAre()).finished).toEqual([])
   const DAY = LEAD_DONE_KEEP_MS / 1000
-  expect(wholeOf(all, agentsAre(), 1797314102 + DAY - 1).finished).toHaveLength(1)
-  expect(wholeOf(all, agentsAre(), 1797314102 + DAY).finished).toHaveLength(0)
 
   // one of them stopped short: the box stays at rest, and goes a day after the last one ended too
   const left = [...EIGHT.slice(0, 2), over(1, 1797314000, '마침'), over(2, 1797314001, '멈춤')]
@@ -1112,7 +1125,7 @@ test('lead T73 임시 계획의 글은 영어와 일본어에도 있다', () => 
   for (const pack of [PACKS.english, PACKS.japanese])
     for (const [one, seen] of looks) {
       const view = wholeView([...one], seen, WORK_AT, text => toLang(text, pack))
-      const texts = [view.host, view.doneMore, ...view.cards.flatMap(card => [card.name, card.time, card.scope, card.link.text, card.foot, ...card.rows.flatMap(line => [line.name, line.label])]), ...view.done.flatMap(line => [line.head, line.text])]
+      const texts = [view.host, ...view.cards.flatMap(card => [card.name, card.time, card.scope, card.link.text, card.foot, ...card.rows.flatMap(line => [line.name, line.label])]), ...view.done.flatMap(line => [line.head, line.text])]
       expect(texts.filter(text => /[가-힣]/.test(text))).toEqual([])
     }
   for (const pack of [PACKS.english, PACKS.japanese])

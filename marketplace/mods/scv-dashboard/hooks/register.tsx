@@ -170,6 +170,7 @@ import {
   lineageText,
   leadArchived,
   leadKept,
+  leadPlanOver,
   leadPlanSlug,
   leadSessions,
   leadTrue,
@@ -4276,14 +4277,14 @@ export const register: Register = on => {
     // built last, when all of it is known). The gears card and the word dictionary fold with their own title lines.
     const foldsNow = await read($, folds)
     const foldFacts: FoldFacts = {}
-    const foldCard = (id: FoldId, body: RenderChildren | null, color?: string, openLine = '', key = `fold-${id}`) => {
+    const foldCard = (id: FoldId, body: RenderChildren | null, color?: string, openLine = '', key = `fold-${id}`, titleColor?: string) => {
       if (body === null) return null
       const isFolded = foldsNow[id]
       const line = isFolded ? foldSummary(id, foldFacts) : openLine
 
       const head = (
         <Button key={key} plain onPress={() => void (id === 'more' ? toggleMore() : setFold($, id)).catch(() => undefined)}>
-          {[isFolded ? '▸ ' : '▾ ', <Text key={`${key}-title`} bold>{FOLD_TITLE[id]}</Text>, ...(line ? [' ', <Text key={`${key}-line`} dimColor>{line}</Text>] : [])]}
+          {[isFolded ? '▸ ' : '▾ ', <Text key={`${key}-title`} bold {...(titleColor ? { color: titleColor } : {})}>{FOLD_TITLE[id]}</Text>, ...(line ? [' ', <Text key={`${key}-line`} dimColor>{line}</Text>] : [])]}
         </Button>
       )
 
@@ -4412,9 +4413,13 @@ export const register: Register = on => {
       return one ? deriveStages(mergeMarks(one, reported)).stages : []
     }
     const leadArchivedNames = await read($, leadArchivedPlans)
-    const isLeadArchived = (slug: string) => leadArchivedNames.includes(slug) || plans.some(one => one.slug === slug && one.isArchived)
+    const isLeadPlanOver = (slug: string) => {
+      const one = plans.find(each => each.slug === slug)
+
+      return leadArchivedNames.includes(slug) || leadPlanOver(one && mergeMarks(one, reported))
+    }
     // the ledger says who was given what, the app says who is at work now; a scope that is over is a finished one even
-    // when nobody closed it. A finished scope leaves a day after it ended, or when its plan is archived. Agents started
+    // when nobody closed it. A finished scope leaves when its plan is over, or a day after it ended. Agents started
     // with no plan named stand together in a temp plan, and the ones at work that no row names are counted
     const leadAppSays = await read($, leadSeenNow)
     const leadRowsNow = leadRows(await read($, leadLedger), seenNow.own).map(row => ({ ...row, plan: leadPlanSlug(planSlugs, row.plan) }))
@@ -4425,7 +4430,7 @@ export const register: Register = on => {
           signals: reported,
           now: at,
         }),
-        { now: at, isArchived: isLeadArchived },
+        { now: at, isOver: isLeadPlanOver },
       ),
       { seen: leadAppSays, now: at },
     )
@@ -4452,24 +4457,23 @@ export const register: Register = on => {
     ]
       .filter(Boolean)
       .join(' · ')
+    // the same line stands beside the title, open or folded: who is at work is seen either way
+    foldFacts.leadLine = leadCounts
     const leadCardEl =
       Svg && leadLook && leadDrawn && leadDrawn.source !== '' && leadDrawn.source.length <= WHEEL_SOURCE_LIMIT
-        ? card(
-            <Box key="lead-card" flexDirection="column">
-              <Box flexDirection="row" gap={1}>
-                <Text bold color={LEAD_COLOR.passed}>
-                  지휘 세션
-                </Text>
-                <Text dimColor>{leadCounts}</Text>
-              </Box>
-              <Svg
-                source={leadDrawn.source}
-                alt={`에이전트 그림 — ${leadCounts}`}
-                width={leadDrawn.width}
-                height={leadDrawn.height}
-                {...(leadMoves(leadLook) ? { isInteractive: true } : {})}
-              />
-            </Box>,
+        ? foldCard(
+            'lead',
+            <Svg
+              key="lead-picture"
+              source={leadDrawn.source}
+              alt={`에이전트 그림 — ${leadCounts}`}
+              width={leadDrawn.width}
+              height={leadDrawn.height}
+              {...(leadMoves(leadLook) ? { isInteractive: true } : {})}
+            />,
+            LEAD_COLOR.passed,
+            leadCounts,
+            'fold-lead',
             LEAD_COLOR.passed,
           )
         : null

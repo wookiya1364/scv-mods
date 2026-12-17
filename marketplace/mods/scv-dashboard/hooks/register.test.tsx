@@ -15725,6 +15725,8 @@ test('fold F1 순수함수 — 접은 칸의 기억을 읽고(옛 더 보기 값
   expect(foldSummary('review', { reviewLine: '6 / 10 단계 · 칸 11개 중 7개 지남' })).toBe('6 / 10 단계 · 칸 11개 중 7개 지남')
   expect(foldSummary('plan', { planTitle: '검토 자료 — 만들기 전 흐름 그림, 만든 뒤 재생 화면', stepsDone: 11, stepsTotal: 18 })).toBe('검토 자료 — 만들기 전 흐름 … · 11/18')
   expect(foldSummary('plan', { planTitle: '짧은 계획', stepsDone: 0, stepsTotal: 3 })).toBe('짧은 계획 · 0/3')
+  expect(foldSummary('lead', { leadLine: '에이전트 1명 · 끝난 일 3개' })).toBe('에이전트 1명 · 끝난 일 3개')
+  expect(foldSummary('lead', {})).toBe('')
   expect(foldSummary('agents', { agentsWorking: 1 })).toBe('1 일하는 중')
   expect(foldSummary('agents', { agentsWorking: 0 })).toBe('')
   expect(foldSummary('gallery', { gallery: 12 })).toBe('12')
@@ -16600,7 +16602,7 @@ test('lead T33 모두 닫히면 에이전트 상자 없이 끝난 일만 남고,
   expect(picture?.alt).toBe('에이전트 그림 — 끝난 일 2개')
   expect(picture?.isInteractive).toBe(false)
   const source = picture?.source ?? ''
-  expect(source).toContain('끝난 일 (맡긴 범위 단위)')
+  expect(source).toContain('아직 안 끝난 계획의 끝난 일')
   expect(source).toContain('✓ 여섯 줄 1–3단계 · 1분 35초 걸림')
   expect(source).toContain('✓ 색 카드 1–3단계 · 59초 걸림')
   expect(source).not.toContain('에이전트 · ')
@@ -16642,7 +16644,52 @@ test('lead T49 거울 창도 같은 에이전트 그림을 그린다 — 작업 
   expect(await leadPicture($)).toBe(null)
 })
 
-test('lead T52 끝난 지 하루가 지난 일과 보관된 계획의 일은 창에서도 거울 창에서도 내려간다', async ($, on) => {
+test('lead T75 지휘 칸은 제목 줄로 접히고 펴진다 — 접어도 몇 명이 일하는지는 남고, 새 세션에서도 접힌 채다', async ($, on) => {
+  const kit = engine(on, LEAD_PLANS())
+  kit.extra[LEAD_AT] = `${LEAD_RUNNING.join('\n')}\n`
+  // a value kept before this card folded names no such card: open
+  kit.store.set(FOLD_STORE, { plan: false, words: true })
+  await start($)
+  expect(await foldLine($, 'fold-lead')).toBe('[▾ 지휘 세션 에이전트 2명]')
+  expect(await leadPicture($)).not.toBe(null)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'fold-lead' })
+  expect(await foldLine($, 'fold-lead')).toBe('[▸ 지휘 세션 에이전트 2명]')
+  expect(kit.store.get(FOLD_STORE)).toMatchObject({ lead: true, plan: false })
+  await ui.unmount()
+  expect(await leadPicture($)).toBe(null)
+
+  await start($)
+  expect(await foldLine($, 'fold-lead')).toBe('[▸ 지휘 세션 에이전트 2명]')
+  const again = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await again.press({ key: 'fold-lead' })
+  expect(await foldLine($, 'fold-lead')).toBe('[▾ 지휘 세션 에이전트 2명]')
+  await again.unmount()
+  expect(await leadPicture($)).not.toBe(null)
+})
+
+test('lead T76 완료된 계획의 끝난 일은 사라지고, 남은 것이 없으면 칸도 없다', async ($, on) => {
+  const kit = engine(on, {
+    six: plan({ title: '여섯 줄 — 글 파일을 만든다', status: 'in_progress', steps: ['[x] 첫 글 — `fa`', '[~] 둘째 글 — `fb`', '셋째 글 — `fc`'] }),
+    whole: plan({ title: '단계를 다 한 계획', status: 'testing', steps: ['[x] 하나', '[x] 둘'] }),
+    said: plan({ title: '완료라고 적은 계획', status: 'done', steps: ['[x] 하나', '둘'] }),
+  })
+  const ended = (agent: string, slug: string) => [leadLine('launch', 900, agent, slug), leadLine('close', 960, agent, slug)]
+  kit.extra[LEAD_AT] = `${[...ended('w-1', 'whole'), ...ended('w-2', 'said'), ...ended('w-3', 'six'), ...ended('w-4', 'six')].join('\n')}\n`
+  await start($)
+  const picture = await leadPicture($)
+  expect(picture?.alt).toBe('에이전트 그림 — 끝난 일 2개')
+  expect(picture?.source).toContain('✓ 여섯 줄 · 맡긴 일 2개 끝')
+  for (const gone of ['단계를 다 한 계획', '완료라고 적은 계획']) expect(picture?.source).not.toContain(gone)
+
+  // the last steps are reported done: the plan is over, and nothing is left to show
+  for (const step of [2, 3]) expect((await signal($, step, 'done', undefined, 'six')).deny).toBeUndefined()
+  expect(await leadPicture($)).toBe(null)
+  expect(await drawnText($)).not.toContain('지휘 세션')
+})
+
+test('lead T52 끝난 지 하루가 지난 일과 완료된 계획의 일은 창에서도 거울 창에서도 내려간다', async ($, on) => {
   const HOUR = 3600
   const now = 30 * HOUR
   const ended = (agent: string, slug: string, hoursAgo: number, session = 'local-id') => [leadLine('launch', now - hoursAgo * HOUR - 60, agent, slug, '-', '-', session), leadLine('close', now - hoursAgo * HOUR, agent, slug, '-', '-', session)]
@@ -16754,8 +16801,10 @@ test('lead T74 계획 없이 띄운 에이전트는 창과 거울 창에서 임�
   list.value = at([2])
   await $.command.run({ command: 'scv-dashboard', args: '' } as never)
   const stray = await leadPicture($)
-  expect(stray?.alt).toBe('에이전트 그림 — 에이전트 1명 · 끝난 일 1개')
-  for (const part of ['기록에 없는 에이전트 1명', '기록에 없는 일', '✓ 임시 계획 12-16 (1) · 일 2개']) expect(stray?.source ?? '').toContain(part)
+  expect(stray?.alt).toBe('에이전트 그림 — 에이전트 1명')
+  for (const part of ['기록에 없는 에이전트 1명', '기록에 없는 일']) expect(stray?.source ?? '').toContain(part)
+  // the temp plan whose works are all done is over: gone at once
+  expect(stray?.source ?? '').not.toContain('임시 계획')
 
   // the viewer draws the same from what the working session sends
   await $.command.run({ command: 'scv-mirror', args: 'session_host' } as never)

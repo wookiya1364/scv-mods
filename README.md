@@ -48,7 +48,7 @@ The project is the nearest folder at or above the session's folder that holds `s
 **The work**
 
 - what Claude is doing now: the step, the tool and its file or command, elapsed time, the task list
-- the lead picture, when this session passes the plan's steps to background agents (SCV 0.124.0): your message → the host session → one box per agent or dedicated session, each with its steps (the one in progress blinks yellow, finished ones are green), and what the host passed on to an agent (add · change · delete) in purple; side by side in a wide pane, one under another in a narrow one; the same agent written under two names is one box; ended work folds into a "finished" row. While this picture is drawn, the subagent card below is not
+- the lead picture, when this session passes the plan's steps to background agents (SCV 0.124.0): your message → the host session → one box per agent or dedicated session, each with its steps (the one in progress blinks yellow, finished ones are green), and what the host passed on to an agent (add · change · delete) in purple; side by side in a wide pane, one under another in a narrow one; the same agent written under two names is one box; finished work stays, one box a plan, until its plan is complete. The card folds with a press on its title line. While this picture is drawn, the subagent card below is not
 - the subagents, as a card over the step flow, one value to a line: name and elapsed time, the plan step it started in (an estimate), type · model · background · resumed, the tool in use; an ended one stays about a minute with how it ended
 - background work, with the last line of its log
 - test results per `TESTS.md` scenario, kept per project so a new session still shows them

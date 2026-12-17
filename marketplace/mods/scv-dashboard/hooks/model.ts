@@ -6306,14 +6306,14 @@ export const takeReviewWire = (value: unknown, held: ReviewWire | null): ReviewW
 }
 
 // ── every card folds: a title line that is one button, a summary that stays when folded, kept per project ─────
-export type FoldId = 'limits' | 'switch' | 'gears' | 'review' | 'plan' | 'agents' | 'gallery' | 'words' | 'more'
-export const FOLD_IDS: readonly FoldId[] = ['limits', 'switch', 'gears', 'review', 'plan', 'agents', 'gallery', 'words', 'more']
-export const FOLD_TITLE: Record<FoldId, string> = { limits: '상태', switch: '설정', gears: '기어', review: '검토', plan: '계획', agents: '에이전트', gallery: '갤러리', words: '낱말 사전', more: '더 보기' }
+export type FoldId = 'limits' | 'switch' | 'gears' | 'review' | 'plan' | 'lead' | 'agents' | 'gallery' | 'words' | 'more'
+export const FOLD_IDS: readonly FoldId[] = ['limits', 'switch', 'gears', 'review', 'plan', 'lead', 'agents', 'gallery', 'words', 'more']
+export const FOLD_TITLE: Record<FoldId, string> = { limits: '상태', switch: '설정', gears: '기어', review: '검토', plan: '계획', lead: '지휘 세션', agents: '에이전트', gallery: '갤러리', words: '낱말 사전', more: '더 보기' }
 // Which cards are folded (true: folded).
 export type Folds = Record<FoldId, boolean>
 // As the pane was before cards folded: everything open — but 'more', folded until the person opens it, and the
 // word dictionary, which was always folded at first.
-export const DEFAULT_FOLDS: Folds = { limits: false, switch: false, gears: false, review: false, plan: false, agents: false, gallery: false, words: true, more: true }
+export const DEFAULT_FOLDS: Folds = { limits: false, switch: false, gears: false, review: false, plan: false, lead: false, agents: false, gallery: false, words: true, more: true }
 
 // The folds the store kept for a project, read back: a card the value does not name keeps its default. With no
 // value kept, 'more' takes over what the older key said of it (isMoreOpen: true · false, or undefined: never set).
@@ -6339,6 +6339,7 @@ export type FoldFacts = {
   planTitle?: string | null
   stepsDone?: number
   stepsTotal?: number
+  leadLine?: string
   agentsWorking?: number
   gallery?: number
   words?: number
@@ -6357,6 +6358,7 @@ export const foldSummary = (id: FoldId, facts: FoldFacts): string => {
 
     return joined([title.length > FOLD_TITLE_ROOM ? `${title.slice(0, FOLD_TITLE_ROOM).trimEnd()} …` : title, facts.stepsTotal ? `${facts.stepsDone ?? 0}/${facts.stepsTotal}` : null])
   }
+  if (id === 'lead') return facts.leadLine ?? ''
   if (id === 'agents') return facts.agentsWorking ? `${facts.agentsWorking} 일하는 중` : ''
   if (id === 'gallery') return count(facts.gallery)
   if (id === 'words') return count(facts.words)
@@ -7512,21 +7514,38 @@ export const leadSettle = (state: LeadState, facts: { stagesOf: (plan: string) =
 // How long a finished scope stays in the picture.
 export const LEAD_DONE_KEEP_MS = 24 * 60 * 60 * 1000
 
-// The state with the finished scopes still worth showing: one leaves a day after it ended, or when every plan it was
-// given is archived (a scope with no plan leaves by time alone). Open boxes are never touched — but a temp plan whose
-// works are all over, some of them short, leaves a day after the last one too: nobody closes it. The ledger keeps
-// every row. isArchived: whether a plan stands in the project's archive — while the pane does not know, nothing is
-// archived, so only the time counts.
-export const leadKept = (state: LeadState, facts: { now: number; isArchived: (plan: string) => boolean }): LeadState => {
+// Whether a plan is over: archived, said to be done, or every step of it done. A step that waits for a person's look
+// is not over yet. plan: with the step signals merged in (mergeMarks); undefined — the pane does not have it: not known.
+export const leadPlanOver = (plan: Plan | undefined): boolean =>
+  plan !== undefined && (isFinished(plan) || (plan.steps.length > 0 && plan.steps.every(step => step.mark === 'done')))
+
+// The state with the finished scopes still worth showing: one leaves when every plan it was given is over, or a day
+// after it ended (a scope with no plan leaves by time alone). A temp plan whose works are all done is over by that.
+// Open boxes are never touched — but a temp plan whose works are all over, some of them short, leaves a day after the
+// last one too: nobody closes it. The ledger keeps every row. isOver: whether a plan is over or stands in the
+// project's archive — of a plan the pane does not know nothing is said, so only the time counts.
+export const leadKept = (state: LeadState, facts: { now: number; isOver: (plan: string) => boolean }): LeadState => {
   const isShown = (one: LeadDone) => {
     const plans = [one.plan, ...(one.plans ?? [])].filter(plan => plan !== '')
 
-    return facts.now - one.endedAt < LEAD_DONE_KEEP_MS && !(plans.length > 0 && plans.every(facts.isArchived))
+    return !one.tasks && facts.now - one.endedAt < LEAD_DONE_KEEP_MS && !(plans.length > 0 && plans.every(facts.isOver))
   }
   const finished = state.finished.filter(isShown)
   const workers = state.workers.filter(one => !(one.tasks && one.status === 'ended' && facts.now - (one.endedAt ?? one.startedAt) >= LEAD_DONE_KEEP_MS))
 
   return finished.length === state.finished.length && workers.length === state.workers.length ? state : { ...state, workers, finished }
+}
+
+// The finished scopes by the plans they were given, the plan with the newest one first. last: its newest scope, count:
+// how many it has. Work with no plan has nothing to stand under: each is its own.
+export const leadDoneByPlan = (finished: readonly LeadDone[]): { last: LeadDone; count: number }[] => {
+  const keyOf = (one: LeadDone) => [one.plan, ...(one.plans ?? [])].filter(plan => plan !== '').join(' ')
+
+  return [...finished].reverse().reduce<{ last: LeadDone; count: number }[]>((list, one) => {
+    const at = keyOf(one) === '' ? -1 : list.findIndex(each => keyOf(each.last) === keyOf(one))
+
+    return at < 0 ? [...list, { last: one, count: 1 }] : list.map((each, i) => (i === at ? { ...each, count: each.count + 1 } : each))
+  }, [])
 }
 
 // The plans the ledger's rows name that stand in the archive, as the rows write them (a name without the date and
@@ -7542,15 +7561,13 @@ export type LeadLink = { tone: 'open' | 'past' | 'none'; text: string }
 // only its state word in colour, so the works going on stand out.
 export type LeadCard = { name: string; time: string; scope: string; isBusy: boolean; link: LeadLink; rows: (LeadFlowRow & { label: string; tagText: string; isTask?: boolean })[]; foot: string }
 export type LeadTwoLines = { head: string; text: string }
-export type LeadView = { said: LeadTwoLines | null; hostTitle: string; host: string; cards: LeadCard[]; doneTitle: string; done: LeadTwoLines[]; doneMore: string; legend: readonly string[] }
+export type LeadView = { said: LeadTwoLines | null; hostTitle: string; host: string; cards: LeadCard[]; doneTitle: string; done: LeadTwoLines[]; legend: readonly string[] }
 
 export const LEAD_TAG: Record<LeadKind, string> = { add: '추가', change: '변경', delete: '삭제' }
 export const LEAD_STATE: Record<LeadFlowState, string> = { done: '끝', review: '끝 · 확인 기다림', doing: '하는 중', held: '잠시 내려놓음', waiting: '대기', blocked: '막힘' }
 // How a work of a temp plan stands, in words.
 const LEAD_TASK_WORD: Record<LeadTask['state'], string> = { running: '하는 중', starting: '시작을 기다림', waiting: '뒤에서 돌린 일을 기다림', stopped: '멈춤 · 허가를 기다림', short: '끝내지 못함', done: '끝' }
 export const LEAD_LEGEND: readonly string[] = ['지금 하는 중 (깜빡임)', '호스트가 넘긴 말', '끝남', '대기 · 잠시 내려놓음']
-// How many finished scopes the picture lists (the newest ones).
-export const LEAD_DONE_MAX = 5
 
 // A plan's short name: its title up to the ' — ', or — for a plan the pane does not have — its folder name without
 // the date and the author.
@@ -7699,22 +7716,16 @@ export const leadView = (
         : atWork > 0
           ? say(`에이전트 ${atWork}명에게 단계를 맡김`)
           : ''
-  const done = [...state.finished]
-    .reverse()
-    .slice(0, LEAD_DONE_MAX)
-    .map((one): LeadTwoLines => {
-      if (one.tasks) {
-        const first = one.tasks[0]?.name ?? ''
-
-        return { head: say(`✓ 임시 계획 ${leadTempDay(one.plan) ?? ''} · 일 ${one.tasks.length}개`), text: one.tasks.length > 1 ? say(`${first} 외 ${one.tasks.length - 1}개`) : first }
-      }
+  const done = leadDoneByPlan(state.finished)
+    .map(({ last: one, count }): LeadTwoLines => {
       const names = leadStepNumbers(one.steps)
         .map(step => leadStepName(facts.stagesOf(one.plan)[step - 1]))
         .filter(name => name !== '')
 
       return {
-        // a scope with no known end (a session settled with no signal) says no time
-        head: say(`✓ ${planOf(one)}${hasSteps(one.steps) ? ` ${stepsText(one.steps)}` : ''}${one.endedAt > one.startedAt ? ` · ${formatDuration(one.endedAt - one.startedAt)} 걸림` : ''}`),
+        // several scopes of one plan are one box: how many, and under it what the newest one was. One alone says its
+        // steps and its time — a scope with no known end (a session settled with no signal) says no time
+        head: count > 1 ? say(`✓ ${planOf(one)} · 맡긴 일 ${count}개 끝`) : say(`✓ ${planOf(one)}${hasSteps(one.steps) ? ` ${stepsText(one.steps)}` : ''}${one.endedAt > one.startedAt ? ` · ${formatDuration(one.endedAt - one.startedAt)} 걸림` : ''}`),
         // the plans it wrote stand first: the line is cut at its end. Then a scope with no step numbers: its plans when
         // it ran across several, else its words — unless the head says them
         text: [
@@ -7739,9 +7750,8 @@ export const leadView = (
     hostTitle: say('호스트 세션'),
     host: last ? say(`${LEAD_TAG[last.one.kind]} → ${kindOf(last.worker)}${last.worker.isSession ? '에만' : '에게만'} 넘김 · ${planOf(last.worker)}`) : given !== '' ? given : cards.length > 0 ? say('지금 도는 에이전트 없음') : '',
     cards,
-    doneTitle: say('끝난 일 (맡긴 범위 단위)'),
+    doneTitle: say('아직 안 끝난 계획의 끝난 일'),
     done,
-    doneMore: state.finished.length > LEAD_DONE_MAX ? say(`외 ${state.finished.length - LEAD_DONE_MAX}개`) : '',
     legend: LEAD_LEGEND.map(say),
   }
 }
@@ -7918,7 +7928,7 @@ export const leadPlace = (view: LeadView, width: number): LeadPlace => {
 
   const leftEnd = columns === 2 ? Math.max(0, ...cards.filter((_, i) => i % 2 === 0).map(bottomOf)) : Math.max(0, ...cards.map(bottomOf))
   const rightEnd = columns === 2 ? Math.max(0, ...cards.filter((_, i) => i % 2 === 1).map(bottomOf)) : leftEnd
-  const doneHigh = 20 + view.done.length * (LEAD_BOX_PX + 6) + (view.doneMore ? 18 : 0)
+  const doneHigh = 20 + view.done.length * (LEAD_BOX_PX + 6)
   const done: LeadBox | null =
     view.done.length === 0
       ? null
@@ -8019,7 +8029,6 @@ export const leadSvg = (view: LeadView, width: number): { source: string; width:
   if (over) {
     parts.push(text(over.x + 2, over.y + 12, view.doneTitle, 'sm dim'))
     view.done.forEach((one, n) => parts.push(twoLines({ x: over.x, y: over.y + 20 + n * (LEAD_BOX_PX + 6), w: over.w, h: LEAD_BOX_PX }, one, 'gn', 'b', false)))
-    if (view.doneMore) parts.push(text(over.x + 2, over.y + 20 + view.done.length * (LEAD_BOX_PX + 6) + 10, view.doneMore, 'sm dim'))
   }
   const legend = laid.legend
   if (legend) {
