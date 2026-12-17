@@ -169,6 +169,7 @@ import {
   planLineage,
   lineageText,
   leadArchived,
+  leadBehind,
   leadKept,
   leadPlanOver,
   leadPlanSlug,
@@ -4429,14 +4430,18 @@ export const register: Register = on => {
           stagesOf: leadStagesOf,
           signals: reported,
           now: at,
+          isOver: isLeadPlanOver,
         }),
         { now: at, isOver: isLeadPlanOver },
       ),
       { seen: leadAppSays, now: at },
     )
+    // the commands this session left running stand over the picture — only where a lead ledger names this session
+    const leadBehindLine = leadRowsNow.length > 0 ? leadBehind(board) : ''
     const leadLook =
-      Svg && (leadState.workers.length > 0 || leadState.finished.length > 0 || (leadState.unknown ?? []).length > 0)
+      Svg && (leadBehindLine !== '' || leadState.workers.length > 0 || leadState.finished.length > 0 || (leadState.unknown ?? []).length > 0)
         ? leadView(leadState, {
+            behind: leadBehindLine,
             now: at,
             titleOf: slug => titleOf(plans, slug),
             stagesOf: leadStagesOf,
@@ -4450,6 +4455,7 @@ export const register: Register = on => {
     const leadGoing = leadAtWork(leadState)
     const isLeadQuiet = leadState.workers.length > 0 && leadGoing.agents + leadGoing.sessions === 0
     const leadCounts = [
+      leadBehindLine !== '' ? `뒤의 명령 ${board.jobs.length + board.extra}개` : '',
       isLeadQuiet ? '지금 도는 에이전트 없음' : '',
       leadGoing.agents > 0 ? `에이전트 ${leadGoing.agents}명` : '',
       leadGoing.sessions > 0 ? `전용 세션 ${leadGoing.sessions}개` : '',

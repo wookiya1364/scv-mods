@@ -16814,6 +16814,74 @@ test('lead T74 계획 없이 띄운 에이전트는 창과 거울 창에서 임�
   expect([there?.alt, there?.source]).toEqual([stray?.alt, stray?.source])
 })
 
+test('lead T83 본 세션이 뒤로 보낸 명령은 지휘 칸 맨 위에 보이고, 끝 알림이 오면 사라진다 — 거울 창도 같다', async ($, on) => {
+  const kit = nowEngine(on)
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  kit.proc.stdout = JSON.stringify({ sessionId: 'local-id', bridgeSessionId: 'session_viewer' })
+  await start($)
+  await spoken($, '올리고 설치까지 해 줘')
+  const behind = async (what: string) => await $.tool.call({ tool: 'Bash', command: 'x', description: what, run_in_background: true } as never)
+  await behind('합치기부터 이 맥 설치까지')
+  // no lead ledger: no lead card, whatever runs
+  expect(await leadPicture($)).toBe(null)
+  expect(await drawnText($)).not.toContain('지휘 세션')
+  // another session's ledger is none of this one's
+  const launched = (session: string) => leadLine('launch', 900, 'w-1', 'a', '-', 'auto', session)
+  kit.extra[LEAD_AT] = `${launched('another-session')}\n`
+  await $.command.run({ command: 'scv-dashboard', args: '' } as never)
+  expect(await leadPicture($)).toBe(null)
+
+  const LINE = '뒤에서 도는 명령 1개 · 하는 중 · 합치기부터 이 맥 설치까지'
+  // the picture's texts as one, however many lines a long name took
+  const wordsOf = (source = '') => [...source.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map(found => (found[1] ?? '').trim()).join(' ')
+  const gone = leadLine('close', 960, 'w-1', 'a')
+  kit.extra[LEAD_AT] = `${[launched('local-id'), gone].join('\n')}\n`
+  await $.command.run({ command: 'scv-dashboard', args: '' } as never)
+  const picture = await leadPicture($)
+  expect([picture?.alt, picture?.isInteractive, wordsOf(picture?.source).startsWith(LINE)]).toEqual(['에이전트 그림 — 뒤의 명령 1개 · 끝난 일 1개', true, true])
+
+  await behind('전체 시험')
+  const two = await leadPicture($)
+  expect(wordsOf(two?.source)).toContain('뒤에서 도는 명령 2개 · 하는 중 · 합치기부터 이 맥 설치까지 외 1개')
+  expect(await foldLine($, 'fold-lead')).toBe('[▾ 지휘 세션 뒤의 명령 2개 · 끝난 일 1개]')
+
+  // their ends come: the line is gone, and the rest of the picture stays
+  for (const id of ['bg1', 'bg2']) await $.prompt.submit({ text: NOTICE(id, 'completed', 'done (exit code 0)'), wait: false, origin: { kind: 'task-notification' }, turnId: 't1' } as never)
+  const after = await leadPicture($)
+  expect([after?.alt, after?.isInteractive, (after?.source ?? '').includes('뒤에서 도는 명령')]).toEqual(['에이전트 그림 — 끝난 일 1개', false, false])
+
+  // the viewer draws the same line from what the working session sends — and none without a ledger there
+  await $.command.run({ command: 'scv-mirror', args: 'session_host' } as never)
+  const shot = { plans: [{ slug: 'a', isArchived: false, ...plan({ title: 'p', status: 'in_progress', steps: ['[x] a', 'b', 'c'] }) }], cwd: '/host', root: '/host' }
+  const there = { snapshot: shot, sessionsSeen: { own: ['host-id'], known: [] }, jobs: { jobs: [{ id: 'bg1', title: '합치기부터 이 맥 설치까지', kind: 'command', startedAt: 900_000, changedAt: 900_000 }], extra: 0 } }
+  await hostSends($, { ...there, lead: [launched('host-id'), leadLine('close', 960, 'w-1', 'a', '-', '-', 'host-id')].join('\n') })
+  const far = await leadPicture($)
+  expect([far?.alt, wordsOf(far?.source).startsWith(LINE)]).toEqual(['에이전트 그림 — 뒤의 명령 1개 · 끝난 일 1개', true])
+  await hostSends($, { ...there, lead: '' })
+  expect(await leadPicture($)).toBe(null)
+})
+
+test('lead T84 보관된 계획의 끝난 일은 창에 끝내지 못함으로 남지 않고, 이어 시킨 말은 세어진다', async ($, on) => {
+  const IDS = ['a0000000000000001', 'a0000000000000002'] as const
+  const kit = engine(on, LEAD_PLANS(), { at: 1_000_000 }, { shelved: plan({ title: '보관된 일', status: 'done', steps: ['[x] 하나'] }) })
+  const loose = (kind: string, at: number, what: string, note: string) => [kind, String(at), 'local-id', IDS[1], 'temp-20261216-1', '-', what, '-', note].join('\t')
+  kit.extra[LEAD_AT] = `${[
+    leadLine('launch', 100, IDS[0], 'shelved', '-', 'auto'),
+    leadLine('end', 200, IDS[0], 'shelved', 'auto', '보관을 마쳤습니다.'),
+    loose('launch', 210, '원인과 초안', 'auto'),
+    ['made', '300', 'local-id', IDS[1], 'cards', '-', '-', '-', '-'].join('\t'),
+    loose('end', 310, 'auto', '초안을 냈습니다.'),
+    loose('resume', 400, 'resumed', '계획 승인'),
+    loose('end', 510, 'auto', '만들었습니다.'),
+  ].join('\n')}\n`
+  await start($)
+  const picture = await leadPicture($)
+  expect(picture?.alt).toBe('에이전트 그림 — 끝난 일 1개')
+  expect(picture?.source).toContain('✓ 원인과 초안 · 끝남 · 5분 · 전달 1개')
+  expect(picture?.source).toContain('새 계획: 색 카드')
+  for (const gone of ['끝내지 못함', '다시 맡겨야 함', '보관된 일']) expect(picture?.source).not.toContain(gone)
+})
+
 test('lead T33 영어를 고르면 에이전트 그림 칸의 글에 한글이 남지 않는다 — 계획 이름과 사람의 말만 그대로', async ($, on) => {
   const kit = engine(on, LEAD_PLANS())
   withProject(kit, { settings: EN })

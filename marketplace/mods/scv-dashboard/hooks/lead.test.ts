@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { LEAD_COLOR, LEAD_DONE_KEEP_MS, inkPick, leadArchived, leadAtWork, leadDoneByPlan, leadFlow, leadKept, leadLines, leadMoves, leadPlace, leadPlanOver, leadRealRows, leadRows, leadLoose, leadSessions, leadSettle, leadStepName, leadStepNumbers, leadSvg, leadTemp, leadTempNow, leadTrue, leadUnknown, leadView, leadWorkers, nowBarOf, parseLeadSeen, parsePlan } from './model'
+import { LEAD_COLOR, LEAD_DONE_KEEP_MS, inkPick, leadArchived, leadAtWork, leadBehind, leadDoneByPlan, leadFlow, leadKept, leadLines, leadMoves, leadPlace, leadPlanOver, leadRealRows, leadRows, leadLoose, leadSessions, leadSettle, leadStepName, leadStepNumbers, leadSvg, leadTemp, leadTempNow, leadTrue, leadUnknown, leadView, leadWorkers, nowBarOf, parseLeadSeen, parsePlan } from './model'
 import type { LeadSeen, LeadWorker } from './model'
 import { PACKS, toLang } from './lang'
 import type { Stage, StepSignal } from '../types'
@@ -489,7 +489,7 @@ test('lead T41 넓은 그림은 상자를 한 줄에 둘씩 나란히, 좁은 �
   expect(leadPlace(leadView(stateOf(1, []), facts(1797313900)), 2000).columns).toBe(1)
   // the same view and width give the same places
   expect(leadPlace(view, 680)).toEqual(wide)
-  expect(leadPlace(leadView({ workers: [], finished: [] }, facts(0)), 680)).toEqual({ width: 0, height: 0, columns: 1, said: null, host: null, cards: [], done: null, legend: null })
+  expect(leadPlace(leadView({ workers: [], finished: [] }, facts(0)), 680)).toEqual({ width: 0, height: 0, columns: 1, behind: null, said: null, host: null, cards: [], done: null, legend: null })
 })
 
 test('lead T41 에이전트가 늘면 줄이 아래로 늘고, 아래 줄로 가는 길은 상자 사이를 지나며 서로 엇갈리지 않는다', () => {
@@ -941,7 +941,7 @@ test('lead T63 그림의 글자색은 앱이 적어 준 글자색을 따른다 �
 
 test('lead T58 새 상태의 글은 영어와 일본어에도 있다', () => {
   for (const text of ['시작을 기다림', '뒤에서 돌린 일을 기다림', '상태를 알 수 없음', '쉬는 중', '추가 전달 · 대기', '변경 전달 · 대기', '삭제 전달 · 대기'])
-    for (const pack of [PACKS.english, PACKS.japanese]) expect([text, /[가-힣]/.test(toLang(text, pack))]).toEqual([text, false])
+    for (const pack of [PACKS.english, PACKS.japanese]) expect([text, /[가-힣]/.test(toLang(pack ?? null)(text))]).toEqual([text, false])
 })
 
 // ── temp plans: the agents started with no plan named ──────────────────────────
@@ -1124,10 +1124,180 @@ test('lead T73 임시 계획의 글은 영어와 일본어에도 있다', () => 
   ] as const
   for (const pack of [PACKS.english, PACKS.japanese])
     for (const [one, seen] of looks) {
-      const view = wholeView([...one], seen, WORK_AT, text => toLang(text, pack))
+      const view = wholeView([...one], seen, WORK_AT, toLang(pack ?? null))
       const texts = [view.host, ...view.cards.flatMap(card => [card.name, card.time, card.scope, card.link.text, card.foot, ...card.rows.flatMap(line => [line.name, line.label])]), ...view.done.flatMap(line => [line.head, line.text])]
       expect(texts.filter(text => /[가-힣]/.test(text))).toEqual([])
     }
   for (const pack of [PACKS.english, PACKS.japanese])
-    for (const text of ['지금 하는 계획 · 임시 계획 · 12-16 (1)', '마지막으로 하던 계획', '마지막으로 하던 계획 · shop', '에이전트 3명이 일하는 중']) expect([text, /[가-힣]/.test(toLang(text, pack))]).toEqual([text, false])
+    for (const text of ['지금 하는 계획 · 임시 계획 · 12-16 (1)', '마지막으로 하던 계획', '마지막으로 하던 계획 · shop', '에이전트 3명이 일하는 중']) expect([text, /[가-힣]/.test(toLang(pack ?? null)(text))]).toEqual([text, false])
+})
+
+// ── the picture says what really happened: plans that are over, words sent again, work behind the conversation ──
+
+// rows as core writes them since 0.130.0: the hook's own end row says 'auto' in its what column, and a word the host
+// sent to an agent is a resume row with the word's title
+const ended = (agent: string, at: number, plan: string, steps: string, words: string) => row('end', String(at), SESSION, agent, plan, steps, 'auto', '-', words)
+const resumed = (agent: string, at: number, plan: string, title: string, what = 'resumed', steps = '-') => row('resume', String(at), SESSION, agent, plan, steps, what, '-', title)
+const GONE_PLAN = '20261216-tester-hand-over'
+const NEW_PLAN = '20261217-tester-read-count'
+const AGENT = idOf(1)
+// the whole way of the pane, with the plans that are over and how the app stands
+const paneOf = (rows: string[], how: { now: number; over?: string[]; seen?: LeadSeen | null; behind?: string; say?: (text: string) => string }) => {
+  const now = how.now * 1000
+  const isOver = (plan: string) => (how.over ?? []).includes(plan)
+  const seen = how.seen ?? null
+  const look = facts(how.now, how.say)
+  const settled = leadSettle(leadTemp(leadTrue(leadWorkers(leadRealRows(leadRows(rows.join('\n'), [SESSION]))), { seen, now, own: [SESSION], signals: [] }), { seen }), { stagesOf: look.stagesOf, signals: [], now, isOver })
+  const state = leadUnknown(leadKept(settled, { now, isOver }), { seen, now })
+
+  return { state, view: leadView(state, { ...look, titleOf: plan => (plan === NEW_PLAN ? '읽은 글 세기 — 읽은 것은 읽음' : look.titleOf(plan)), signals: [], behind: how.behind ?? '' }) }
+}
+
+test('lead T77 끝났거나 보관된 계획의 일은, 맡은 에이전트가 끝났으면 사라진다 — 아직 열린 일은 끝내지 못함으로 남는다', () => {
+  const rows = [row('launch', '1797313000', SESSION, AGENT, GONE_PLAN, '7', '계획 보관', '-', 'auto'), ended(AGENT, 1797313246, GONE_PLAN, '7', '보관을 마쳤습니다.')]
+  const late = 1797313246 + 11 * 60
+  // archived: the pane has no step of it any more — once its plan is over there is nothing to give again
+  const gone = paneOf(rows, { now: late, over: [GONE_PLAN] })
+  expect([gone.view.cards, gone.view.done]).toEqual([[], []])
+  // said to be done, with steps the pane still has
+  const six = [row('launch', '1797313000', SESSION, AGENT, SIX_PLAN, '2', '둘째 글', '-', 'auto'), ended(AGENT, 1797313246, SIX_PLAN, '2', '마쳤습니다.')]
+  expect(paneOf(six, { now: late, over: [SIX_PLAN] }).view.cards).toEqual([])
+  // an end nobody wrote down, or one that came after the agent's report: over too
+  const reported = [rows[0] ?? '', row('report', '1797313200', SESSION, AGENT, GONE_PLAN, '7', '-', 'a.svg', '-'), rows[1] ?? '']
+  expect(paneOf(reported, { now: late, over: [GONE_PLAN] }).view.cards).toEqual([])
+  expect(paneOf(rows.slice(0, 1), { now: late, over: [GONE_PLAN], seen: agentsAre() }).view.cards).toEqual([])
+  // given across two plans: one still open keeps it
+  const both = [row('launch', '1797313000', SESSION, AGENT, GONE_PLAN, '-', '두 계획', '-', 'auto'), row('launch', '1797313001', SESSION, AGENT, SIX_PLAN, '-', '두 계획', '-', 'auto'), ended(AGENT, 1797313246, GONE_PLAN, '-', '멈춤')]
+  expect(paneOf(both, { now: late, over: [GONE_PLAN] }).view.cards).toHaveLength(1)
+  expect(paneOf(both, { now: late, over: [GONE_PLAN, SIX_PLAN] }).view.cards).toEqual([])
+
+  // what is really left stays as it was: an open plan's step, a temp work that said it stopped, an agent still at work
+  const cardOf = (one: ReturnType<typeof paneOf>) => one.view.cards.map(card => [card.time, card.foot])
+  expect(cardOf(paneOf(six, { now: late }))).toEqual([['끝내지 못함', '다시 맡겨야 함 · 에이전트의 마지막 말: 마쳤습니다.']])
+  expect(cardOf(paneOf([temp(2, 1797313000, '화면 보기'), ended(idOf(2), 1797313246, TEMP, '-', '화면 조작이 필요해 멈춤')], { now: late }))).toEqual([['1개 끝내지 못함', '에이전트의 마지막 말: 화면 조작이 필요해 멈춤']])
+  expect(cardOf(paneOf(rows.slice(0, 1), { now: late, over: [GONE_PLAN], seen: agentsAre({ id: AGENT, status: 'running' }) }))).toEqual([['15분째', '받은 전달 0개 · 멈춘 적 없음']])
+  // stopped before an act that needs the person's yes: not over, whatever its plan says
+  expect(paneOf([rows[0] ?? '', row('stop', '1797313100', SESSION, AGENT, GONE_PLAN, '7', 'push', '-', '-')], { now: late, over: [GONE_PLAN] }).view.cards).toHaveLength(1)
+})
+
+test('lead T78 이어 시킨 말은 횟수와 글로 보이고, 다시 돈 뒤의 끝도 매번 읽는다', () => {
+  const start = temp(1, 1797313000, '원인 찾기')
+  const first = ended(AGENT, 1797313600, TEMP, '-', '원인을 찾음.')
+  const again = resumed(AGENT, 1797314000, TEMP, '계획대로 만들기')
+  // sent on after its end: at work again, even when the app cannot be asked
+  const going = paneOf([start, first, again], { now: 1797314120 })
+  expect(going.view.cards.map(card => [card.time, card.isBusy, card.link])).toEqual([['1명 하는 중', true, { tone: 'open', text: '이어서 전달 · 2분 전' }]])
+  expect(going.view.cards[0]?.rows.filter(one => one.tag !== null).map(one => [one.tagText, one.name, one.label])).toEqual([['이어서', '계획대로 만들기', '하는 중']])
+  expect(going.view.said).toEqual({ head: '이어 시킨 말 · 2분 전', text: '계획대로 만들기' })
+  expect(going.view.host).toBe('이어서 → 에이전트에게만 넘김 · 임시 계획 · 12-16 (1)')
+
+  // its next end closes that word; an end with no word before it (it woke by itself) is read too
+  const second = ended(AGENT, 1797314600, TEMP, '-', '절반을 만듦.')
+  const third = ended(AGENT, 1797315000, TEMP, '-', '다 만듦.')
+  const worked = leadWorkers(leadRows([start, first, again, second, third].join('\n'), [SESSION])).workers[0]
+  expect([worked?.status, worked?.endNote, worked?.startedAt, worked?.endedAt, worked?.isTaken]).toEqual(['ended', '다 만듦.', 1797313000_000, 1797315000_000, undefined])
+  expect(worked?.forwards).toEqual([{ kind: 'more', at: 1797314000_000, note: '계획대로 만들기', doneAt: 1797314600_000 }])
+  // the host's own word after that is still the host's: it took the result, and the agent's words stay
+  const taken = leadWorkers(leadRows([start, first, again, second, row('end', '1797314600', SESSION, AGENT, TEMP, '-', '-', '-', '결과 받음')].join('\n'), [SESSION])).workers[0]
+  expect([taken?.isTaken, taken?.endNote]).toEqual([true, '절반을 만듦.'])
+  // sent while it runs: one word more, nothing restarted
+  expect(leadWorkers(leadRows([start, resumed(AGENT, 1797313100, TEMP, '하나 더', 'queued')].join('\n'), [SESSION])).workers.map(one => [one.status, one.startedAt, one.forwards.length])).toEqual([['running', 1797313000_000, 1]])
+  // stopped by hand after it was sent on: what it said before is not this round's result
+  expect(paneOf([start, first, again], { now: 1797314120, seen: agentsAre() }).view.cards.map(card => card.time)).toEqual(['1개 끝내지 못함'])
+
+  // a plan's steps: the words stand in its flow, and the box counts them
+  const six = (more: string[]) => paneOf([row('launch', '1797313873', SESSION, AGENT, SIX_PLAN, '1-3', '-', '-', 'auto'), ended(AGENT, 1797314000, SIX_PLAN, '1-3', '하나만 함.'), ...more], { now: 1797314200 }).view.cards[0]
+  expect(six([resumed(AGENT, 1797314100, SIX_PLAN, '나머지도 하기', 'resumed', '1-3')])?.time).toBe('5분째')
+  expect(six([resumed(AGENT, 1797314100, SIX_PLAN, '나머지도 하기', 'resumed', '1-3'), ended(AGENT, 1797314150, SIX_PLAN, '1-3', '둘까지 함.')])?.link.text).toBe('전달 1개 · 모두 끝')
+  // a scope the host had closed and sent on: its box comes back
+  const closed = leadWorkers(leadRows([row('launch', '1797313873', SESSION, AGENT, SIX_PLAN, '1-3', '-', '-', 'auto'), row('close', '1797314000', SESSION, AGENT, SIX_PLAN, '1-3', '-', '-', '-'), resumed(AGENT, 1797314100, SIX_PLAN, '한 번 더', 'resumed', '1-3')].join('\n'), [SESSION]))
+  expect([closed.workers.map(one => [one.status, one.startedAt]), closed.finished]).toEqual([[['running', 1797313873_000]], []])
+  // a row of an agent nobody launched says nothing
+  expect(leadWorkers(leadRows([start, resumed(idOf(9), 1797313100, TEMP, '누구')].join('\n'), [SESSION]))).toEqual(leadWorkers(leadRows(start, [SESSION])))
+})
+
+test('lead T79 넘기는 명령으로 보낸 말은 한 번만 센다', () => {
+  const launch = row('launch', '1797313873', SESSION, AGENT, SIX_PLAN, '1-3', '-', '-', 'auto')
+  const passed = row('forward', '1797313931', SESSION, AGENT, SIX_PLAN, '1-3', 'add', '-', '넷째 글도 만들어 줘.')
+  const sent = resumed(AGENT, 1797313932, SIX_PLAN, '넷째 글 더하기', 'routed', '1-3')
+  const workers = (rows: string[]) => leadWorkers(leadRows(rows.join('\n'), [SESSION])).workers
+  expect(workers([launch, passed, sent])).toEqual(workers([launch, passed]))
+  // after an end it is at work again, and its next end does not close what only a finish row may close
+  const again = workers([launch, ended(AGENT, 1797313900, SIX_PLAN, '1-3', '하나만 함.'), passed, sent])
+  expect(again.map(one => [one.status, one.forwards.map(each => [each.kind, each.doneAt])])).toEqual([['running', [['add', null]]]])
+  expect(workers([launch, passed, sent, ended(AGENT, 1797314000, SIX_PLAN, '1-3', '함.')])[0]?.forwards.map(one => one.doneAt)).toEqual([null])
+})
+
+const FOUR = ['계획 승인', '시험 고치기', '준비만 맡김', '실패 원인 찾기']
+const MADE_ROWS = [
+  temp(1, 1797313000, '거절 원인과 초안'),
+  row('made', '1797313500', SESSION, AGENT, NEW_PLAN, '-', '-', '-', '-'),
+  ended(AGENT, 1797313600, TEMP, '-', '원인을 찾음.'),
+  ...FOUR.flatMap((title, i) => [resumed(AGENT, 1797314000 + i * 1000, TEMP, title), ended(AGENT, 1797314500 + i * 1000, TEMP, '-', `${i + 1}번째를 마침.`)]),
+]
+const MADE_END = 1797317500
+
+test('lead T80 새 계획을 만든 임시 일은 그 계획이 열려 있는 하루 동안 한 줄로 남는다', () => {
+  const HOUR = 3600
+  const done = (rows: string[], hours: number, over: string[] = []) => paneOf(rows, { now: MADE_END + hours * HOUR, over }).view
+  expect(done(MADE_ROWS, 23).cards).toEqual([])
+  expect(done(MADE_ROWS, 23).done).toEqual([{ head: '✓ 거절 원인과 초안 · 끝남 · 1시간 15분 · 전달 4개', text: '새 계획: 읽은 글 세기' }])
+  expect(done(MADE_ROWS, 24).done).toEqual([])
+  expect(done(MADE_ROWS, 25).done).toEqual([])
+  expect(done(MADE_ROWS, 1, [NEW_PLAN]).done).toEqual([])
+  // work that wrote no plan is gone at once, as before
+  expect(done(MADE_ROWS.filter(one => !one.startsWith('made')), 1).done).toEqual([])
+  // nothing was sent: no count of none
+  expect(done(MADE_ROWS.slice(0, 3), 1).done.map(one => one.head)).toEqual(['✓ 거절 원인과 초안 · 끝남 · 10분'])
+  // several works in one temp plan: the line is the one that wrote the plan — its name, its time, its words
+  const two = [...MADE_ROWS, temp(2, 1797313001, '다른 조사'), resumed(idOf(2), 1797313002, TEMP, '더 보기', 'queued'), ended(idOf(2), 1797318000, TEMP, '-', '다 봄.')]
+  expect(done(two, 1).done).toEqual([{ head: '✓ 거절 원인과 초안 · 끝남 · 1시간 15분 · 전달 4개', text: '새 계획: 읽은 글 세기' }])
+})
+
+test('lead T81 뒤에서 도는 명령은 지휘 칸의 맨 위에 보인다', () => {
+  const job = (title: string) => ({ id: title, title, kind: 'command' as const, startedAt: 0, changedAt: 0 })
+  expect(leadBehind({ jobs: [], extra: 0 })).toBe('')
+  expect(leadBehind({ jobs: [job('합치기부터 설치까지')], extra: 0 })).toBe('뒤에서 도는 명령 1개 · 하는 중 · 합치기부터 설치까지')
+  expect(leadBehind({ jobs: [job('전체 시험'), job('빌드')], extra: 1 })).toBe('뒤에서 도는 명령 3개 · 하는 중 · 전체 시험 외 2개')
+
+  const line = leadBehind({ jobs: [job('합치기부터 설치까지')], extra: 0 })
+  for (const rows of [MADE_ROWS, EIGHT]) {
+    const plain = paneOf(rows, { now: MADE_END + 60 }).view
+    const withLine = paneOf(rows, { now: MADE_END + 60, behind: line }).view
+    const drawn = leadSvg(withLine, 560)
+    // the first line of the picture, over everything else; the rest stands lower by that line
+    const texts = [...drawn.source.matchAll(/<text x="[^"]*" y="([^"]*)"[^>]*>([^<]*)</g)].map(found => ({ y: Number(found[1]), text: found[2] }))
+    const top = texts.reduce((least, one) => (one.y < least.y ? one : least))
+    expect(top.text).toBe(line)
+    expect(drawn.height).toBeGreaterThan(leadSvg(plain, 560).height)
+    expect(leadMoves(withLine)).toBe(true)
+    // with none the picture is what it was
+    expect(leadSvg(plain, 560).source).not.toContain('뒤에서 도는 명령')
+  }
+  // a long name takes a second line, and the picture stands lower by it
+  const long = leadBehind({ jobs: [job('고친 커밋을 올리고 합치기부터 이 컴퓨터에 설치하는 것까지 처음부터 다시 실행')], extra: 0 })
+  const tall = leadPlace(paneOf(MADE_ROWS, { now: MADE_END + 60, behind: long }).view, 400)
+  const short = leadPlace(paneOf(MADE_ROWS, { now: MADE_END + 60, behind: '뒤에서 도는 명령 1개' }).view, 400)
+  expect((tall.behind?.h ?? 0) - (short.behind?.h ?? 0)).toBe((tall.done?.y ?? 0) - (short.done?.y ?? 0))
+  expect(tall.behind?.h ?? 0).toBeGreaterThan(short.behind?.h ?? 0)
+  // alone, with no box and nothing over: the line by itself
+  expect(leadSvg(paneOf([], { now: MADE_END, behind: line }).view, 560).source).toContain(line)
+  expect(leadSvg(paneOf([], { now: MADE_END }).view, 560)).toEqual({ source: '', width: 0, height: 0 })
+})
+
+test('lead T82 새 글은 영어와 일본어에도 있다', () => {
+  const ascii = (rows: string[]) => rows.map(one => FOUR.reduce((left, title, i) => left.replace(title, `word ${i}`), one).replace('거절 원인과 초안', 'draft').replace(/\d번째를 마침\.|원인을 찾음\./, 'done'))
+  const job = (title: string) => ({ id: title, title, kind: 'command' as const, startedAt: 0, changedAt: 0 })
+  for (const pack of [PACKS.english, PACKS.japanese]) {
+    const say = toLang(pack ?? null)
+    const views = [
+      paneOf(ascii(MADE_ROWS), { now: MADE_END + 60, say, behind: leadBehind({ jobs: [job('release'), job('build')], extra: 0 }) }).view,
+      paneOf(ascii(MADE_ROWS.slice(0, 3)), { now: MADE_END + 60, say, behind: leadBehind({ jobs: [job('release')], extra: 0 }) }).view,
+      paneOf(ascii(MADE_ROWS.slice(0, 4)), { now: 1797314120, say }).view,
+      paneOf(ascii(MADE_ROWS.slice(0, 4)), { now: 1797314010, say }).view,
+    ]
+    const texts = views.flatMap(view => [view.behind, view.said?.head ?? '', view.host, ...view.cards.flatMap(card => [card.name, card.time, card.link.text, ...card.rows.flatMap(one => [one.name, one.label, one.tagText])]), ...view.done.flatMap(one => [one.head, one.text])])
+    expect(texts.map(text => text.split('읽은 글 세기').join('')).filter(text => /[가-힣]/.test(text))).toEqual([])
+    expect(/[가-힣]/.test(say('뒤의 명령 1개 · 지금 도는 에이전트 없음 · 끝난 일 1개'))).toBe(false)
+  }
 })
