@@ -1530,8 +1530,9 @@ const loadSignals = async ($: Api, cwd: string) => {
 // What the pane reads of the plans now: the plans (one whose steps moved counts as in progress), the step signals
 // matched to them, the sessions seen, the plan this session works on (its own newest signal's), and the plan to
 // show — the person's pick, else the plan being worked on (a pick is let go when the work moves to another plan).
-const viewNow = async ($: Api) => {
-  const parsed = parsePlans((await read($, snapshot)).plans)
+// shot: the project as the caller has just read it; none — as the state holds it.
+const viewNow = async ($: Api, shot?: Snapshot) => {
+  const parsed = parsePlans((shot ?? (await read($, snapshot))).plans)
   const reported = rematchAll(parsed, await read($, signals))
   const plans = withWorkStatus(parsed, reported)
   const seen = await read($, sessionsSeen)
@@ -1545,8 +1546,8 @@ const viewNow = async ($: Api) => {
 }
 
 // The plan on screen (or the one named) with Claude's step signals merged into its marks.
-const planInView = async ($: Api, slug?: string): Promise<Plan | undefined> => {
-  const view = await viewNow($)
+const planInView = async ($: Api, slug?: string, shot?: Snapshot): Promise<Plan | undefined> => {
+  const view = await viewNow($, shot)
   const plan = slug === undefined ? view.plan : pickPlan(view.plans, slug)
 
   return plan && mergeMarks(plan, view.reported)
@@ -1909,8 +1910,8 @@ const nowAnswer = async ($: Api) => {
 // and nothing more is read — then the picture's page and the recorded runs. Where the files' times can be read and
 // none changed, they are not read again. The card's value is written only when what was read differs.
 const reviewFiles = { stamp: '', said: '' }
-const readReview = async ($: Api, project: string) => {
-  const plan = await planInView($)
+const readReview = async ($: Api, project: string, shot?: Snapshot) => {
+  const plan = await planInView($, undefined, shot)
   // none: the plan found without a picture (written only when it differs, so the pane is not drawn again for nothing)
   const sayNone = async (none: string | null) => {
     if ((await read($, reviewNone)) !== none) await update($, reviewNone, () => none)
@@ -2051,8 +2052,9 @@ const refresh = async ($: Api) => {
   const core = installed ?? (project === current.cwd ? current.core : null)
   const gen = lightWrite.gen
   const next = { ...(await readSources($, project, at)), root, core, gearActs: await readGearActs($, core), hasVariants: await hasVariantsScript($, core), hasReview: await hasReviewScript($, core) }
-  await put(await read($, snapshot), () => next, change => update($, snapshot, change))
-  await readReview($, project).catch(() => undefined)
+  // told from what this refresh began with: the value holds every plan's text, and each read of it copies them all
+  await put(current, () => next, change => update($, snapshot, change))
+  await readReview($, project, next).catch(() => undefined)
   // SCV moved to another folder under this session (an update): the row reads that folder's version now.
   if (current.core && core && core !== current.core && project === current.cwd) {
     await readVersionsNow($).catch(() => undefined)
@@ -2067,7 +2069,7 @@ const refresh = async ($: Api) => {
   await loadLeadSeen($)
   await readPlace($, root)
   await checkUsage($, at)
-  const plan = await planInView($)
+  const plan = await planInView($, undefined, next)
   if (plan) {
     const done = countStages(deriveStages(plan).stages).done
     await put(await read($, history), list => recordStepTimes(list, plan.slug, done, at), change => update($, history, change))
