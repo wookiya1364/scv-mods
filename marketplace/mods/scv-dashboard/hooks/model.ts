@@ -52,7 +52,9 @@ const frontmatter = (text: string, key: string) =>
 
 const section = (text: string, names: readonly string[]) => {
   const lines = text.split('\n')
-  const start = lines.findIndex(line => names.some(name => line.trim().toLowerCase() === `## ${name}`.toLowerCase()))
+  const heads = names.map(name => `## ${name}`.toLowerCase())
+  // only a heading line is lower-cased: a plan has hundreds of others, and this runs several times for each plan
+  const start = lines.findIndex(line => line.includes('## ') && heads.includes(line.trim().toLowerCase()))
   if (start < 0) return []
   const end = lines.findIndex((line, i) => i > start && /^## /.test(line))
 
@@ -182,6 +184,97 @@ export const parsePlan = (file: PlanFile): Plan => withRedo({
   history: historyOf(file.planText),
 })
 
+// The plans parsed last, one per folder: parsing is most of what a refresh and a drawing cost, and a plan's text
+// seldom changes between two of them. A file that reads the same, to the letter, gives the very plan it gave before.
+const parsedPlans = new Map<string, { file: PlanFile; plan: Plan }>()
+const PARSED_KEEP = 400
+const isSameFile = (a: PlanFile, b: PlanFile) =>
+  a === b ||
+  (a.planText === b.planText && a.testsText === b.testsText && (a.isArchived === true) === (b.isArchived === true) && (a.archivedAt ?? '') === (b.archivedAt ?? '') && a.createdAt === b.createdAt)
+
+export const parsePlanOnce = (file: PlanFile): Plan => {
+  const kept = parsedPlans.get(file.slug)
+  if (kept && isSameFile(kept.file, file)) return kept.plan
+  const plan = parsePlan(file)
+  if (parsedPlans.size >= PARSED_KEEP) parsedPlans.clear()
+  parsedPlans.set(file.slug, { file, plan })
+
+  return plan
+}
+
+// What tells that a plan folder's files stand as they stood when read last: the time and size of the files the pane
+// reads, as its listing gives them. null — read them: no time is given, the folder has no plan, or a file was written
+// less than two seconds ago (a disk that keeps whole seconds could hold a second write under the same time).
+const PLAN_FILES = ['PLAN.md', 'TESTS.md', 'ARCHIVED_AT.md']
+const STAMP_SETTLE_MS = 2000
+
+export const planStamp = (entries: readonly { name: string; size?: number; mtimeMs?: number }[], now: number): string | null => {
+  const files = PLAN_FILES.map(name => entries.find(entry => entry.name === name))
+  if (!files[0]) return null
+  if (files.some(file => file && (!file.mtimeMs || file.size === undefined || now - file.mtimeMs < STAMP_SETTLE_MS))) return null
+
+  return files.map(file => (file ? `${file.mtimeMs}:${file.size}` : '-')).join('|')
+}
+
+// Whether two values say the same: plain data, compared part by part; a part that is absent and one that is
+// undefined are the same. What the pane's state holds already is not written again (each write draws the pane anew).
+export const sameValue = (a: unknown, b: unknown): boolean => {
+  if (Object.is(a, b)) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null || Array.isArray(a) !== Array.isArray(b)) return false
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((one, i) => sameValue(one, b[i]))
+  const [left, right] = [a as Record<string, unknown>, b as Record<string, unknown>]
+
+  return Object.keys(left).every(key => sameValue(left[key], right[key])) && Object.keys(right).every(key => key in left || right[key] === undefined)
+}
+
+// Whether the timer starts a refresh now: not while the one before it runs — unless that one has run so long that it
+// is taken as stuck. startedAt: when the running one started, null when none runs.
+export const PASS_STUCK_MS = 30_000
+export const isPassDue = (startedAt: number | null, now: number): boolean => startedAt === null || now - startedAt >= PASS_STUCK_MS
+
+// ── whether the pane was drawn ──────────────────────────────────────────────
+
+// The pane's drawings so far: asked for, finished, failed, and what the last failure was.
+export type DrawFailure = { kind: 'throw' | 'timeout'; message?: string }
+export type PaneDraws = { asked: number; done: number; failed: number; failure: DrawFailure | null }
+
+// What came of asking for the pane: from the counts before and after. 'waiting' — neither drawn nor failed yet.
+export type DrawOutcome = 'unplaced' | 'drawn' | 'failed' | 'waiting' | 'unasked'
+export const drawOutcome = (input: { isPlaced: boolean; before: PaneDraws; after: PaneDraws }): DrawOutcome => {
+  const { isPlaced, before, after } = input
+  if (!isPlaced) return 'unplaced'
+  if (after.failed > before.failed) return 'failed'
+  if (after.done > before.done) return 'drawn'
+
+  return after.asked > before.asked ? 'waiting' : 'unasked'
+}
+
+// A failure in one short line, with no folder of this computer in it.
+const FAILURE_ROOM = 120
+export const failureLine = (failure: DrawFailure | null): string => {
+  if (failure?.kind === 'timeout') return '그리는 데 너무 오래 걸림'
+  const text = (failure?.message ?? '').split('\n')[0]?.replace(/(?:file:\/\/)?(?:~|[A-Za-z]:)?(?:[/\\]+[^\s/\\:'"`]+){2,}/g, '…').trim() ?? ''
+
+  return text ? `오류: ${text.length > FAILURE_ROOM ? `${text.slice(0, FAILURE_ROOM - 1)}…` : text}` : '이유를 알 수 없음'
+}
+
+// What the command answers after it asked for the pane: 'is open' only when the pane was drawn. Else what went wrong
+// and what to do. Each line is one the pane's word table carries.
+export const openAnswer = (outcome: DrawOutcome, facts: { failure: DrawFailure | null; reason?: string | undefined }): { head: string; lines: string[] } => {
+  switch (outcome) {
+    case 'drawn':
+      return { head: 'SCV dashboard is open.', lines: [] }
+    case 'unplaced':
+      return { head: `SCV dashboard is not drawn here${facts.reason ? ` (${facts.reason})` : ''}.`, lines: [] }
+    case 'failed':
+      return { head: 'SCV dashboard could not be drawn.', lines: [failureLine(facts.failure), "창의 '다시 그리기'를 눌러 보세요"] }
+    case 'waiting':
+      return { head: 'SCV dashboard is still being drawn.', lines: ['3초 안에 다 그리지 못함', '잠시 뒤에도 창이 비어 있으면 /scv-dashboard 를 다시 치세요'] }
+    case 'unasked':
+      return { head: 'SCV dashboard has a place but is not drawn yet.', lines: ['앱이 아직 그림을 받아 가지 않음', '창이 비어 있으면 창을 닫고 /scv-dashboard 를 다시 치세요'] }
+  }
+}
+
 // When each plan was approved, from the project's decision list (scv/INDEX.tsv: kind · key · file · offset · length ·
 // time · title, tab-separated): the time of the first `[adopted] <plan title>` row of each title.
 export const createdTimes = (indexText: string | null | undefined): Map<string, string> => {
@@ -293,7 +386,7 @@ export const lineageText = (row: LineageRow) =>
 // Plans by status; archived ones the most recently archived first (a plan with no record date last), then by name.
 export const parsePlans = (files: readonly PlanFile[]): Plan[] =>
   files
-    .map(parsePlan)
+    .map(parsePlanOnce)
     .sort((a, b) => rank(a.status) - rank(b.status) || b.archivedAt.localeCompare(a.archivedAt) || b.slug.localeCompare(a.slug))
 
 // The date an archive record (ARCHIVED_AT.md) gives in its archived_at line; '' when it has none.

@@ -230,6 +230,8 @@ const engine = (
   if (!isClockMocked) {
     on('clock.now', () => ({ value: clock.at }))
     on('clock.every', () => ({ value: undefined }))
+    // the command looks a few times whether the pane was drawn: no wait here
+    on('clock.sleep', () => ({ value: undefined }))
   }
   const dir = (name: string) => ({ name, kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false })
   on('fs.list', (_, e) => ({

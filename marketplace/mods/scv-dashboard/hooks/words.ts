@@ -5,6 +5,17 @@
 // A text that is not here is drawn as written — add its line here when a new text is added to the pane.
 
 export const WORDS: Readonly<Record<string, readonly [english: string, japanese: string]>> = {
+  // ── whether the pane was drawn ──
+  '대시보드를 그리지 못함': ['Could not draw the dashboard', 'ダッシュボードを描けず'],
+  '그리는 데 너무 오래 걸림': ['Drawing took too long', '描くのに時間がかかりすぎた'],
+  '오류: {0}': ['Error: {0}', 'エラー: {0}'],
+  '이유를 알 수 없음': ['The reason is not known', '理由は不明'],
+  '다시 그리기': ['Draw again', 'もう一度描く'],
+  "창의 '다시 그리기'를 눌러 보세요": ["Press 'Draw again' in the pane", 'パネルの「もう一度描く」を押してください'],
+  '3초 안에 다 그리지 못함': ['Not finished within 3 seconds', '3秒以内に描き終わらず'],
+  '잠시 뒤에도 창이 비어 있으면 /scv-dashboard 를 다시 치세요': ['If the pane is still empty after a while, type /scv-dashboard again', 'しばらくしても空なら /scv-dashboard をもう一度入力してください'],
+  '앱이 아직 그림을 받아 가지 않음': ['The app has not taken the drawing yet', 'アプリがまだ描画を受け取っていない'],
+  '창이 비어 있으면 창을 닫고 /scv-dashboard 를 다시 치세요': ['If the pane is empty, close it and type /scv-dashboard again', 'パネルが空なら閉じて /scv-dashboard をもう一度入力してください'],
   // ── the top card: where the session works, how full it is ──
   폴더: ['Folder', 'フォルダ'],
   브랜치: ['Branch', 'ブランチ'],
