@@ -341,7 +341,7 @@ declare module 'claude-code' {
       reviewNone: string | null
       hostReviewNone: string | null
       hostReview: { mark: string; svg: string; steps: { label: string; ok: boolean; cmd: string; nodes: string[]; out: string }[]; labels: Record<string, string> } | null
-      folds: { limits: boolean; switch: boolean; gears: boolean; review: boolean; plan: boolean; agents: boolean; gallery: boolean; words: boolean; more: boolean }
+      folds: { limits: boolean; switch: boolean; gears: boolean; review: boolean; plan: boolean; lead: boolean; agents: boolean; gallery: boolean; words: boolean; more: boolean }
       galleryFail: string | null
       galleryOpenFail: string | null
       galleryOpenTool: boolean
