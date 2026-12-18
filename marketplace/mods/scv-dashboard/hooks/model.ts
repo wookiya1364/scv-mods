@@ -4596,6 +4596,20 @@ export const hasEnded = (job: Job, facts: EndFacts): boolean =>
 // The board without the jobs known to have ended: what the conversation after a clear is told of.
 export const stillRunning = (board: JobBoard, facts: EndFacts): JobBoard => ({ jobs: board.jobs.filter(job => !hasEnded(job, facts)), extra: board.extra })
 
+// The jobs a turn's stop shows to be over: the engine's list of work in flight, given with the stop, does not name
+// them, and they started before the stop. This is how a job ends whose end notice never reached the mod (two
+// notices that arrive together: the first has no turn of its own). A stop that gave no list says nothing. A job
+// whose id the mod made up (the engine told it none), a terminal tab's command and a job started at or after the
+// stop are not judged here.
+export const jobsEndedByFlight = (board: JobBoard, tasks: unknown, at: number): { board: JobBoard; ended: Job[] } => {
+  if (!Array.isArray(tasks)) return { board, ended: [] }
+  const named = new Set(tasks.flatMap(task => (typeof task?.id === 'string' ? [task.id as string] : [])))
+  const isOver = (job: Job) => job.kind !== 'terminal' && !/^(bash|watch)-\d+$/.test(job.id) && job.startedAt < at && !named.has(job.id)
+  const ended = board.jobs.filter(isOver)
+
+  return ended.length === 0 ? { board, ended } : { board: { jobs: board.jobs.filter(job => !isOver(job)), extra: board.extra }, ended }
+}
+
 // The work the turns left running, a line each for a conversation that knows nothing of it: what kind it is, its
 // name, the file its output goes to when it has one, and for a subagent the id its end notice names.
 export const jobLines = (board: JobBoard): string[] => [
