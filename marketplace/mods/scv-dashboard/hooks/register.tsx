@@ -400,6 +400,7 @@ import {
   TALK_STORED,
   agentJobs,
   flightOf,
+  jobsEndedByFlight,
   tabsOf,
   stillRunning,
   paneSections,
@@ -3871,6 +3872,12 @@ export const register: Register = on => {
   on('classic.Stop', async ($, e, next) => {
     const at = await $.clock.now()
     flightRun.seen = flightOf(flightRun.seen, e.background_tasks, at)
+    // A job the list no longer names has ended, whether or not its end notice reached this mod.
+    const over = jobsEndedByFlight(await read($, jobs), e.background_tasks, at)
+    if (over.ended.length > 0) {
+      await update($, jobs, board => jobsEndedByFlight(board, e.background_tasks, at).board)
+      for (const job of over.ended) await update($, doneLog, list => applyDone(list, doneLine(job, 'done', at)))
+    }
 
     return next(e)
   })

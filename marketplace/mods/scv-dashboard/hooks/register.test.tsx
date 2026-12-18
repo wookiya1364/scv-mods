@@ -16897,3 +16897,66 @@ test('lead T33 영어를 고르면 에이전트 그림 칸의 글에 한글이 �
   expect(texts.map(text => own.reduce((left, one) => left.split(one).join(''), text)).filter(text => /[가-힣]/.test(text))).toEqual([])
   expect(texts).toContain('Host session')
 })
+
+// ── 끝 알림이 붙어 와도 · 안 와도, 엔진의 "도는 일 목록"으로 끝난 명령이 목록에서 빠진다 ──────────────────
+import { jobsEndedByFlight } from './model'
+
+test('flight-end T1 목록에 없는 명령은 끝났다 — 방금 시작한 것 · 목록을 못 받은 때 · 이름을 모르는 것은 그대로', () => {
+  const board = { jobs: [job({ id: 'a', title: 'A', startedAt: 100 }), job({ id: 'b', title: 'B', startedAt: 100 }), job({ id: 'n', title: '막 시작', startedAt: 500 }), job({ id: 'bash-9', title: '이름 모름', startedAt: 100 }), job({ id: 'tab:c1', title: '탭', kind: 'terminal', startedAt: 100 })], extra: 0 }
+  const got = jobsEndedByFlight(board, [{ id: 'b', type: 'shell' }], 500)
+  expect(got.ended.map(one => one.id)).toEqual(['a'])
+  expect(got.board.jobs.map(one => one.id)).toEqual(['b', 'n', 'bash-9', 'tab:c1'])
+  expect(jobsEndedByFlight(board, undefined, 500).ended).toEqual([])
+  expect(jobsEndedByFlight(board, 'x', 500).board).toEqual(board)
+})
+
+const fixedStop = async ($: Engine, tasks?: unknown[]) => {
+  await turnEnd($, 'answer', 1_000)
+
+  return stop($, tasks)
+}
+
+test('flight-end T2 붙어 온 앞 알림이 turnId 없이 와도 다음 턴 끝에서 그 명령이 빠진다', async ($, on) => {
+  const env = nowEngine(on)
+  on('classic.Stop', () => ({}) as never)
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  await startTwo($)
+  await $.prompt.submit({ text: NOTICE('bg1', 'completed', 'x (exit code 0)'), wait: false, origin: { kind: 'task-notification' } } as never)
+  env.clock.at += 10_000
+  await $.turn.start({ text: NOTICE('bg2', 'completed', 'y (exit code 0)'), turnId: 't1' })
+  await fixedStop($, [])
+  const drawn = await drawnText($)
+  expect(drawn).toContain('시험 서버 5175 다시 빌드 끝')
+  expect(drawn).not.toContain('뒤에서 도는 일을 기다리는 중')
+})
+
+test('flight-end T3 끝 알림이 아예 오지 않아도 목록에 없으면 빠진다 — 도는 것은 남는다', async ($, on) => {
+  const env = nowEngine(on)
+  on('classic.Stop', () => ({}) as never)
+  await startTwo($)
+  env.clock.at += 10_000
+  await fixedStop($, [{ id: 'bg2', type: 'shell', status: 'running', description: 'b' }])
+  const drawn = await drawnText($)
+  expect(drawn).toContain('시험 서버 5175 다시 빌드 끝')
+  expect(drawn).not.toContain('메달 기준 그림 찾기 끝')
+  expect(drawn).toContain('메달 기준 그림 찾기')
+})
+
+test('flight-end T4 목록을 못 받은 턴 끝은 아무것도 빼지 않는다', async ($, on) => {
+  const env = nowEngine(on)
+  on('classic.Stop', () => ({}) as never)
+  await startTwo($)
+  env.clock.at += 10_000
+  await fixedStop($)
+  const drawn = await drawnText($)
+  expect(drawn).not.toContain('시험 서버 5175 다시 빌드 끝')
+  expect(drawn).not.toContain('메달 기준 그림 찾기 끝')
+})
+
+const startTwo = async ($: Engine) => {
+  await start($)
+  await spoken($, '돌려')
+  await $.tool.call({ tool: 'Bash', command: 'a', description: '시험 서버 5175 다시 빌드', run_in_background: true } as never)
+  await $.tool.call({ tool: 'Bash', command: 'b', description: '메달 기준 그림 찾기', run_in_background: true } as never)
+  await turnEnd($, 'answer', 5_000)
+}
