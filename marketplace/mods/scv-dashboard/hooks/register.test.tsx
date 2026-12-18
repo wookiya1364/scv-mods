@@ -16956,6 +16956,57 @@ test('flight-end T4 목록을 못 받은 턴 끝은 아무것도 빼지 않는�
   expect(drawn).not.toContain('메달 기준 그림 찾기 끝')
 })
 
+// The case seen in a real session: two subagents sent behind, their turn ends never reached the mod, and the card said
+// "서브에이전트 2개 일하는 중" for fourteen hours. The engine's two lists tell the stop they are over.
+const twoBehind = async ($: Engine, on: On, listed: { ids: readonly string[] | null }) => {
+  const env = nowEngine(on)
+  on('classic.Stop', () => ({}) as never)
+  on('agent.list', () => {
+    if (listed.ids === null) throw new Error('no list')
+
+    return { value: listed.ids.map(id => ({ id, description: id, type: 'general-purpose', status: 'running' })) } as never
+  })
+  await start($)
+  await spoken($, '둘 돌려')
+  await spawnBehind($, '문서 고치기')
+  await spawnBehind($, '시험 정리')
+  await turnEnd($, 'answer', 5_000)
+
+  return env
+}
+
+test('agents-end T3 끝 사건을 놓친 서브에이전트 둘은 메인 턴이 멈출 때 두 목록에 없으면 끝으로 닫힌다', async ($, on) => {
+  const listed = { ids: ['ag-문서 고치기', 'ag-시험 정리'] as readonly string[] | null }
+  const env = await twoBehind($, on, listed)
+  env.clock.at += 10_000
+  // both still in flight: nothing changes
+  await stop($, [{ id: 'ag-문서 고치기', type: 'subagent', status: 'running' }, { id: 'ag-시험 정리', type: 'subagent', status: 'running' }])
+  expect(await drawnText($)).toContain('서브에이전트 2개 일하는 중')
+  // they finish; no subagent turn end comes. The next stop: the engine's list is empty and its agent list names one
+  listed.ids = ['ag-시험 정리']
+  env.clock.at += 60_000
+  await fixedStop($, [])
+  expect(await drawnText($)).toContain('서브에이전트 1개 일하는 중')
+  // one more stop: the agent list names neither — the card no longer says anyone is at work
+  listed.ids = []
+  env.clock.at += 60_000
+  await fixedStop($, [])
+  const drawn = await drawnText($)
+  expect(drawn).not.toContain('일하는 중')
+  expect(drawn).toContain('서브에이전트 일 끝')
+})
+
+test('agents-end T4 엔진 목록이 없거나 에이전트 목록을 못 읽은 멈춤은 에이전트를 닫지 않는다', async ($, on) => {
+  const listed = { ids: null as readonly string[] | null }
+  const env = await twoBehind($, on, listed)
+  env.clock.at += 10_000
+  await fixedStop($, [])
+  expect(await drawnText($)).toContain('서브에이전트 2개 일하는 중')
+  listed.ids = []
+  await fixedStop($)
+  expect(await drawnText($)).toContain('서브에이전트 2개 일하는 중')
+})
+
 const startTwo = async ($: Engine) => {
   await start($)
   await spoken($, '돌려')

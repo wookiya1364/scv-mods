@@ -4620,6 +4620,20 @@ export const jobsEndedByTabs = (board: JobBoard, tabs: readonly TabSeen[]): { bo
   return ended.length === 0 ? { board, ended } : { board: { jobs: board.jobs.filter(job => !isOver(job)), extra: board.extra }, ended }
 }
 
+// The subagents a turn's stop shows to be over: still at work in the card, started before the stop, and named neither
+// in the engine's list of work in flight given with the stop nor in the engine's own agent list (`listed`: the ids
+// it lists, null when it could not be asked). This is how an agent ends whose turn end never reached the mod — the
+// card said "at work" for hours. A stop that gave no list and an agent list that could not be read say nothing; an
+// agent that ended or waits between turns is left as it is. The ones over end as done, at the stop.
+export const agentsEndedByFlight = (agents: readonly AgentState[], tasks: unknown, listed: readonly string[] | null, at: number): { agents: readonly AgentState[]; ended: AgentState[] } => {
+  if (!Array.isArray(tasks) || listed === null) return { agents, ended: [] }
+  const named = new Set([...tasks.flatMap(task => (typeof task?.id === 'string' ? [task.id as string] : [])), ...listed])
+  const isOver = (agent: AgentState) => !agent.outcome && agent.id !== '' && (agent.startedAt ?? agent.at) < at && !named.has(agent.id)
+  const ended = agents.filter(isOver)
+
+  return ended.length === 0 ? { agents, ended } : { agents: agents.map(agent => (isOver(agent) ? { ...agent, outcome: 'done' as const, endedAt: at, tool: '', target: '' } : agent)), ended }
+}
+
 // The work the turns left running, a line each for a conversation that knows nothing of it: what kind it is, its
 // name, the file its output goes to when it has one, and for a subagent the id its end notice names.
 export const jobLines = (board: JobBoard): string[] => [
