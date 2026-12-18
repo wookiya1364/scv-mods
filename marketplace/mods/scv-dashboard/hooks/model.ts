@@ -4610,6 +4610,16 @@ export const jobsEndedByFlight = (board: JobBoard, tasks: unknown, at: number): 
   return ended.length === 0 ? { board, ended } : { board: { jobs: board.jobs.filter(job => !isOver(job)), extra: board.extra }, ended }
 }
 
+// The jobs a turn's stop shows to be over by the terminal's tab list: a terminal tab's command whose tab is listed with
+// no command running in it. A tab still running, a tab the list does not name, no list at all, and every job that is
+// not a terminal tab's command stay as they are.
+export const jobsEndedByTabs = (board: JobBoard, tabs: readonly TabSeen[]): { board: JobBoard; ended: Job[] } => {
+  const isOver = (job: Job) => hasEnded(job, { flight: null, tabs }) && job.kind === 'terminal'
+  const ended = board.jobs.filter(isOver)
+
+  return ended.length === 0 ? { board, ended } : { board: { jobs: board.jobs.filter(job => !isOver(job)), extra: board.extra }, ended }
+}
+
 // The work the turns left running, a line each for a conversation that knows nothing of it: what kind it is, its
 // name, the file its output goes to when it has one, and for a subagent the id its end notice names.
 export const jobLines = (board: JobBoard): string[] => [
