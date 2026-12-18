@@ -401,6 +401,7 @@ import {
   agentJobs,
   flightOf,
   jobsEndedByFlight,
+  jobsEndedByTabs,
   tabsOf,
   stillRunning,
   paneSections,
@@ -3848,7 +3849,6 @@ export const register: Register = on => {
       const count = plan ? countStages(deriveStages(plan).stages) : undefined
       await alert($, buildAlertText(['끝났어요', formatDuration(e.durationMs), plan && count ? `${plan.title} ${count.done}/${count.total}` : null]))
     }
-    await readTabs($).catch(() => undefined)
     // Where compaction stands is read anew once a turn (behind this hook's answer): the person may have changed it.
     void readCompact($).catch(() => undefined)
     // The turn is over: a conversation grown past the mark is made light now, apart from this hook's answer.
@@ -3877,6 +3877,13 @@ export const register: Register = on => {
     if (over.ended.length > 0) {
       await update($, jobs, board => jobsEndedByFlight(board, e.background_tasks, at).board)
       for (const job of over.ended) await update($, doneLog, list => applyDone(list, doneLine(job, 'done', at)))
+    }
+    // A terminal tab's command is not in the engine's list: the terminal's own tab list tells when it has stopped.
+    await readTabs($).catch(() => undefined)
+    const tabsOver = jobsEndedByTabs(await read($, jobs), tabsRun.seen)
+    if (tabsOver.ended.length > 0) {
+      await update($, jobs, board => jobsEndedByTabs(board, tabsRun.seen).board)
+      for (const job of tabsOver.ended) await update($, doneLog, list => applyDone(list, doneLine(job, 'done', at)))
     }
 
     return next(e)

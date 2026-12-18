@@ -5966,7 +5966,8 @@ test('clear T11 비우기 전에 끝난 일은 첫 글에서 빠지고 도는 �
   // finished' (its end notice never came); the tabs are still there. The mod's own looks at the tabs are not the
   // step's work: the turn's own calls are (the tab commands in a row count once, then Bash)
   const drawn = await drawnText($, ROWS)
-  expect(drawn).toContain('뒤에서 도는 일 3')
+  // the three tabs listed with no command running are off the list at that stop too (a tab's command is not in the engine's list)
+  expect(drawn).not.toContain('뒤에서 도는 일 3')
   expect(drawn).toContain('전체 시험 끝')
   expect(drawn).toContain('▸ 도구 호출 2건')
   // the model's own call of the tab list is judged as ever
