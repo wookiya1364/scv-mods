@@ -5962,10 +5962,12 @@ test('clear T11 비우기 전에 끝난 일은 첫 글에서 빠지고 도는 �
   expect(lines[0]?.startsWith('[SCV 뒤에서 도는 일]')).toBe(true)
   expect(lines.slice(1)).toEqual([`- 하위 작업: ${SUB} — 알림의 task-id ag-${SUB}`])
   expect(kit.list.asked).toBe(2)
-  // the pane's own list is as it was (only what the new conversation is told changed), and the mod's own looks
-  // at the tabs are not the step's work: the turn's own calls are (the tab commands in a row count once, then Bash)
+  // the pane's own list: the command the engine's list stopped naming at the evening stop is off it and in 'recently
+  // finished' (its end notice never came); the tabs are still there. The mod's own looks at the tabs are not the
+  // step's work: the turn's own calls are (the tab commands in a row count once, then Bash)
   const drawn = await drawnText($, ROWS)
-  expect(drawn).toContain('뒤에서 도는 일 4')
+  expect(drawn).toContain('뒤에서 도는 일 3')
+  expect(drawn).toContain('전체 시험 끝')
   expect(drawn).toContain('▸ 도구 호출 2건')
   // the model's own call of the tab list is judged as ever
   expect((await $.tool.check({ tool: TABS_TOOL, input: {} } as never)).decision).toBe('ask')
