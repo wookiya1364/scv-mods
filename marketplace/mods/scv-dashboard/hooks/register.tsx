@@ -402,6 +402,7 @@ import {
   flightOf,
   jobsEndedByFlight,
   jobsEndedByTabs,
+  agentsEndedByFlight,
   tabsOf,
   stillRunning,
   paneSections,
@@ -1878,6 +1879,15 @@ const sayAgent = async ($: Api, kind: 'start' | 'end', line: string, at: number)
     if (count > 0) void sayOf($).then(say => $.ui.toast(say(agentBatchToast(kind, count)))).catch(() => undefined)
   })
   lane.cancel = () => timer?.cancel?.()
+}
+
+// The ids of the subagents the engine lists now; null when it cannot be asked.
+const agentIds = async ($: Api): Promise<string[] | null> => {
+  try {
+    return (await $.agent.list()).map(one => one.id)
+  } catch {
+    return null
+  }
 }
 
 // Where the engine says a subagent's loop stands; undefined where it lists none (or cannot be asked).
@@ -3884,6 +3894,12 @@ export const register: Register = on => {
     if (tabsOver.ended.length > 0) {
       await update($, jobs, board => jobsEndedByTabs(board, tabsRun.seen).board)
       for (const job of tabsOver.ended) await update($, doneLog, list => applyDone(list, doneLine(job, 'done', at)))
+    }
+    // A subagent whose turn end never came: neither the engine's list nor its agent list names it any more.
+    if (agentsAtWork(await read($, agents)).length > 0) {
+      const listed = await agentIds($)
+      const team = agentsEndedByFlight(await read($, agents), e.background_tasks, listed, at)
+      if (team.ended.length > 0) await update($, agents, was => [...agentsEndedByFlight(was, e.background_tasks, listed, at).agents])
     }
 
     return next(e)
