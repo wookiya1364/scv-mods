@@ -169,6 +169,7 @@ import {
   planLineage,
   lineageText,
   leadArchived,
+  leadBehind,
   leadKept,
   leadPlanOver,
   leadPlanSlug,
@@ -477,6 +478,8 @@ import {
 import type { StepBoxStep } from './model'
 import { APPLIED_LINE, LIVE_IMPORT_KEY, LIVE_ON_NOTE, applyOutcome, importPlan, isLiveRoot, liveArgv, liveRow, liveStoreDir, parseLive, storeFileOf } from './model'
 import type { LiveState } from './model'
+import { drawOutcome, failureLine, isPassDue, openAnswer, planStamp, sameValue } from './model'
+import type { PaneDraws } from './model'
 import { LEAD_COLOR, leadMoves, leadRows, leadSettle, leadSvg, leadView, leadWire, leadWorkers } from './model'
 import type { AskMode, BranchNow, ClearKept, CompactState, Talk, Visual, Gallery, GalleryItem, GalleryOpened, GalleryPublished, GalleryRow, GalleryShelf, GalleryWire, ReviewMode, ReviewData, ReviewWire, FoldFacts, FoldId, Folds, VersionWire, ConfirmStop, Flight, FlowEnd, FlowScene, GearRunRow, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
 
@@ -487,6 +490,11 @@ const REFRESH_MS = 3000
 // Each send is a row in the viewer's app (the app draws one per delivery from another computer, consumed or not).
 const MIRROR_GAP_MS = 10_000
 const MIRROR_MISSES = 3
+
+// Writes a value of the pane's state only when the change gives another one: each write draws the pane again, and a
+// refresh reads mostly what it read three seconds before. (The atom stays named at the read and at the write: the
+// engine lists a module's values from its source.)
+const put = async <T,>(was: T, change: (value: T) => T, write: (change: (value: T) => T) => Promise<T>): Promise<T> => (sameValue(was, change(was)) ? was : write(change))
 
 const snapshot = atom({ plugin: 'scv-dashboard', key: 'snapshot' } as const, { plans: [], cwd: '', root: '' } as Snapshot)
 const chosen = atom({ plugin: 'scv-dashboard', key: 'chosen' } as const, null as string | null)
@@ -507,8 +515,8 @@ const leadLedger = atom({ plugin: 'scv-dashboard', key: 'lead-ledger' } as const
 const leadArchivedPlans = atom({ plugin: 'scv-dashboard', key: 'lead-archived' } as const, [] as string[])
 // what the app says is at work now: it tells a box at work from one at rest
 const leadSeenNow = atom({ plugin: 'scv-dashboard', key: 'lead-seen' } as const, null as LeadSeen | null)
-const setLeadSeen = ($: Api, next: LeadSeen | null) => update($, leadSeenNow, was => (JSON.stringify(was) === JSON.stringify(next) ? was : next))
-const setLeadArchived = ($: Api, names: string[]) => update($, leadArchivedPlans, was => (was.join('\n') === names.join('\n') ? was : names))
+const setLeadSeen = async ($: Api, next: LeadSeen | null) => put(await read($, leadSeenNow), () => next, change => update($, leadSeenNow, change))
+const setLeadArchived = async ($: Api, names: string[]) => put(await read($, leadArchivedPlans), () => names, change => update($, leadArchivedPlans, change))
 // Only the ledger's end is kept: the rows of the workers at work now are its newest ones.
 const LEAD_LEDGER_KEEP = 65_536
 const knownRead = { at: 0, list: [] as KnownSession[] }
@@ -756,7 +764,7 @@ const readShelf = async ($: Api, key: string): Promise<GalleryShelf> => parseShe
 // What the card draws of a shelf, put before the pane when it differs from what the pane shows.
 const showShelf = async ($: Api, shelf: GalleryShelf) => {
   const next = galleryWire(shelf)
-  await update($, gallery, was => (JSON.stringify(was) === JSON.stringify(next) ? was : next))
+  await put(await read($, gallery), () => next, change => update($, gallery, change))
 }
 
 // The project's galleries as the store holds them now, put before the pane (another session of the project may
@@ -1264,15 +1272,35 @@ const boxPictureText = async ($: Api, full: string, size: number) => {
   return typeof text === 'string' ? text : null
 }
 
+// The plan folders read last, by path: a folder whose files have the time and size they had (planStamp) is not read
+// again. What is kept is of one listed folder at a time, so a plan that is gone (or another project) leaves nothing.
+const plansRead = new Map<string, Map<string, { stamp: string; file: PlanFile }>>()
+
 const readPlans = async ($: Api, dir: string, isArchived: boolean, times: ReadonlyMap<string, string>): Promise<PlanFile[]> => {
   const entries = await $.fs.list(dir).catch(() => [])
   const plans: PlanFile[] = []
+  const at = await $.clock.now()
+  const was = plansRead.get(dir)
+  const seen = new Map<string, { stamp: string; file: PlanFile }>()
+  if (plansRead.size > 3) plansRead.clear()
+  plansRead.set(dir, seen)
   for (const entry of entries.filter(one => one.kind === 'dir')) {
+    // the listing comes before the reads: a file written in between has a newer time at the next refresh
+    const stamp = planStamp(await $.fs.list(`${dir}/${entry.name}`).catch(() => []), at)
+    const kept = was?.get(entry.name)
+    if (kept && stamp !== null && kept.stamp === stamp) {
+      const file = { ...kept.file, createdAt: createdAtOf(kept.file.planText, entry.name, times) }
+      seen.set(entry.name, { stamp, file })
+      plans.push(file)
+      continue
+    }
     const planText = await readText($, `${dir}/${entry.name}/PLAN.md`)
     if (!planText) continue
     const testsText = (await readText($, `${dir}/${entry.name}/TESTS.md`)) ?? ''
     const archivedAt = isArchived ? archivedAtOf(await readText($, `${dir}/${entry.name}/ARCHIVED_AT.md`)) : ''
-    plans.push({ slug: entry.name, planText, testsText, isArchived, ...(archivedAt ? { archivedAt } : {}), createdAt: createdAtOf(planText, entry.name, times) })
+    const file = { slug: entry.name, planText, testsText, isArchived, ...(archivedAt ? { archivedAt } : {}), createdAt: createdAtOf(planText, entry.name, times) }
+    if (stamp !== null) seen.set(entry.name, { stamp, file })
+    plans.push(file)
   }
 
   return plans
@@ -1493,17 +1521,18 @@ const functionsKey = (cwd: string) => `functions:${cwd}`
 
 const loadSignals = async ($: Api, cwd: string) => {
   const kept = await $.store.get(signalsKey(cwd)).catch(() => undefined)
-  if (Array.isArray(kept)) await update($, signals, () => kept as StepSignal[])
+  if (Array.isArray(kept)) await put(await read($, signals), () => kept as StepSignal[], change => update($, signals, change))
   const functions = await $.store.get(functionsKey(cwd)).catch(() => undefined)
-  if (functions && typeof functions === 'object' && !Array.isArray(functions)) await update($, stepFunctions, () => functions as Record<string, StepFunctions>)
+  if (functions && typeof functions === 'object' && !Array.isArray(functions)) await put(await read($, stepFunctions), () => functions as Record<string, StepFunctions>, change => update($, stepFunctions, change))
   await seeSessions($)
 }
 
 // What the pane reads of the plans now: the plans (one whose steps moved counts as in progress), the step signals
 // matched to them, the sessions seen, the plan this session works on (its own newest signal's), and the plan to
 // show — the person's pick, else the plan being worked on (a pick is let go when the work moves to another plan).
-const viewNow = async ($: Api) => {
-  const parsed = parsePlans((await read($, snapshot)).plans)
+// shot: the project as the caller has just read it; none — as the state holds it.
+const viewNow = async ($: Api, shot?: Snapshot) => {
+  const parsed = parsePlans((shot ?? (await read($, snapshot))).plans)
   const reported = rematchAll(parsed, await read($, signals))
   const plans = withWorkStatus(parsed, reported)
   const seen = await read($, sessionsSeen)
@@ -1517,8 +1546,8 @@ const viewNow = async ($: Api) => {
 }
 
 // The plan on screen (or the one named) with Claude's step signals merged into its marks.
-const planInView = async ($: Api, slug?: string): Promise<Plan | undefined> => {
-  const view = await viewNow($)
+const planInView = async ($: Api, slug?: string, shot?: Snapshot): Promise<Plan | undefined> => {
+  const view = await viewNow($, shot)
   const plan = slug === undefined ? view.plan : pickPlan(view.plans, slug)
 
   return plan && mergeMarks(plan, view.reported)
@@ -1549,7 +1578,7 @@ const readBranch = async ($: Api, root: string): Promise<BranchNow | null> => {
 const readPlace = async ($: Api, root: string) => {
   const home = (await read($, place)).home ?? (await $.env.get('HOME').catch(() => undefined)) ?? null
   const branch = await readBranch($, root)
-  await update($, place, () => ({ home, branch }))
+  await put(await read($, place), () => ({ home, branch }), change => update($, place, change))
 }
 
 // A press on the branch line: the local branches are listed to pick from; a second press folds the list.
@@ -1657,11 +1686,11 @@ const readVersionsNow = async ($: Api) => {
   const core = (await read($, snapshot)).core
   const scvNow = core ? manifestVersion(await readText($, `${core}/.claude-plugin/plugin.json`)) : null
   const panelNow = manifestVersion(await readText($, `${$.plugin.root}/.claude-plugin/plugin.json`))
-  await update($, versions, was => ({
+  await put(await read($, versions), was => ({
     scv: { now: scvNow, latest: was.scv.now === scvNow ? was.scv.latest : null },
     panel: { now: panelNow, latest: was.panel.now === panelNow ? was.panel.latest : null },
     checkedAt: was.checkedAt,
-  }))
+  }), change => update($, versions, change))
 }
 
 // The newest released versions: SCV's from its update engine's diagnosis, the pane's from its release tags. Only in
@@ -1881,8 +1910,8 @@ const nowAnswer = async ($: Api) => {
 // and nothing more is read — then the picture's page and the recorded runs. Where the files' times can be read and
 // none changed, they are not read again. The card's value is written only when what was read differs.
 const reviewFiles = { stamp: '', said: '' }
-const readReview = async ($: Api, project: string) => {
-  const plan = await planInView($)
+const readReview = async ($: Api, project: string, shot?: Snapshot) => {
+  const plan = await planInView($, undefined, shot)
   // none: the plan found without a picture (written only when it differs, so the pane is not drawn again for nothing)
   const sayNone = async (none: string | null) => {
     if ((await read($, reviewNone)) !== none) await update($, reviewNone, () => none)
@@ -1954,7 +1983,7 @@ const setFold = async ($: Api, id: FoldId, isFolded?: boolean): Promise<Folds> =
 const loadLead = async ($: Api, cwd: string) => {
   const whole = String(await $.fs.read(`${cwd ? `${cwd}/` : ''}scv/journal/.lead-ledger`).catch(() => ''))
   const text = whole.length > LEAD_LEDGER_KEEP ? whole.slice(whole.indexOf('\n', whole.length - LEAD_LEDGER_KEEP) + 1) : whole
-  await update($, leadLedger, was => (was === text ? was : text))
+  await put(await read($, leadLedger), was => (was === text ? was : text), change => update($, leadLedger, change))
   const archive = text === '' ? [] : await $.fs.list(`${cwd ? `${cwd}/` : ''}scv/archive`).catch(() => [])
   await setLeadArchived($, leadArchived(text, archive.filter(one => one.kind === 'dir').map(one => one.name)))
 }
@@ -1974,6 +2003,23 @@ const loadLeadSeen = async ($: Api) => {
     ...(one.parentId || one.spawnedBy ? { isChild: true } : {}),
   })
   await setLeadSeen($, Array.isArray(agents) ? { agents: agents.map(seen), sessions } : null)
+}
+
+// The refresh the timer started and that has not ended: the timer starts no other beside it (isPassDue). A refresh
+// after a person's press is not held back by it.
+const timedPass = { running: null as { startedAt: number } | null }
+const startTimedPass = async ($: Api) => {
+  const pass = { startedAt: await $.clock.now() }
+  if (!isPassDue(timedPass.running?.startedAt ?? null, pass.startedAt)) return
+  timedPass.running = pass
+  await refresh($)
+    .then(() => readJobTails($))
+    .then(() => flushRuns($))
+    .finally(() => {
+      if (timedPass.running === pass) timedPass.running = null
+    })
+  // a send to a viewer may take long and has its own queue: the next refresh does not wait for it
+  await pushMirror($)
 }
 
 const refresh = async ($: Api) => {
@@ -2006,8 +2052,9 @@ const refresh = async ($: Api) => {
   const core = installed ?? (project === current.cwd ? current.core : null)
   const gen = lightWrite.gen
   const next = { ...(await readSources($, project, at)), root, core, gearActs: await readGearActs($, core), hasVariants: await hasVariantsScript($, core), hasReview: await hasReviewScript($, core) }
-  await update($, snapshot, () => next)
-  await readReview($, project).catch(() => undefined)
+  // told from what this refresh began with: the value holds every plan's text, and each read of it copies them all
+  await put(current, () => next, change => update($, snapshot, change))
+  await readReview($, project, next).catch(() => undefined)
   // SCV moved to another folder under this session (an update): the row reads that folder's version now.
   if (current.core && core && core !== current.core && project === current.cwd) {
     await readVersionsNow($).catch(() => undefined)
@@ -2022,10 +2069,10 @@ const refresh = async ($: Api) => {
   await loadLeadSeen($)
   await readPlace($, root)
   await checkUsage($, at)
-  const plan = await planInView($)
+  const plan = await planInView($, undefined, next)
   if (plan) {
     const done = countStages(deriveStages(plan).stages).done
-    await update($, history, list => recordStepTimes(list, plan.slug, done, at))
+    await put(await read($, history), list => recordStepTimes(list, plan.slug, done, at), change => update($, history, change))
   }
 }
 
@@ -2039,10 +2086,10 @@ const offsetAt = (at: number) => -new Date(at).getTimezoneOffset()
 const checkUsage = async ($: Api, at: number) => {
   const usage = await $.session.usage().catch(() => undefined)
   const windows: UsageLimit[] = (usage?.rateLimits ?? []).map(limit => ({ kind: limit.kind, percentUsed: limit.percentUsed, ...(limit.resetsAt ? { resetsAt: limit.resetsAt } : {}) }))
-  await update($, limits, () => windows)
-  await update($, contextFill, () => (typeof usage?.context?.percent === 'number' ? usage.context.percent : null))
+  await put(await read($, limits), () => windows, change => update($, limits, change))
+  await put(await read($, contextFill), () => (typeof usage?.context?.percent === 'number' ? usage.context.percent : null), change => update($, contextFill, change))
   const size = typeof usage?.context?.tokens === 'number' && typeof usage.context.window === 'number' ? { tokens: usage.context.tokens, window: usage.context.window } : null
-  await update($, contextSize, was => (was?.tokens === size?.tokens && was?.window === size?.window ? was : size))
+  await put(await read($, contextSize), was => (was?.tokens === size?.tokens && was?.window === size?.window ? was : size), change => update($, contextSize, change))
   if (!windows.some(limit => limit.percentUsed >= 90)) return
   const kept = await $.store.get('usageAlerted').catch(() => undefined)
   const due = usageAlerts(windows, Array.isArray(kept) ? (kept as string[]) : [], offsetAt(at))
@@ -2083,7 +2130,7 @@ const packKeyOf = (shot: Pick<Snapshot, 'cwd' | 'settingsText'>) => {
 const syncLangPack = async ($: Api, shot: Snapshot) => {
   const own = packKeyOf(shot)
   const text = own ? await readText($, `${shot.cwd ? `${shot.cwd}/` : ''}${packFile(own.lang)}`) : null
-  await update($, langPack, one => (one.key === (own?.key ?? '') && one.text === text ? one : { key: own?.key ?? '', text }))
+  await put(await read($, langPack), one => (one.key === (own?.key ?? '') && one.text === text ? one : { key: own?.key ?? '', text }), change => update($, langPack, change))
 }
 
 // The step that says a drawn text in the project's language. A viewer draws its working session's language, with
@@ -2552,6 +2599,29 @@ const isOwnCall = (origin: { plugin: string }) => origin.plugin === 'scv-dashboa
 
 const openPane = ($: Api) => $.ui.open({ id: PANE, title: TITLE })
 
+// The pane's drawings, counted where they are made. Kept here and not in the state: a drawing may write no state.
+const paneDraws: PaneDraws = { asked: 0, done: 0, failed: 0, failure: null }
+
+// Opens the pane and has it drawn anew. An open that finds the pane open only writes its title: a screen that lost
+// its picture (the app loaded its window again) would keep an empty pane.
+const redrawPane = async ($: Api) => {
+  const before = { ...paneDraws }
+  const opened = await openPane($)
+  $.ui.invalidate('ui.render')
+
+  return { before, opened }
+}
+
+// Waits until the pane asked for is drawn or has failed, a short while at most, and says which it was.
+const DRAW_WAIT_MS = 3000
+const DRAW_LOOK_MS = 100
+const seeDrawn = async ($: Api, before: PaneDraws, isPlaced: boolean) => {
+  const now = () => drawOutcome({ isPlaced, before, after: paneDraws })
+  for (let waited = 0; waited < DRAW_WAIT_MS && (now() === 'waiting' || now() === 'unasked'); waited += DRAW_LOOK_MS) await $.clock.sleep(DRAW_LOOK_MS)
+
+  return now()
+}
+
 // Where other sessions reach this one, read from the session files Claude Code keeps for each running session.
 const sessionFiles = async ($: Api) =>
   (
@@ -2577,7 +2647,7 @@ const seeSessions = async ($: Api) => {
     knownRead.list = knownSessions(await sessionFiles($))
   }
   const next: SessionsSeen = { own, known: knownRead.list }
-  await update($, sessionsSeen, was => (JSON.stringify(was) === JSON.stringify(next) ? was : next))
+  await put(await read($, sessionsSeen), was => (JSON.stringify(was) === JSON.stringify(next) ? was : next), change => update($, sessionsSeen, change))
 }
 
 // The working session's state a viewer session draws from; the viewer's own choices and clock stay its own.
@@ -2943,12 +3013,15 @@ const askMirror = async ($: Api, host: string, isFresh = false) => {
 // Sent from a Remote Control viewer, the answer is the only part that reaches it, so it says how to see the pane there.
 // A closed pane stays closed until one of these two commands opens it.
 const openByCommand = async ($: Api) => {
-  const { isPlaced } = await openPane($)
+  const { before, opened } = await redrawPane($)
+  const outcome = await seeDrawn($, before, opened.isPlaced)
+  const { head, lines } = openAnswer(outcome, { failure: paneDraws.failure, reason: opened.isPlaced ? undefined : opened.reason })
+  const say = await sayOf($)
   const own = await ownAddress($)
   const reach = own.isRemote ? '' : ' (Remote Control이 꺼져 있어 이 컴퓨터 안에서만 닿습니다)'
 
   return {
-    text: `SCV dashboard ${isPlaced ? 'is open' : 'is not drawn here'}. 이 세션을 다른 기기 앱에서 보려면, 그 기기에서 연 다른 세션에서: /scv-mirror ${own.address}${reach}`,
+    text: `${[head, ...lines.map(line => `${say(line)}.`)].join(' ')} 이 세션을 다른 기기 앱에서 보려면, 그 기기에서 연 다른 세션에서: /scv-mirror ${own.address}${reach}`,
   }
 }
 
@@ -3537,7 +3610,7 @@ export const register: Register = on => {
     void startCompact($).catch(() => undefined)
     $.clock.every(VERSION_CHECK_MS, () => void checkLatest($).catch(() => undefined))
     $.clock.every(REFRESH_MS, () => {
-      void refresh($).then(() => readJobTails($)).then(() => flushRuns($)).then(() => pushMirror($)).catch(() => undefined)
+      void startTimedPass($).catch(() => undefined)
       void rereadVersions($).catch(() => undefined)
       void settleReloadNote($).catch(() => undefined)
       void syncGallery($).catch(() => undefined)
@@ -3677,10 +3750,10 @@ export const register: Register = on => {
     return { text: `거울 요청을 보냈습니다 → ${asked}. 상태가 오면 SCV 칸이 그 세션을 보여 줍니다.${reach}` }
   })
 
-  // A Remote Control app joins after session.start, so the pane is opened again for it.
+  // A screen that joins after session.start has no picture of the pane yet: it is opened again and drawn anew.
   on('session.attach', async ($, e, next) => {
     const attached = await next(e)
-    if (e.surface !== 'mobile') await openPane($).catch(() => undefined)
+    if (e.surface !== 'mobile') await redrawPane($).catch(() => undefined)
 
     return attached
   })
@@ -4092,7 +4165,7 @@ export const register: Register = on => {
       await update($, live, value => ({ ...value, tool: { name: e.tool, target: describeTool(e.tool, input), startedAt: at }, ...(leavesWork ? { background: true } : {}) }))
       const before = await read($, tasks)
       const listed = applyTaskEvent(before, e.tool, input, at)
-      await update($, tasks, () => listed)
+      await put(await read($, tasks), () => listed, change => update($, tasks, change))
       listRun.tool = listToolOf(e.tool) ?? listRun.tool
       listRun.isWrapped = (e.tool as string) === WRAP_TOOL || (listRun.isWrapped && listToolOf(e.tool) === null)
       for (const subject of newlyDone(before, listed)) await update($, doneLog, list => applyDone(list, { at, text: `${subject} 끝`, isOk: true }))
@@ -4163,12 +4236,13 @@ export const register: Register = on => {
         cardGate.resolve = null
       }
       // allowed and run, or refused: either way the prompt is gone
-      await update($, permit, value => (value?.tool === e.tool ? null : value))
+      await put(await read($, permit), value => (value?.tool === e.tool ? null : value), change => update($, permit, change))
       if (isMain) await update($, live, value => (value.tool?.startedAt === at ? { ...value, tool: null } : value))
     }
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    paneDraws.asked += 1
     const say = await sayOf($)
     const elements = sayElements($.ui.resolve(e), say)
     const { Box, Text, Button } = elements
@@ -4429,14 +4503,18 @@ export const register: Register = on => {
           stagesOf: leadStagesOf,
           signals: reported,
           now: at,
+          isOver: isLeadPlanOver,
         }),
         { now: at, isOver: isLeadPlanOver },
       ),
       { seen: leadAppSays, now: at },
     )
+    // the commands this session left running stand over the picture — only where a lead ledger names this session
+    const leadBehindLine = leadRowsNow.length > 0 ? leadBehind(board) : ''
     const leadLook =
-      Svg && (leadState.workers.length > 0 || leadState.finished.length > 0 || (leadState.unknown ?? []).length > 0)
+      Svg && (leadBehindLine !== '' || leadState.workers.length > 0 || leadState.finished.length > 0 || (leadState.unknown ?? []).length > 0)
         ? leadView(leadState, {
+            behind: leadBehindLine,
             now: at,
             titleOf: slug => titleOf(plans, slug),
             stagesOf: leadStagesOf,
@@ -4450,6 +4528,7 @@ export const register: Register = on => {
     const leadGoing = leadAtWork(leadState)
     const isLeadQuiet = leadState.workers.length > 0 && leadGoing.agents + leadGoing.sessions === 0
     const leadCounts = [
+      leadBehindLine !== '' ? `뒤의 명령 ${board.jobs.length + board.extra}개` : '',
       isLeadQuiet ? '지금 도는 에이전트 없음' : '',
       leadGoing.agents > 0 ? `에이전트 ${leadGoing.agents}명` : '',
       leadGoing.sessions > 0 ? `전용 세션 ${leadGoing.sessions}개` : '',
@@ -6281,7 +6360,7 @@ export const register: Register = on => {
     foldFacts.stepsDone = count.done
     foldFacts.stepsTotal = count.total
 
-    return (
+    const drawing = (
       <Box flexDirection="column">
         {mirrorLine}
         {order[0] === 'card' ? turnCardEl : null}
@@ -6678,6 +6757,23 @@ export const register: Register = on => {
           '',
           'more-toggle',
         )}
+      </Box>
+    )
+    paneDraws.done += 1
+
+    return drawing
+  }).catch(($, e, next) => {
+    // The drawing threw, gave what cannot be drawn, or ran out of time: without this the engine draws an empty pane.
+    // Nothing is read here — what failed may be a read — so the words are in the language drawn last.
+    paneDraws.failed += 1
+    paneDraws.failure = { kind: next.error.kind, ...(next.error.message ? { message: next.error.message } : {}) }
+    const { Box, Text, Button } = sayElements($.ui.resolve(e), langSaid.say)
+
+    return (
+      <Box flexDirection="column" borderStyle="round" borderColor={STATE_COLOR.blocked} paddingX={1}>
+        <Text bold color={STATE_COLOR.blocked}>대시보드를 그리지 못함</Text>
+        <Text>{failureLine(paneDraws.failure)}</Text>
+        <Button key="pane-draw-again" label="다시 그리기" onPress={() => $.ui.invalidate('ui.render')} />
       </Box>
     )
   })

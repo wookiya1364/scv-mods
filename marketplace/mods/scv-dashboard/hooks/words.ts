@@ -5,6 +5,17 @@
 // A text that is not here is drawn as written — add its line here when a new text is added to the pane.
 
 export const WORDS: Readonly<Record<string, readonly [english: string, japanese: string]>> = {
+  // ── whether the pane was drawn ──
+  '대시보드를 그리지 못함': ['Could not draw the dashboard', 'ダッシュボードを描けず'],
+  '그리는 데 너무 오래 걸림': ['Drawing took too long', '描くのに時間がかかりすぎた'],
+  '오류: {0}': ['Error: {0}', 'エラー: {0}'],
+  '이유를 알 수 없음': ['The reason is not known', '理由は不明'],
+  '다시 그리기': ['Draw again', 'もう一度描く'],
+  "창의 '다시 그리기'를 눌러 보세요": ["Press 'Draw again' in the pane", 'パネルの「もう一度描く」を押してください'],
+  '3초 안에 다 그리지 못함': ['Not finished within 3 seconds', '3秒以内に描き終わらず'],
+  '잠시 뒤에도 창이 비어 있으면 /scv-dashboard 를 다시 치세요': ['If the pane is still empty after a while, type /scv-dashboard again', 'しばらくしても空なら /scv-dashboard をもう一度入力してください'],
+  '앱이 아직 그림을 받아 가지 않음': ['The app has not taken the drawing yet', 'アプリがまだ描画を受け取っていない'],
+  '창이 비어 있으면 창을 닫고 /scv-dashboard 를 다시 치세요': ['If the pane is empty, close it and type /scv-dashboard again', 'パネルが空なら閉じて /scv-dashboard をもう一度入力してください'],
   // ── the top card: where the session works, how full it is ──
   폴더: ['Folder', 'フォルダ'],
   브랜치: ['Branch', 'ブランチ'],
@@ -795,6 +806,14 @@ export const WORDS: Readonly<Record<string, readonly [english: string, japanese:
   '추가 전달': ['Add passed', '追加を渡した'],
   '변경 전달': ['Change passed', '変更を渡した'],
   '삭제 전달': ['Delete passed', '削除を渡した'],
+  이어서: ['More', '続き'],
+  '이어서 전달': ['More passed', '続きを渡した'],
+  '이어 시킨 말': ['Sent on to the agent', '続けて頼んだ言葉'],
+  '전달 {#0}개': ['{0} passed', '渡した {0}件'],
+  '뒤에서 도는 명령 {#0}개': ['{0} commands running in the background', '裏で動くコマンド {0}件'],
+  '뒤의 명령 {#0}개': ['{0} background commands', '裏のコマンド {0}件'],
+  '{#0}분': ['{0}m', '{0}分'],
+  '✓ {0} · 끝남 · {1}': ['✓ {0} · done · {1}', '✓ {0} · 完了 · {1}'],
   '전달 {#0}개 · 모두 끝': ['{0} passed · all done', '渡した {0}件 · すべて完了'],
   '전달 0개 · 안 멈춤': ['0 passed · never stopped', '渡した 0件 · 止まらず'],
   '받은 전달 0개 · 멈춘 적 없음': ['0 received · never stopped', '受け取り 0件 · 止まったことなし'],
@@ -816,6 +835,7 @@ export const WORDS: Readonly<Record<string, readonly [english: string, japanese:
   '✓ {0}단계 · {1} 걸림': ['✓ {0} steps · took {1}', '✓ {0}ステップ · {1}かかった'],
   '✓ {0}단계': ['✓ {0} steps', '✓ {0}ステップ'],
   '✓ {0} · {1} 걸림': ['✓ {0} · took {1}', '✓ {0} · {1}かかった'],
+  '{0} 외 {#1}개': ['{0} and {1} more', '{0} ほか{1}件'],
   '{0} 외 {#1}단계': ['{0} and {1} more steps', '{0} ほか{1}ステップ'],
   '지금 하는 중 (깜빡임)': ['doing now (blinks)', 'いま作業中 (点滅)'],
   '호스트가 넘긴 말': ['passed by the host', 'ホストが渡した言葉'],
