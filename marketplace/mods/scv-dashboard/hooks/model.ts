@@ -7163,6 +7163,9 @@ export type LeadWorker = {
   told?: string
   plans?: string[]
   made?: string[]
+  // the plan and the code did not match when the agent ended (the ledger's unmatched row): 'unmatched' — they differ
+  // after the turn-backs; 'unknown' — the check could not compare
+  mismatch?: 'unmatched' | 'unknown'
   endedAt?: number
   isTaken?: boolean | undefined
   isBlocked?: boolean
@@ -7323,6 +7326,7 @@ export const leadWorkers = (rows: readonly LeadRow[]): LeadState =>
         return open < 0 ? state : put({ ...worker, forwards: worker.forwards.map((one, i) => (i === open ? { ...one, doneAt: row.at } : one)) })
       }
       if (row.kind === 'made') return row.plan === '' || (worker.made ?? []).includes(row.plan) ? state : put({ ...worker, made: [...(worker.made ?? []), row.plan] })
+      if (row.kind === 'unmatched') return put({ ...worker, mismatch: row.what === 'unknown' ? 'unknown' : 'unmatched' })
       if (row.kind === 'report') return put({ ...worker, status: 'reported' })
       if (row.kind === 'stop') return put({ ...worker, status: 'stopped' })
       if (row.kind === 'end' && worker.status === 'reported') return put({ ...worker, endedAt: row.at, forwards: passedBy })
@@ -7743,8 +7747,11 @@ export const leadArchived = (text: string, archived: readonly string[]): string[
 export type LeadLink = { tone: 'open' | 'past' | 'none'; text: string }
 // isTask: a work of a temp plan — its words start at the box's edge (it has no number), and once over it is grey with
 // only its state word in colour, so the works going on stand out.
-export type LeadCard = { name: string; time: string; scope: string; isBusy: boolean; link: LeadLink; rows: (LeadFlowRow & { label: string; tagText: string; isTask?: boolean })[]; foot: string }
-export type LeadTwoLines = { head: string; text: string }
+export type LeadCard = { name: string; time: string; scope: string; isBusy: boolean; link: LeadLink; rows: (LeadFlowRow & { label: string; tagText: string; isTask?: boolean; warn?: 'bad' | 'ask' })[]; foot: string; fold?: LeadFold }
+// What a box says of its finished lines folded into one: head — the green line ('▸ 끝난 일 21개'), sub — under it, the
+// one that ended newest.
+export type LeadFold = { head: string; sub: string; count: number }
+export type LeadTwoLines ={ head: string; text: string }
 // behind: the line over the whole picture — the commands the host left running (leadBehind); '' when there is none.
 export type LeadView = { behind: string; said: LeadTwoLines | null; hostTitle: string; host: string; cards: LeadCard[]; doneTitle: string; done: LeadTwoLines[]; legend: readonly string[] }
 
@@ -7753,6 +7760,9 @@ export const LEAD_STATE: Record<LeadFlowState, string> = { done: '끝', review: 
 // How a work of a temp plan stands, in words.
 const LEAD_TASK_WORD: Record<LeadTask['state'], string> = { running: '하는 중', starting: '시작을 기다림', waiting: '뒤에서 돌린 일을 기다림', stopped: '멈춤 · 허가를 기다림', short: '끝내지 못함', done: '끝' }
 export const LEAD_LEGEND: readonly string[] = ['지금 하는 중 (깜빡임)', '호스트가 넘긴 말', '끝남', '대기 · 잠시 내려놓음']
+// the two more colours of a plan-record check, in the legend only while a box shows one: red — the plan and the code do not
+// match; light red — the check could not compare
+export const LEAD_LEGEND_WARN: readonly string[] = ['안 맞음 (코드와 다름)', '확인 못 함']
 
 // A plan's short name: its title up to the ' — ', or — for a plan the pane does not have — its folder name without
 // the date and the author.
@@ -7786,7 +7796,7 @@ export const leadBehind = (board: JobBoard): string => {
 // pane's language (the Korean text as it is by default).
 export const leadView = (
   state: LeadState,
-  facts: { now: number; titleOf: (plan: string) => string; stagesOf: (plan: string) => readonly Stage[]; signals: readonly StepSignal[]; behind?: string; say?: (text: string) => string },
+  facts: { now: number; titleOf: (plan: string) => string; stagesOf: (plan: string) => readonly Stage[]; signals: readonly StepSignal[]; behind?: string; say?: (text: string) => string; doneLine?: 'folded' | 'open' },
 ): LeadView => {
   // every text is put together in Korean and said once, whole: the language table reads a whole text and its parts
   const say = facts.say ?? ((text: string) => text)
@@ -7806,7 +7816,26 @@ export const leadView = (
   const last = state.workers
     .flatMap(worker => worker.forwards.map(one => ({ worker, one })))
     .reduce<{ worker: LeadWorker; one: LeadForward } | null>((latest, next) => (latest === null || next.one.at >= latest.one.at ? next : latest), null)
-  const madeRows = (worker: LeadWorker) => (worker.made ?? []).map(plan => ({ tag: null, step: null, name: say(`새 계획 만듦 · ${leadShort(facts.titleOf(plan))}`), state: 'done' as const, label: '', tagText: '' }))
+  // an auto plan (slug '<day>-auto-<agent>') was written by the check, not by a person: it says so
+  const madeRows = (worker: LeadWorker) => [
+    ...(worker.made ?? []).map(plan => ({ tag: null, step: null, name: say(/^\d+-auto-/.test(plan) ? `자동 계획 만듦 · ${leadShort(facts.titleOf(plan))}` : `새 계획 만듦 · ${leadShort(facts.titleOf(plan))}`), state: 'done' as const, label: '', tagText: '' })),
+    ...(worker.mismatch ? [{ tag: null, step: null, name: say(worker.mismatch === 'unknown' ? '확인 못 함 · 코드와 견주지 못함' : '안 맞음 · 계획 기록과 코드가 다름'), state: 'waiting' as const, label: '', tagText: '', warn: worker.mismatch === 'unknown' ? ('ask' as const) : ('bad' as const) }] : []),
+  ]
+  // doneLine: the lines that are over stand as one green line at the foot of the box — 'folded': they leave the box,
+  // and the newest that ended is named under the line; 'open': they stay, and the line only tells how many (a press on
+  // it folds them again). The lines that still want a look (at work, waiting, stopped, a check that did not match)
+  // stay either way. last: the one that ended newest (else the last of them). Nothing over: no line. No doneLine: the
+  // box is drawn as it was.
+  const doneLined = <Row extends { state: string; name: string }>(rows: Row[], last?: string): { rows: Row[]; fold?: LeadFold } => {
+    const over = rows.filter(row => row.state === 'done')
+    if (facts.doneLine === undefined || over.length === 0) return { rows }
+    const isOpen = facts.doneLine === 'open'
+
+    return {
+      rows: isOpen ? rows : rows.filter(row => row.state !== 'done'),
+      fold: { count: over.length, head: say(`${isOpen ? '▾' : '▸'} 끝난 일 ${over.length}개`), sub: isOpen ? '' : say(`방금 끝남: ${last ?? over[over.length - 1]?.name ?? ''}`) },
+    }
+  }
   const linkOf = (worker: LeadWorker): LeadLink => {
     const open = worker.forwards.filter(one => one.doneAt === null)
     const newest = open[open.length - 1]
@@ -7823,14 +7852,21 @@ export const leadView = (
     const lone = short.length === 1 ? short[0] : undefined
     const rowOf = (one: LeadTask) => ({ tag: null, step: null, name: one.name, state: one.state === 'running' ? ('doing' as const) : one.state === 'done' ? ('done' as const) : ('waiting' as const), label: say(LEAD_TASK_WORD[one.state]), tagText: '', isTask: true })
 
+    const newest = tasks.filter(one => one.state === 'done').reduce<LeadTask | null>((best, one) => (best === null || one.endedAt >= best.endedAt ? one : best), null)
+    const listed = doneLined(
+      [...[...tasks].sort((a, b) => rankOf(a) - rankOf(b) || a.startedAt - b.startedAt).map(rowOf), ...leadFlow({ ...worker, steps: '' }, [], []).map(row => ({ ...row, label: say(LEAD_STATE[row.state]), tagText: row.tag ? say(LEAD_TAG[row.tag]) : '' }))],
+      newest?.name,
+    )
+
     return {
       name: say(planOf(worker)),
       time: going > 0 ? say(`${going}명 하는 중`) : short.length > 0 && worker.status === 'ended' ? say(`${short.length}개 끝내지 못함`) : say(LEAD_TASK_WORD[worker.status === 'waiting' || worker.status === 'starting' ? worker.status : 'stopped']),
       scope: say(`계획 없이 맡긴 일 ${tasks.length}개`),
       isBusy: going > 0,
       link: linkOf(worker),
-      rows: [...[...tasks].sort((a, b) => rankOf(a) - rankOf(b) || a.startedAt - b.startedAt).map(rowOf), ...leadFlow({ ...worker, steps: '' }, [], []).map(row => ({ ...row, label: say(LEAD_STATE[row.state]), tagText: row.tag ? say(LEAD_TAG[row.tag]) : '' })), ...madeRows(worker)],
+      rows: [...listed.rows, ...madeRows(worker)],
       foot: lone ? (lone.endNote ? say(`에이전트의 마지막 말: ${lone.endNote}`) : say('끝 보고 없이 끝남')) : '',
+      ...(listed.fold ? { fold: listed.fold } : {}),
     }
   }
   const planCards = state.workers.map((worker): LeadCard => {
@@ -7838,6 +7874,7 @@ export const leadView = (
     const minutes = leadMinutes(facts.now - worker.startedAt)
     // its agent said its result a moment ago: not "not finished" until the host has had time to read it
     const isUnread = isLeadUnread(worker) && facts.now - (worker.endedAt ?? 0) < LEAD_READ_MS
+    const listed = doneLined((hasSteps(worker.steps) ? leadFlow(worker, facts.stagesOf(worker.plan), facts.signals) : leadLoose(worker, facts.titleOf)).map(row => ({ ...row, label: say(LEAD_STATE[row.state]), tagText: row.tag ? say(LEAD_TAG[row.tag]) : '' })))
 
     return {
       name: say(nameOf(worker)),
@@ -7870,7 +7907,7 @@ export const leadView = (
       isBusy: worker.status === 'running',
       link: linkOf(worker),
       rows: [
-        ...(hasSteps(worker.steps) ? leadFlow(worker, facts.stagesOf(worker.plan), facts.signals) : leadLoose(worker, facts.titleOf)).map(row => ({ ...row, label: say(LEAD_STATE[row.state]), tagText: row.tag ? say(LEAD_TAG[row.tag]) : '' })),
+        ...listed.rows,
         // a plan it wrote: the writing is over, the plan is not — so the line carries no state word
         ...madeRows(worker),
       ],
@@ -7880,6 +7917,7 @@ export const leadView = (
           : worker.forwards.length === 0 && (worker.status === 'running' || worker.status === 'reported')
             ? say('받은 전달 0개 · 멈춘 적 없음')
             : '',
+      ...(listed.fold ? { fold: listed.fold } : {}),
     }
   })
   // agents at work that no row names: a box of their own, with what each was told when the app says it
@@ -7959,12 +7997,12 @@ export const leadView = (
     cards,
     doneTitle: say('아직 안 끝난 계획의 끝난 일'),
     done,
-    legend: LEAD_LEGEND.map(say),
+    legend: (cards.some(card => card.rows.some(row => row.warn)) ? [...LEAD_LEGEND, ...LEAD_LEGEND_WARN] : LEAD_LEGEND).map(say),
   }
 }
 
 // The picture's colours: passed work, the step in hand, what is over, what waits.
-export const LEAD_COLOR = { passed: '#7F77DD', doing: '#EF9F27', done: '#639922', waiting: '#888780' } as const
+export const LEAD_COLOR = { passed: '#7F77DD', doing: '#EF9F27', done: '#639922', waiting: '#888780', bad: '#E24B4A' } as const
 const LEAD_CH = 7.8
 const LEAD_SMALL_CH = 6.6
 const LEAD_ROW_PX = 24
@@ -8023,7 +8061,7 @@ const leadNameX = (row: { tag: LeadKind | null; isTask?: boolean } | undefined):
 // A worker's box at a width: every row's sentence as its lines and where the row stands, the lines under the steps
 // (one, or two when it says why an agent ended — its last words can be long), and how high the box is. A sentence too
 // long for its line takes a second one, so what the work is stays readable.
-const leadCardLines = (card: LeadCard, cardW: number): { rows: { at: number; lines: string[] }[]; rowsHigh: number; foot: string[]; high: number } => {
+const leadCardLines = (card: LeadCard, cardW: number): { rows: { at: number; lines: string[] }[]; rowsHigh: number; foot: string[]; foldAt: number; high: number } => {
   const rows = card.rows.reduce<{ at: number; lines: string[] }[]>((list, row) => {
     const last = list[list.length - 1]
     const room = cardW - leadNameX(row) - 16 - Math.ceil(columnsOf(row.label) * LEAD_SMALL_CH) - 10
@@ -8033,7 +8071,11 @@ const leadCardLines = (card: LeadCard, cardW: number): { rows: { at: number; lin
   const rowsHigh = rows.reduce((sum, one) => sum + leadRowHigh(one.lines) + LEAD_ROW_GAP, 0)
   const foot = card.foot ? leadLines(card.foot, cardW - 24, LEAD_SMALL_CH) : []
 
-  return { rows, rowsHigh, foot, high: 52 + rowsHigh + (foot.length > 0 ? 20 + (foot.length - 1) * LEAD_FOOT_PX : 0) + 8 }
+  // the folded line stands at the foot of the box, under the foot lines: a green line and, under it, the newest one over
+  const footHigh = foot.length > 0 ? 20 + (foot.length - 1) * LEAD_FOOT_PX : 0
+  const foldHigh = card.fold ? LEAD_ROW_PX + (card.fold.sub !== '' ? LEAD_FOOT_PX : 0) + 2 : 0
+
+  return { rows, rowsHigh, foot, foldAt: rowsHigh + footHigh, high: 52 + rowsHigh + footHigh + foldHigh + 8 }
 }
 
 // The lane of a worker's way down the left edge, in a picture one box wide.
@@ -8158,7 +8200,7 @@ export const leadPlace = (view: LeadView, width: number): LeadPlace => {
   const perLine = view.legend.every(one => columnsOf(one) * LEAD_SMALL_CH <= W / 4 - 22) ? 4 : 2
   const legend = count > 0 ? { y: end + 8, perLine } as const : null
 
-  return { width: W, height: Math.ceil(legend ? legend.y + (perLine === 4 ? 24 : 44) : end), columns, behind, said, host, cards, done, legend }
+  return { width: W, height: Math.ceil(legend ? legend.y + 4 + Math.ceil(view.legend.length / perLine) * 20 : end), columns, behind, said, host, cards, done, legend }
 }
 
 // The lead picture as picture text, and its size. From the top: the commands the host left running behind the
@@ -8228,7 +8270,7 @@ export const leadSvg = (view: LeadView, width: number): { source: string; width:
       if (!place) return
       const rowY = rowsTop + place.at
       const isQuiet = row.isTask === true && row.state === 'done'
-      const tone = isQuiet ? 'rw' : row.state === 'done' || row.state === 'review' ? 'rw gn' : row.state === 'doing' ? 'rw am blink' : 'rw'
+      const tone = row.warn ? `rw ${row.warn}` : isQuiet ? 'rw' : row.state === 'done' || row.state === 'review' ? 'rw gn' : row.state === 'doing' ? 'rw am blink' : 'rw'
       // a step's sentence starts right after its number; a passed line's, after its tag
       parts.push(
         `<rect class="${tone}" x="${cardX + 8}" y="${rowY}" width="${cardW - 16}" height="${leadRowHigh(place.lines)}" rx="4"/>`,
@@ -8242,6 +8284,11 @@ export const leadSvg = (view: LeadView, width: number): { source: string; width:
       )
     })
     footLines.forEach((line, n) => parts.push(text(cardX + 12, rowsTop + rowsHigh + 13 + n * LEAD_FOOT_PX, line, 'sm dim')))
+    if (card.fold) {
+      const foldY = rowsTop + lines.foldAt
+      parts.push(`<rect class="rw gn" x="${cardX + 8}" y="${foldY}" width="${cardW - 16}" height="${LEAD_ROW_PX}" rx="4"/>${text(cardX + 16, foldY + 17, leadFit(card.fold.head, cardW - 32), '')}`)
+      if (card.fold.sub !== '') parts.push(text(cardX + 16, foldY + LEAD_ROW_PX + 12, leadFit(card.fold.sub, cardW - 32, LEAD_SMALL_CH), 'sm dim'))
+    }
     if (card.link.tone === 'open') {
       // a dot moves along the way; at rest it stands at the way's end
       const rest = way.points[way.points.length - 1] ?? [0, 0]
@@ -8257,7 +8304,7 @@ export const leadSvg = (view: LeadView, width: number): { source: string; width:
   const legend = laid.legend
   if (legend) {
     const cell = Math.floor(W / legend.perLine)
-    ;(['am', 'pill', 'gn2', 'wt'] as const).forEach((cls, i) => {
+    ;(['am', 'pill', 'gn2', 'wt', 'bad', 'ask'] as const).slice(0, view.legend.length).forEach((cls, i) => {
       const x = (i % legend.perLine) * cell
       const rowY = legend.y + Math.floor(i / legend.perLine) * 20
       parts.push(`<circle class="lg ${cls}" cx="${x + 7}" cy="${rowY + 8}" r="5"/>${text(x + 18, rowY + 12, leadFit(view.legend[i] ?? '', cell - 22, LEAD_SMALL_CH), 'sm dim')}`)
@@ -8267,12 +8314,12 @@ export const leadSvg = (view: LeadView, width: number): { source: string; width:
   const style = [
     `#lead text{font:13px ${REVIEW_FONT};fill:#c9d1d9}#lead .sm{font-size:11px}#lead .dim{fill:#8b949e}#lead .b{font-weight:600}#lead .wh{fill:#fff}#lead .pu{fill:#a8a2ee}#lead .ov{fill:#8fc455}`,
     `#lead .bx{fill:none;stroke:${LEAD_COLOR.waiting};stroke-opacity:.7}#lead .ln{fill:none;stroke:${LEAD_COLOR.passed}}#lead .hd{fill:${LEAD_COLOR.passed}}`,
-    `#lead .rw{fill:none}#lead .gn{fill:${LEAD_COLOR.done};fill-opacity:.34}#lead .am{fill:${LEAD_COLOR.doing};fill-opacity:.4}`,
+    `#lead .rw{fill:none}#lead .gn{fill:${LEAD_COLOR.done};fill-opacity:.34}#lead .am{fill:${LEAD_COLOR.doing};fill-opacity:.4}#lead .bad{fill:${LEAD_COLOR.bad};fill-opacity:.5}#lead .ask{fill:${LEAD_COLOR.bad};fill-opacity:.2}`,
     `#lead .pill{fill:${LEAD_COLOR.passed}}#lead .past{fill:none;stroke:${LEAD_COLOR.passed}}`,
     `#lead .way{fill:none;stroke:${LEAD_COLOR.waiting};stroke-dasharray:4 4}#lead .way.open{stroke:${LEAD_COLOR.passed};stroke-width:2;stroke-dasharray:none}#lead .way.past{stroke:${LEAD_COLOR.passed};stroke-opacity:.7;stroke-dasharray:none}`,
     `#lead .tip{fill:${LEAD_COLOR.waiting}}#lead .tip.open,#lead .tip.past{fill:${LEAD_COLOR.passed}}`,
     `#lead .dot{fill:${LEAD_COLOR.waiting}}#lead .beat{fill:${LEAD_COLOR.doing}}#lead .go{fill:${LEAD_COLOR.passed}}`,
-    `#lead .lg.am{fill:${LEAD_COLOR.doing};fill-opacity:1}#lead .lg.gn2{fill:${LEAD_COLOR.done}}#lead .lg.wt{fill:${LEAD_COLOR.waiting}}`,
+    `#lead .lg.am{fill:${LEAD_COLOR.doing};fill-opacity:1}#lead .lg.gn2{fill:${LEAD_COLOR.done}}#lead .lg.wt{fill:${LEAD_COLOR.waiting}}#lead .lg.bad{fill:${LEAD_COLOR.bad}}#lead .lg.ask{fill:${LEAD_COLOR.bad};fill-opacity:.35}`,
     '@keyframes blink{0%,100%{opacity:1}50%{opacity:.3}}#lead .blink,#lead .beat{animation:blink 1.2s ease-in-out infinite}',
     ...rules,
     '@media (prefers-reduced-motion:reduce){#lead .blink,#lead .beat,#lead .go{animation:none}}',

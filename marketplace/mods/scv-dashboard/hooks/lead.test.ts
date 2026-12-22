@@ -3,6 +3,7 @@ import { expect, test } from 'claude-code/testing'
 import { LEAD_COLOR, LEAD_DONE_KEEP_MS, inkPick, leadArchived, leadAtWork, leadBehind, leadDoneByPlan, leadFlow, leadKept, leadLines, leadMoves, leadPlace, leadPlanOver, leadRealRows, leadRows, leadLoose, leadSessions, leadSettle, leadStepName, leadStepNumbers, leadSvg, leadTemp, leadTempNow, leadTrue, leadUnknown, leadView, leadWorkers, nowBarOf, parseLeadSeen, parsePlan } from './model'
 import type { LeadSeen, LeadWorker } from './model'
 import { PACKS, toLang } from './lang'
+import { WORDS } from './words'
 import type { Stage, StepSignal } from '../types'
 
 // The lead picture: the workers a lead session runs, what the host passed to which of them, each worker's steps as
@@ -578,6 +579,31 @@ test('lead T53 끝내지 못하고 끝난 에이전트에게 남은 전달은 �
   const tagged = (more: string[]) => leadView(stateOf(1, [...passed, ...more]), facts(1797314200)).cards[0]?.rows.filter(one => one.tag !== null).map(one => one.state)
   expect(tagged([])).toEqual(['doing'])
   expect(tagged([row('end', '1797314100', SESSION, SIX, SIX_PLAN, '1-3', '-', '-', 'auto')])).toEqual(['waiting'])
+})
+
+test('lead T83 자동 계획 · 안 맞음 · 확인 못 함이 상자 줄에 나온다', () => {
+  const AUTO = '20261222-auto-a8c9'
+  const titles = { ...TITLES, [AUTO]: '로그인 화면 고치기' } as Record<string, string>
+  const look = { ...facts(1797314060), titleOf: (plan: string) => titles[plan] ?? plan }
+  const tail = (more: string[]) => leadView(stateOf(2, more), look).cards[0]?.rows.slice(-2).map(one => [one.name, one.state])
+  const made = row('made', '1797314000', SESSION, SIX, AUTO, '-', '-', '-', '-')
+  expect(leadView(stateOf(2, [made]), look).cards[0]?.rows.slice(-1).map(one => one.name)).toEqual(['자동 계획 만듦 · 로그인 화면 고치기'])
+  expect(tail([row('unmatched', '1797314010', SESSION, SIX, SIX_PLAN, '2', '-', '-', '되돌림 2번에도 안 맞음')])?.slice(-1)).toEqual([['안 맞음 · 계획 기록과 코드가 다름', 'waiting']])
+  expect(tail([row('unmatched', '1797314010', SESSION, SIX, SIX_PLAN, '-', 'unknown', '-', '바뀐 파일을 알 수 없음')])?.slice(-1)).toEqual([['확인 못 함 · 코드와 견주지 못함', 'waiting']])
+  // the two warning rows stand out: red for a mismatch, light red for a check that could not compare; the legend names them
+  // only while one is shown
+  const warnOf = (more: string[]) => leadView(stateOf(2, more), look).cards[0]?.rows.slice(-1).map(one => one.warn)
+  expect(warnOf([row('unmatched', '1797314010', SESSION, SIX, SIX_PLAN, '2', '-', '-', 'x')])).toEqual(['bad'])
+  expect(warnOf([row('unmatched', '1797314010', SESSION, SIX, SIX_PLAN, '-', 'unknown', '-', 'x')])).toEqual(['ask'])
+  expect(warnOf([made])).toEqual([undefined])
+  const mismatch = leadView(stateOf(2, [row('unmatched', '1797314010', SESSION, SIX, SIX_PLAN, '2', '-', '-', 'x')]), look)
+  expect(mismatch.legend).toHaveLength(6)
+  expect(leadView(stateOf(2, [made]), look).legend).toHaveLength(4)
+  const source = leadSvg(mismatch, 400).source
+  expect(source).toContain('class="rw bad"')
+  expect(source).toContain('class="lg ask"')
+  // the table carries all texts into English and Japanese
+  for (const key of ['자동 계획 만듦 · {0}', '확인 못 함 · 코드와 견주지 못함', '안 맞음 · 계획 기록과 코드가 다름', '안 맞음 (코드와 다름)', '확인 못 함']) expect(Object.keys(WORDS)).toContain(key)
 })
 
 test('lead T51 에이전트가 만든 새 계획은 상자와 끝난 일에 이름이 나온다 — 맡은 범위는 그대로', () => {
@@ -1300,4 +1326,36 @@ test('lead T82 새 글은 영어와 일본어에도 있다', () => {
     expect(texts.map(text => text.split('읽은 글 세기').join('')).filter(text => /[가-힣]/.test(text))).toEqual([])
     expect(/[가-힣]/.test(say('뒤의 명령 1개 · 지금 도는 에이전트 없음 · 끝난 일 1개'))).toBe(false)
   }
+})
+
+test('lead T84 끝난 일은 상자 맨 아래 초록 한 줄로 접히고, 펼치면 다시 보인다', () => {
+  const look = facts(1797314060)
+  const plain = leadView(stateOf(2), look)
+  const folded = leadView(stateOf(2), { ...look, doneLine: 'folded' as const })
+  const open = leadView(stateOf(2), { ...look, doneLine: 'open' as const })
+  const over = (card: { rows: { state: string }[] } | undefined) => (card?.rows ?? []).filter(one => one.state === 'done').length
+  // without the fact the box is what it was
+  expect(plain.cards[0]?.fold).toBeUndefined()
+  expect(over(plain.cards[0])).toBeGreaterThan(0)
+  const count = over(plain.cards[0])
+  // folded: the over lines leave, what is still going on stays, the line says how many and names the newest
+  expect(over(folded.cards[0])).toBe(0)
+  expect(folded.cards[0]?.rows.length).toBe((plain.cards[0]?.rows.length ?? 0) - count)
+  expect(folded.cards[0]?.fold?.head).toBe(`▸ 끝난 일 ${count}개`)
+  expect(folded.cards[0]?.fold?.sub.startsWith('방금 끝남: ')).toBe(true)
+  // open: every line is back, the line only counts and says ▾
+  expect(open.cards[0]?.rows).toEqual(plain.cards[0]?.rows)
+  expect(open.cards[0]?.fold).toMatchObject({ head: `▾ 끝난 일 ${count}개`, sub: '' })
+  // the picture: shorter folded, and it draws the green line
+  const drawn = leadSvg(folded, 400)
+  const first = plain.cards[0]
+  if (!first) throw new Error('no card')
+  const lines = Array.from({ length: 12 }, (_, i) => ({ ...first.rows[0]!, step: i + 1, name: `단계 ${i + 1}`, state: 'done' as const }))
+  const tall = leadSvg({ ...plain, cards: [{ ...first, rows: lines }] }, 400).height
+  const short = leadSvg({ ...plain, cards: [{ ...first, rows: [], fold: { head: '▸ 끝난 일 12개', sub: '방금 끝남: 단계 12', count: 12 } }] }, 400).height
+  expect(short).toBeLessThan(tall)
+  expect(drawn.source).toContain(`▸ 끝난 일 ${count}개`)
+  expect(drawn.source).toContain('방금 끝남: ')
+  // the words are in English and Japanese
+  for (const key of ['▸ 끝난 일 {#0}개', '▾ 끝난 일 {#0}개', '끝난 일 {#0}개 펼치기', '끝난 일 {#0}개 접기', '방금 끝남: {0}']) expect(Object.keys(WORDS)).toContain(key)
 })
