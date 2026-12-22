@@ -829,6 +829,8 @@ export const WORDS: Readonly<Record<string, readonly [english: string, japanese:
   '잠시 내려놓음': ['set down for now', 'いったん置いた'],
   '끝 · 확인 기다림': ['done · waiting for a look', '完了 · 確認待ち'],
   '새 계획 만듦 · {0}': ['New plan written · {0}', '新しい計画を作成 · {0}'],
+  '안 맞음 (코드와 다름)': ['Mismatch (code differs)', '不一致 (コードと相違)'],
+  '확인 못 함': ['Not checked', '未確認'],
   '자동 계획 만듦 · {0}': ['Auto plan written · {0}', '自動で計画を作成 · {0}'],
   '확인 못 함 · 코드와 견주지 못함': ['Not checked · could not compare plan and code', '未確認 · 計画とコードを照合できず'],
   '안 맞음 · 계획 기록과 코드가 다름': ['Mismatch · plan record and code differ', '不一致 · 計画の記録とコードが異なる'],

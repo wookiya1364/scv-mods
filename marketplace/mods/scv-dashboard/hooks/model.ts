@@ -7747,7 +7747,7 @@ export const leadArchived = (text: string, archived: readonly string[]): string[
 export type LeadLink = { tone: 'open' | 'past' | 'none'; text: string }
 // isTask: a work of a temp plan — its words start at the box's edge (it has no number), and once over it is grey with
 // only its state word in colour, so the works going on stand out.
-export type LeadCard = { name: string; time: string; scope: string; isBusy: boolean; link: LeadLink; rows: (LeadFlowRow & { label: string; tagText: string; isTask?: boolean })[]; foot: string }
+export type LeadCard = { name: string; time: string; scope: string; isBusy: boolean; link: LeadLink; rows: (LeadFlowRow & { label: string; tagText: string; isTask?: boolean; warn?: 'bad' | 'ask' })[]; foot: string }
 export type LeadTwoLines = { head: string; text: string }
 // behind: the line over the whole picture — the commands the host left running (leadBehind); '' when there is none.
 export type LeadView = { behind: string; said: LeadTwoLines | null; hostTitle: string; host: string; cards: LeadCard[]; doneTitle: string; done: LeadTwoLines[]; legend: readonly string[] }
@@ -7757,6 +7757,9 @@ export const LEAD_STATE: Record<LeadFlowState, string> = { done: '끝', review: 
 // How a work of a temp plan stands, in words.
 const LEAD_TASK_WORD: Record<LeadTask['state'], string> = { running: '하는 중', starting: '시작을 기다림', waiting: '뒤에서 돌린 일을 기다림', stopped: '멈춤 · 허가를 기다림', short: '끝내지 못함', done: '끝' }
 export const LEAD_LEGEND: readonly string[] = ['지금 하는 중 (깜빡임)', '호스트가 넘긴 말', '끝남', '대기 · 잠시 내려놓음']
+// the two more colours of a plan-record check, in the legend only while a box shows one: red — the plan and the code do not
+// match; light red — the check could not compare
+export const LEAD_LEGEND_WARN: readonly string[] = ['안 맞음 (코드와 다름)', '확인 못 함']
 
 // A plan's short name: its title up to the ' — ', or — for a plan the pane does not have — its folder name without
 // the date and the author.
@@ -7813,7 +7816,7 @@ export const leadView = (
   // an auto plan (slug '<day>-auto-<agent>') was written by the check, not by a person: it says so
   const madeRows = (worker: LeadWorker) => [
     ...(worker.made ?? []).map(plan => ({ tag: null, step: null, name: say(/^\d+-auto-/.test(plan) ? `자동 계획 만듦 · ${leadShort(facts.titleOf(plan))}` : `새 계획 만듦 · ${leadShort(facts.titleOf(plan))}`), state: 'done' as const, label: '', tagText: '' })),
-    ...(worker.mismatch ? [{ tag: null, step: null, name: say(worker.mismatch === 'unknown' ? '확인 못 함 · 코드와 견주지 못함' : '안 맞음 · 계획 기록과 코드가 다름'), state: 'waiting' as const, label: '', tagText: '' }] : []),
+    ...(worker.mismatch ? [{ tag: null, step: null, name: say(worker.mismatch === 'unknown' ? '확인 못 함 · 코드와 견주지 못함' : '안 맞음 · 계획 기록과 코드가 다름'), state: 'waiting' as const, label: '', tagText: '', warn: worker.mismatch === 'unknown' ? ('ask' as const) : ('bad' as const) }] : []),
   ]
   const linkOf = (worker: LeadWorker): LeadLink => {
     const open = worker.forwards.filter(one => one.doneAt === null)
@@ -7967,12 +7970,12 @@ export const leadView = (
     cards,
     doneTitle: say('아직 안 끝난 계획의 끝난 일'),
     done,
-    legend: LEAD_LEGEND.map(say),
+    legend: (cards.some(card => card.rows.some(row => row.warn)) ? [...LEAD_LEGEND, ...LEAD_LEGEND_WARN] : LEAD_LEGEND).map(say),
   }
 }
 
 // The picture's colours: passed work, the step in hand, what is over, what waits.
-export const LEAD_COLOR = { passed: '#7F77DD', doing: '#EF9F27', done: '#639922', waiting: '#888780' } as const
+export const LEAD_COLOR = { passed: '#7F77DD', doing: '#EF9F27', done: '#639922', waiting: '#888780', bad: '#E24B4A' } as const
 const LEAD_CH = 7.8
 const LEAD_SMALL_CH = 6.6
 const LEAD_ROW_PX = 24
@@ -8166,7 +8169,7 @@ export const leadPlace = (view: LeadView, width: number): LeadPlace => {
   const perLine = view.legend.every(one => columnsOf(one) * LEAD_SMALL_CH <= W / 4 - 22) ? 4 : 2
   const legend = count > 0 ? { y: end + 8, perLine } as const : null
 
-  return { width: W, height: Math.ceil(legend ? legend.y + (perLine === 4 ? 24 : 44) : end), columns, behind, said, host, cards, done, legend }
+  return { width: W, height: Math.ceil(legend ? legend.y + 4 + Math.ceil(view.legend.length / perLine) * 20 : end), columns, behind, said, host, cards, done, legend }
 }
 
 // The lead picture as picture text, and its size. From the top: the commands the host left running behind the
@@ -8236,7 +8239,7 @@ export const leadSvg = (view: LeadView, width: number): { source: string; width:
       if (!place) return
       const rowY = rowsTop + place.at
       const isQuiet = row.isTask === true && row.state === 'done'
-      const tone = isQuiet ? 'rw' : row.state === 'done' || row.state === 'review' ? 'rw gn' : row.state === 'doing' ? 'rw am blink' : 'rw'
+      const tone = row.warn ? `rw ${row.warn}` : isQuiet ? 'rw' : row.state === 'done' || row.state === 'review' ? 'rw gn' : row.state === 'doing' ? 'rw am blink' : 'rw'
       // a step's sentence starts right after its number; a passed line's, after its tag
       parts.push(
         `<rect class="${tone}" x="${cardX + 8}" y="${rowY}" width="${cardW - 16}" height="${leadRowHigh(place.lines)}" rx="4"/>`,
@@ -8265,7 +8268,7 @@ export const leadSvg = (view: LeadView, width: number): { source: string; width:
   const legend = laid.legend
   if (legend) {
     const cell = Math.floor(W / legend.perLine)
-    ;(['am', 'pill', 'gn2', 'wt'] as const).forEach((cls, i) => {
+    ;(['am', 'pill', 'gn2', 'wt', 'bad', 'ask'] as const).slice(0, view.legend.length).forEach((cls, i) => {
       const x = (i % legend.perLine) * cell
       const rowY = legend.y + Math.floor(i / legend.perLine) * 20
       parts.push(`<circle class="lg ${cls}" cx="${x + 7}" cy="${rowY + 8}" r="5"/>${text(x + 18, rowY + 12, leadFit(view.legend[i] ?? '', cell - 22, LEAD_SMALL_CH), 'sm dim')}`)
@@ -8275,12 +8278,12 @@ export const leadSvg = (view: LeadView, width: number): { source: string; width:
   const style = [
     `#lead text{font:13px ${REVIEW_FONT};fill:#c9d1d9}#lead .sm{font-size:11px}#lead .dim{fill:#8b949e}#lead .b{font-weight:600}#lead .wh{fill:#fff}#lead .pu{fill:#a8a2ee}#lead .ov{fill:#8fc455}`,
     `#lead .bx{fill:none;stroke:${LEAD_COLOR.waiting};stroke-opacity:.7}#lead .ln{fill:none;stroke:${LEAD_COLOR.passed}}#lead .hd{fill:${LEAD_COLOR.passed}}`,
-    `#lead .rw{fill:none}#lead .gn{fill:${LEAD_COLOR.done};fill-opacity:.34}#lead .am{fill:${LEAD_COLOR.doing};fill-opacity:.4}`,
+    `#lead .rw{fill:none}#lead .gn{fill:${LEAD_COLOR.done};fill-opacity:.34}#lead .am{fill:${LEAD_COLOR.doing};fill-opacity:.4}#lead .bad{fill:${LEAD_COLOR.bad};fill-opacity:.5}#lead .ask{fill:${LEAD_COLOR.bad};fill-opacity:.2}`,
     `#lead .pill{fill:${LEAD_COLOR.passed}}#lead .past{fill:none;stroke:${LEAD_COLOR.passed}}`,
     `#lead .way{fill:none;stroke:${LEAD_COLOR.waiting};stroke-dasharray:4 4}#lead .way.open{stroke:${LEAD_COLOR.passed};stroke-width:2;stroke-dasharray:none}#lead .way.past{stroke:${LEAD_COLOR.passed};stroke-opacity:.7;stroke-dasharray:none}`,
     `#lead .tip{fill:${LEAD_COLOR.waiting}}#lead .tip.open,#lead .tip.past{fill:${LEAD_COLOR.passed}}`,
     `#lead .dot{fill:${LEAD_COLOR.waiting}}#lead .beat{fill:${LEAD_COLOR.doing}}#lead .go{fill:${LEAD_COLOR.passed}}`,
-    `#lead .lg.am{fill:${LEAD_COLOR.doing};fill-opacity:1}#lead .lg.gn2{fill:${LEAD_COLOR.done}}#lead .lg.wt{fill:${LEAD_COLOR.waiting}}`,
+    `#lead .lg.am{fill:${LEAD_COLOR.doing};fill-opacity:1}#lead .lg.gn2{fill:${LEAD_COLOR.done}}#lead .lg.wt{fill:${LEAD_COLOR.waiting}}#lead .lg.bad{fill:${LEAD_COLOR.bad}}#lead .lg.ask{fill:${LEAD_COLOR.bad};fill-opacity:.35}`,
     '@keyframes blink{0%,100%{opacity:1}50%{opacity:.3}}#lead .blink,#lead .beat{animation:blink 1.2s ease-in-out infinite}',
     ...rules,
     '@media (prefers-reduced-motion:reduce){#lead .blink,#lead .beat,#lead .go{animation:none}}',

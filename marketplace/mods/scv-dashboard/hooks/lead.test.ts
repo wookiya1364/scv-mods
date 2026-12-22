@@ -590,8 +590,20 @@ test('lead T83 자동 계획 · 안 맞음 · 확인 못 함이 상자 줄에 �
   expect(leadView(stateOf(2, [made]), look).cards[0]?.rows.slice(-1).map(one => one.name)).toEqual(['자동 계획 만듦 · 로그인 화면 고치기'])
   expect(tail([row('unmatched', '1797314010', SESSION, SIX, SIX_PLAN, '2', '-', '-', '되돌림 2번에도 안 맞음')])?.slice(-1)).toEqual([['안 맞음 · 계획 기록과 코드가 다름', 'waiting']])
   expect(tail([row('unmatched', '1797314010', SESSION, SIX, SIX_PLAN, '-', 'unknown', '-', '바뀐 파일을 알 수 없음')])?.slice(-1)).toEqual([['확인 못 함 · 코드와 견주지 못함', 'waiting']])
-  // the table carries all three texts into English and Japanese
-  for (const key of ['자동 계획 만듦 · {0}', '확인 못 함 · 코드와 견주지 못함', '안 맞음 · 계획 기록과 코드가 다름']) expect(Object.keys(WORDS)).toContain(key)
+  // the two warning rows stand out: red for a mismatch, light red for a check that could not compare; the legend names them
+  // only while one is shown
+  const warnOf = (more: string[]) => leadView(stateOf(2, more), look).cards[0]?.rows.slice(-1).map(one => one.warn)
+  expect(warnOf([row('unmatched', '1797314010', SESSION, SIX, SIX_PLAN, '2', '-', '-', 'x')])).toEqual(['bad'])
+  expect(warnOf([row('unmatched', '1797314010', SESSION, SIX, SIX_PLAN, '-', 'unknown', '-', 'x')])).toEqual(['ask'])
+  expect(warnOf([made])).toEqual([undefined])
+  const mismatch = leadView(stateOf(2, [row('unmatched', '1797314010', SESSION, SIX, SIX_PLAN, '2', '-', '-', 'x')]), look)
+  expect(mismatch.legend).toHaveLength(6)
+  expect(leadView(stateOf(2, [made]), look).legend).toHaveLength(4)
+  const source = leadSvg(mismatch, 400).source
+  expect(source).toContain('class="rw bad"')
+  expect(source).toContain('class="lg ask"')
+  // the table carries all texts into English and Japanese
+  for (const key of ['자동 계획 만듦 · {0}', '확인 못 함 · 코드와 견주지 못함', '안 맞음 · 계획 기록과 코드가 다름', '안 맞음 (코드와 다름)', '확인 못 함']) expect(Object.keys(WORDS)).toContain(key)
 })
 
 test('lead T51 에이전트가 만든 새 계획은 상자와 끝난 일에 이름이 나온다 — 맡은 범위는 그대로', () => {
