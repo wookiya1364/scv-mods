@@ -611,6 +611,9 @@ const galleryOpenTool = atom({ plugin: 'scv-dashboard', key: 'galleryOpenTool' }
 const flowReview = atom({ plugin: 'scv-dashboard', key: 'review' } as const, null as (ReviewData & { plan: string }) | null)
 const reviewAt = atom({ plugin: 'scv-dashboard', key: 'reviewAt' } as const, {} as Record<string, number>)
 const reviewPlaying = atom({ plugin: 'scv-dashboard', key: 'reviewPlaying' } as const, false as boolean)
+// leadDoneOpen: whether the lines that are over are shown in the boxes of the lead picture (false: folded into one line
+// at the foot of each box). This session's own, never sent: a session that mirrors another folds its own.
+const leadDoneOpen = atom({ plugin: 'scv-dashboard', key: 'leadDoneOpen' } as const, false as boolean)
 const hostReview = atom({ plugin: 'scv-dashboard', key: 'hostReview' } as const, null as ReviewWire | null)
 // reviewNone: the plan in view that was read and found without a flow picture (null: it has one, or no plan).
 // hostReviewNone: the plan the working session says that about, in a session that mirrors it.
@@ -4541,6 +4544,7 @@ export const register: Register = on => {
     )
     // the commands this session left running stand over the picture — only where a lead ledger names this session
     const leadBehindLine = leadRowsNow.length > 0 ? leadBehind(board) : ''
+    const leadIsDoneOpen = await read($, leadDoneOpen)
     const leadLook =
       Svg && (leadBehindLine !== '' || leadState.workers.length > 0 || leadState.finished.length > 0 || (leadState.unknown ?? []).length > 0)
         ? leadView(leadState, {
@@ -4550,8 +4554,11 @@ export const register: Register = on => {
             stagesOf: leadStagesOf,
             signals: reported,
             say,
+            doneLine: leadIsDoneOpen ? 'open' : 'folded',
           })
         : null
+    // the green line of a box lives inside a picture that cannot be pressed: this button under it folds and opens every box
+    const leadOver = leadLook ? leadLook.cards.reduce((sum, one) => sum + (one.fold?.count ?? 0), 0) : 0
     const leadDrawn = leadLook ? leadSvg(leadLook, pxOfCells(flowRoom)) : null
     // how many workers are at work and how many scopes are over: the card's top line, and the picture's other words.
     // Only a worker at work is counted: one that ended, waits or rests has its box in the picture, which says so.
@@ -4572,14 +4579,23 @@ export const register: Register = on => {
       Svg && leadLook && leadDrawn && leadDrawn.source !== '' && leadDrawn.source.length <= WHEEL_SOURCE_LIMIT
         ? foldCard(
             'lead',
-            <Svg
-              key="lead-picture"
-              source={leadDrawn.source}
-              alt={`에이전트 그림 — ${leadCounts}`}
-              width={leadDrawn.width}
-              height={leadDrawn.height}
-              {...(leadMoves(leadLook) ? { isInteractive: true } : {})}
-            />,
+            [
+              <Svg
+                key="lead-picture"
+                source={leadDrawn.source}
+                alt={`에이전트 그림 — ${leadCounts}`}
+                width={leadDrawn.width}
+                height={leadDrawn.height}
+                {...(leadMoves(leadLook) ? { isInteractive: true } : {})}
+              />,
+              ...(leadOver > 0
+                ? [
+                    <Button key="lead-done-toggle" plain onPress={() => void update($, leadDoneOpen, was => !was).catch(() => undefined)}>
+                      {[leadIsDoneOpen ? '▾ ' : '▸ ', <Text key="lead-done-toggle-text" dimColor>{say(leadIsDoneOpen ? `끝난 일 ${leadOver}개 접기` : `끝난 일 ${leadOver}개 펼치기`)}</Text>]}
+                    </Button>,
+                  ]
+                : []),
+            ],
             LEAD_COLOR.passed,
             leadCounts,
             'fold-lead',

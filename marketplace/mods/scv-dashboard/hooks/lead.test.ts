@@ -1327,3 +1327,35 @@ test('lead T82 새 글은 영어와 일본어에도 있다', () => {
     expect(/[가-힣]/.test(say('뒤의 명령 1개 · 지금 도는 에이전트 없음 · 끝난 일 1개'))).toBe(false)
   }
 })
+
+test('lead T84 끝난 일은 상자 맨 아래 초록 한 줄로 접히고, 펼치면 다시 보인다', () => {
+  const look = facts(1797314060)
+  const plain = leadView(stateOf(2), look)
+  const folded = leadView(stateOf(2), { ...look, doneLine: 'folded' as const })
+  const open = leadView(stateOf(2), { ...look, doneLine: 'open' as const })
+  const over = (card: { rows: { state: string }[] } | undefined) => (card?.rows ?? []).filter(one => one.state === 'done').length
+  // without the fact the box is what it was
+  expect(plain.cards[0]?.fold).toBeUndefined()
+  expect(over(plain.cards[0])).toBeGreaterThan(0)
+  const count = over(plain.cards[0])
+  // folded: the over lines leave, what is still going on stays, the line says how many and names the newest
+  expect(over(folded.cards[0])).toBe(0)
+  expect(folded.cards[0]?.rows.length).toBe((plain.cards[0]?.rows.length ?? 0) - count)
+  expect(folded.cards[0]?.fold?.head).toBe(`▸ 끝난 일 ${count}개`)
+  expect(folded.cards[0]?.fold?.sub.startsWith('방금 끝남: ')).toBe(true)
+  // open: every line is back, the line only counts and says ▾
+  expect(open.cards[0]?.rows).toEqual(plain.cards[0]?.rows)
+  expect(open.cards[0]?.fold).toMatchObject({ head: `▾ 끝난 일 ${count}개`, sub: '' })
+  // the picture: shorter folded, and it draws the green line
+  const drawn = leadSvg(folded, 400)
+  const first = plain.cards[0]
+  if (!first) throw new Error('no card')
+  const lines = Array.from({ length: 12 }, (_, i) => ({ ...first.rows[0]!, step: i + 1, name: `단계 ${i + 1}`, state: 'done' as const }))
+  const tall = leadSvg({ ...plain, cards: [{ ...first, rows: lines }] }, 400).height
+  const short = leadSvg({ ...plain, cards: [{ ...first, rows: [], fold: { head: '▸ 끝난 일 12개', sub: '방금 끝남: 단계 12', count: 12 } }] }, 400).height
+  expect(short).toBeLessThan(tall)
+  expect(drawn.source).toContain(`▸ 끝난 일 ${count}개`)
+  expect(drawn.source).toContain('방금 끝남: ')
+  // the words are in English and Japanese
+  for (const key of ['▸ 끝난 일 {#0}개', '▾ 끝난 일 {#0}개', '끝난 일 {#0}개 펼치기', '끝난 일 {#0}개 접기', '방금 끝남: {0}']) expect(Object.keys(WORDS)).toContain(key)
+})

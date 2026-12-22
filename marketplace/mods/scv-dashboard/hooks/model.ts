@@ -7747,8 +7747,11 @@ export const leadArchived = (text: string, archived: readonly string[]): string[
 export type LeadLink = { tone: 'open' | 'past' | 'none'; text: string }
 // isTask: a work of a temp plan — its words start at the box's edge (it has no number), and once over it is grey with
 // only its state word in colour, so the works going on stand out.
-export type LeadCard = { name: string; time: string; scope: string; isBusy: boolean; link: LeadLink; rows: (LeadFlowRow & { label: string; tagText: string; isTask?: boolean; warn?: 'bad' | 'ask' })[]; foot: string }
-export type LeadTwoLines = { head: string; text: string }
+export type LeadCard = { name: string; time: string; scope: string; isBusy: boolean; link: LeadLink; rows: (LeadFlowRow & { label: string; tagText: string; isTask?: boolean; warn?: 'bad' | 'ask' })[]; foot: string; fold?: LeadFold }
+// What a box says of its finished lines folded into one: head — the green line ('▸ 끝난 일 21개'), sub — under it, the
+// one that ended newest.
+export type LeadFold = { head: string; sub: string; count: number }
+export type LeadTwoLines ={ head: string; text: string }
 // behind: the line over the whole picture — the commands the host left running (leadBehind); '' when there is none.
 export type LeadView = { behind: string; said: LeadTwoLines | null; hostTitle: string; host: string; cards: LeadCard[]; doneTitle: string; done: LeadTwoLines[]; legend: readonly string[] }
 
@@ -7793,7 +7796,7 @@ export const leadBehind = (board: JobBoard): string => {
 // pane's language (the Korean text as it is by default).
 export const leadView = (
   state: LeadState,
-  facts: { now: number; titleOf: (plan: string) => string; stagesOf: (plan: string) => readonly Stage[]; signals: readonly StepSignal[]; behind?: string; say?: (text: string) => string },
+  facts: { now: number; titleOf: (plan: string) => string; stagesOf: (plan: string) => readonly Stage[]; signals: readonly StepSignal[]; behind?: string; say?: (text: string) => string; doneLine?: 'folded' | 'open' },
 ): LeadView => {
   // every text is put together in Korean and said once, whole: the language table reads a whole text and its parts
   const say = facts.say ?? ((text: string) => text)
@@ -7818,6 +7821,21 @@ export const leadView = (
     ...(worker.made ?? []).map(plan => ({ tag: null, step: null, name: say(/^\d+-auto-/.test(plan) ? `자동 계획 만듦 · ${leadShort(facts.titleOf(plan))}` : `새 계획 만듦 · ${leadShort(facts.titleOf(plan))}`), state: 'done' as const, label: '', tagText: '' })),
     ...(worker.mismatch ? [{ tag: null, step: null, name: say(worker.mismatch === 'unknown' ? '확인 못 함 · 코드와 견주지 못함' : '안 맞음 · 계획 기록과 코드가 다름'), state: 'waiting' as const, label: '', tagText: '', warn: worker.mismatch === 'unknown' ? ('ask' as const) : ('bad' as const) }] : []),
   ]
+  // doneLine: the lines that are over stand as one green line at the foot of the box — 'folded': they leave the box,
+  // and the newest that ended is named under the line; 'open': they stay, and the line only tells how many (a press on
+  // it folds them again). The lines that still want a look (at work, waiting, stopped, a check that did not match)
+  // stay either way. last: the one that ended newest (else the last of them). Nothing over: no line. No doneLine: the
+  // box is drawn as it was.
+  const doneLined = <Row extends { state: string; name: string }>(rows: Row[], last?: string): { rows: Row[]; fold?: LeadFold } => {
+    const over = rows.filter(row => row.state === 'done')
+    if (facts.doneLine === undefined || over.length === 0) return { rows }
+    const isOpen = facts.doneLine === 'open'
+
+    return {
+      rows: isOpen ? rows : rows.filter(row => row.state !== 'done'),
+      fold: { count: over.length, head: say(`${isOpen ? '▾' : '▸'} 끝난 일 ${over.length}개`), sub: isOpen ? '' : say(`방금 끝남: ${last ?? over[over.length - 1]?.name ?? ''}`) },
+    }
+  }
   const linkOf = (worker: LeadWorker): LeadLink => {
     const open = worker.forwards.filter(one => one.doneAt === null)
     const newest = open[open.length - 1]
@@ -7834,14 +7852,21 @@ export const leadView = (
     const lone = short.length === 1 ? short[0] : undefined
     const rowOf = (one: LeadTask) => ({ tag: null, step: null, name: one.name, state: one.state === 'running' ? ('doing' as const) : one.state === 'done' ? ('done' as const) : ('waiting' as const), label: say(LEAD_TASK_WORD[one.state]), tagText: '', isTask: true })
 
+    const newest = tasks.filter(one => one.state === 'done').reduce<LeadTask | null>((best, one) => (best === null || one.endedAt >= best.endedAt ? one : best), null)
+    const listed = doneLined(
+      [...[...tasks].sort((a, b) => rankOf(a) - rankOf(b) || a.startedAt - b.startedAt).map(rowOf), ...leadFlow({ ...worker, steps: '' }, [], []).map(row => ({ ...row, label: say(LEAD_STATE[row.state]), tagText: row.tag ? say(LEAD_TAG[row.tag]) : '' }))],
+      newest?.name,
+    )
+
     return {
       name: say(planOf(worker)),
       time: going > 0 ? say(`${going}명 하는 중`) : short.length > 0 && worker.status === 'ended' ? say(`${short.length}개 끝내지 못함`) : say(LEAD_TASK_WORD[worker.status === 'waiting' || worker.status === 'starting' ? worker.status : 'stopped']),
       scope: say(`계획 없이 맡긴 일 ${tasks.length}개`),
       isBusy: going > 0,
       link: linkOf(worker),
-      rows: [...[...tasks].sort((a, b) => rankOf(a) - rankOf(b) || a.startedAt - b.startedAt).map(rowOf), ...leadFlow({ ...worker, steps: '' }, [], []).map(row => ({ ...row, label: say(LEAD_STATE[row.state]), tagText: row.tag ? say(LEAD_TAG[row.tag]) : '' })), ...madeRows(worker)],
+      rows: [...listed.rows, ...madeRows(worker)],
       foot: lone ? (lone.endNote ? say(`에이전트의 마지막 말: ${lone.endNote}`) : say('끝 보고 없이 끝남')) : '',
+      ...(listed.fold ? { fold: listed.fold } : {}),
     }
   }
   const planCards = state.workers.map((worker): LeadCard => {
@@ -7849,6 +7874,7 @@ export const leadView = (
     const minutes = leadMinutes(facts.now - worker.startedAt)
     // its agent said its result a moment ago: not "not finished" until the host has had time to read it
     const isUnread = isLeadUnread(worker) && facts.now - (worker.endedAt ?? 0) < LEAD_READ_MS
+    const listed = doneLined((hasSteps(worker.steps) ? leadFlow(worker, facts.stagesOf(worker.plan), facts.signals) : leadLoose(worker, facts.titleOf)).map(row => ({ ...row, label: say(LEAD_STATE[row.state]), tagText: row.tag ? say(LEAD_TAG[row.tag]) : '' })))
 
     return {
       name: say(nameOf(worker)),
@@ -7881,7 +7907,7 @@ export const leadView = (
       isBusy: worker.status === 'running',
       link: linkOf(worker),
       rows: [
-        ...(hasSteps(worker.steps) ? leadFlow(worker, facts.stagesOf(worker.plan), facts.signals) : leadLoose(worker, facts.titleOf)).map(row => ({ ...row, label: say(LEAD_STATE[row.state]), tagText: row.tag ? say(LEAD_TAG[row.tag]) : '' })),
+        ...listed.rows,
         // a plan it wrote: the writing is over, the plan is not — so the line carries no state word
         ...madeRows(worker),
       ],
@@ -7891,6 +7917,7 @@ export const leadView = (
           : worker.forwards.length === 0 && (worker.status === 'running' || worker.status === 'reported')
             ? say('받은 전달 0개 · 멈춘 적 없음')
             : '',
+      ...(listed.fold ? { fold: listed.fold } : {}),
     }
   })
   // agents at work that no row names: a box of their own, with what each was told when the app says it
@@ -8034,7 +8061,7 @@ const leadNameX = (row: { tag: LeadKind | null; isTask?: boolean } | undefined):
 // A worker's box at a width: every row's sentence as its lines and where the row stands, the lines under the steps
 // (one, or two when it says why an agent ended — its last words can be long), and how high the box is. A sentence too
 // long for its line takes a second one, so what the work is stays readable.
-const leadCardLines = (card: LeadCard, cardW: number): { rows: { at: number; lines: string[] }[]; rowsHigh: number; foot: string[]; high: number } => {
+const leadCardLines = (card: LeadCard, cardW: number): { rows: { at: number; lines: string[] }[]; rowsHigh: number; foot: string[]; foldAt: number; high: number } => {
   const rows = card.rows.reduce<{ at: number; lines: string[] }[]>((list, row) => {
     const last = list[list.length - 1]
     const room = cardW - leadNameX(row) - 16 - Math.ceil(columnsOf(row.label) * LEAD_SMALL_CH) - 10
@@ -8044,7 +8071,11 @@ const leadCardLines = (card: LeadCard, cardW: number): { rows: { at: number; lin
   const rowsHigh = rows.reduce((sum, one) => sum + leadRowHigh(one.lines) + LEAD_ROW_GAP, 0)
   const foot = card.foot ? leadLines(card.foot, cardW - 24, LEAD_SMALL_CH) : []
 
-  return { rows, rowsHigh, foot, high: 52 + rowsHigh + (foot.length > 0 ? 20 + (foot.length - 1) * LEAD_FOOT_PX : 0) + 8 }
+  // the folded line stands at the foot of the box, under the foot lines: a green line and, under it, the newest one over
+  const footHigh = foot.length > 0 ? 20 + (foot.length - 1) * LEAD_FOOT_PX : 0
+  const foldHigh = card.fold ? LEAD_ROW_PX + (card.fold.sub !== '' ? LEAD_FOOT_PX : 0) + 2 : 0
+
+  return { rows, rowsHigh, foot, foldAt: rowsHigh + footHigh, high: 52 + rowsHigh + footHigh + foldHigh + 8 }
 }
 
 // The lane of a worker's way down the left edge, in a picture one box wide.
@@ -8253,6 +8284,11 @@ export const leadSvg = (view: LeadView, width: number): { source: string; width:
       )
     })
     footLines.forEach((line, n) => parts.push(text(cardX + 12, rowsTop + rowsHigh + 13 + n * LEAD_FOOT_PX, line, 'sm dim')))
+    if (card.fold) {
+      const foldY = rowsTop + lines.foldAt
+      parts.push(`<rect class="rw gn" x="${cardX + 8}" y="${foldY}" width="${cardW - 16}" height="${LEAD_ROW_PX}" rx="4"/>${text(cardX + 16, foldY + 17, leadFit(card.fold.head, cardW - 32), '')}`)
+      if (card.fold.sub !== '') parts.push(text(cardX + 16, foldY + LEAD_ROW_PX + 12, leadFit(card.fold.sub, cardW - 32, LEAD_SMALL_CH), 'sm dim'))
+    }
     if (card.link.tone === 'open') {
       // a dot moves along the way; at rest it stands at the way's end
       const rest = way.points[way.points.length - 1] ?? [0, 0]
