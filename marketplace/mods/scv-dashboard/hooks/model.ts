@@ -7163,6 +7163,9 @@ export type LeadWorker = {
   told?: string
   plans?: string[]
   made?: string[]
+  // the plan and the code did not match when the agent ended (the ledger's unmatched row): 'unmatched' — they differ
+  // after the turn-backs; 'unknown' — the check could not compare
+  mismatch?: 'unmatched' | 'unknown'
   endedAt?: number
   isTaken?: boolean | undefined
   isBlocked?: boolean
@@ -7323,6 +7326,7 @@ export const leadWorkers = (rows: readonly LeadRow[]): LeadState =>
         return open < 0 ? state : put({ ...worker, forwards: worker.forwards.map((one, i) => (i === open ? { ...one, doneAt: row.at } : one)) })
       }
       if (row.kind === 'made') return row.plan === '' || (worker.made ?? []).includes(row.plan) ? state : put({ ...worker, made: [...(worker.made ?? []), row.plan] })
+      if (row.kind === 'unmatched') return put({ ...worker, mismatch: row.what === 'unknown' ? 'unknown' : 'unmatched' })
       if (row.kind === 'report') return put({ ...worker, status: 'reported' })
       if (row.kind === 'stop') return put({ ...worker, status: 'stopped' })
       if (row.kind === 'end' && worker.status === 'reported') return put({ ...worker, endedAt: row.at, forwards: passedBy })
@@ -7806,7 +7810,11 @@ export const leadView = (
   const last = state.workers
     .flatMap(worker => worker.forwards.map(one => ({ worker, one })))
     .reduce<{ worker: LeadWorker; one: LeadForward } | null>((latest, next) => (latest === null || next.one.at >= latest.one.at ? next : latest), null)
-  const madeRows = (worker: LeadWorker) => (worker.made ?? []).map(plan => ({ tag: null, step: null, name: say(`새 계획 만듦 · ${leadShort(facts.titleOf(plan))}`), state: 'done' as const, label: '', tagText: '' }))
+  // an auto plan (slug '<day>-auto-<agent>') was written by the check, not by a person: it says so
+  const madeRows = (worker: LeadWorker) => [
+    ...(worker.made ?? []).map(plan => ({ tag: null, step: null, name: say(/^\d+-auto-/.test(plan) ? `자동 계획 만듦 · ${leadShort(facts.titleOf(plan))}` : `새 계획 만듦 · ${leadShort(facts.titleOf(plan))}`), state: 'done' as const, label: '', tagText: '' })),
+    ...(worker.mismatch ? [{ tag: null, step: null, name: say(worker.mismatch === 'unknown' ? '확인 못 함 · 코드와 견주지 못함' : '안 맞음 · 계획 기록과 코드가 다름'), state: 'waiting' as const, label: '', tagText: '' }] : []),
+  ]
   const linkOf = (worker: LeadWorker): LeadLink => {
     const open = worker.forwards.filter(one => one.doneAt === null)
     const newest = open[open.length - 1]

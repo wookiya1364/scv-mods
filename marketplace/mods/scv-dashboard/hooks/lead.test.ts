@@ -3,6 +3,7 @@ import { expect, test } from 'claude-code/testing'
 import { LEAD_COLOR, LEAD_DONE_KEEP_MS, inkPick, leadArchived, leadAtWork, leadBehind, leadDoneByPlan, leadFlow, leadKept, leadLines, leadMoves, leadPlace, leadPlanOver, leadRealRows, leadRows, leadLoose, leadSessions, leadSettle, leadStepName, leadStepNumbers, leadSvg, leadTemp, leadTempNow, leadTrue, leadUnknown, leadView, leadWorkers, nowBarOf, parseLeadSeen, parsePlan } from './model'
 import type { LeadSeen, LeadWorker } from './model'
 import { PACKS, toLang } from './lang'
+import { WORDS } from './words'
 import type { Stage, StepSignal } from '../types'
 
 // The lead picture: the workers a lead session runs, what the host passed to which of them, each worker's steps as
@@ -578,6 +579,19 @@ test('lead T53 끝내지 못하고 끝난 에이전트에게 남은 전달은 �
   const tagged = (more: string[]) => leadView(stateOf(1, [...passed, ...more]), facts(1797314200)).cards[0]?.rows.filter(one => one.tag !== null).map(one => one.state)
   expect(tagged([])).toEqual(['doing'])
   expect(tagged([row('end', '1797314100', SESSION, SIX, SIX_PLAN, '1-3', '-', '-', 'auto')])).toEqual(['waiting'])
+})
+
+test('lead T83 자동 계획 · 안 맞음 · 확인 못 함이 상자 줄에 나온다', () => {
+  const AUTO = '20261222-auto-a8c9'
+  const titles = { ...TITLES, [AUTO]: '로그인 화면 고치기' } as Record<string, string>
+  const look = { ...facts(1797314060), titleOf: (plan: string) => titles[plan] ?? plan }
+  const tail = (more: string[]) => leadView(stateOf(2, more), look).cards[0]?.rows.slice(-2).map(one => [one.name, one.state])
+  const made = row('made', '1797314000', SESSION, SIX, AUTO, '-', '-', '-', '-')
+  expect(leadView(stateOf(2, [made]), look).cards[0]?.rows.slice(-1).map(one => one.name)).toEqual(['자동 계획 만듦 · 로그인 화면 고치기'])
+  expect(tail([row('unmatched', '1797314010', SESSION, SIX, SIX_PLAN, '2', '-', '-', '되돌림 2번에도 안 맞음')])?.slice(-1)).toEqual([['안 맞음 · 계획 기록과 코드가 다름', 'waiting']])
+  expect(tail([row('unmatched', '1797314010', SESSION, SIX, SIX_PLAN, '-', 'unknown', '-', '바뀐 파일을 알 수 없음')])?.slice(-1)).toEqual([['확인 못 함 · 코드와 견주지 못함', 'waiting']])
+  // the table carries all three texts into English and Japanese
+  for (const key of ['자동 계획 만듦 · {0}', '확인 못 함 · 코드와 견주지 못함', '안 맞음 · 계획 기록과 코드가 다름']) expect(Object.keys(WORDS)).toContain(key)
 })
 
 test('lead T51 에이전트가 만든 새 계획은 상자와 끝난 일에 이름이 나온다 — 맡은 범위는 그대로', () => {
