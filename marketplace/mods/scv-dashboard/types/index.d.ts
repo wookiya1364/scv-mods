@@ -328,6 +328,7 @@ declare module 'claude-code' {
       langPack: { key: string; text: string | null }
       langPick: 'list' | 'other' | null
       langNote: string | null
+      leadDoneOpen: boolean
       talks: { user: string; answer: string; visuals?: { tool: string; input: { title: string; widget_code: string; loading_messages: string[] }; title: string; size: number; at: number }[] }[]
       turnVisuals: { tool: string; input: { title: string; widget_code: string; loading_messages: string[] }; title: string; size: number; at: number }[]
       // what the gallery card draws of the project's galleries: how many things, the current page's address, a row per gallery
