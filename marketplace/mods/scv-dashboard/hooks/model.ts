@@ -7242,6 +7242,12 @@ const LEAD_LEAVES =
 // What an agent often says it did not do without its work being unfinished — a check, a test, a commit, a release — and
 // a stop it tells of that is over: "fixed what was stuck", "went another way".
 const LEAD_ASIDE = /커밋|배포|확인|시험|서버|실제|눈으로|귀로|보지|들어 ?보|기록|지시|commit|deploy|막힘을|막혔던|못 받던|멈춤 없이|다른 (길|방법)(로|으로)/iu
+// "Nothing is left" says no part is left: such words are taken out before the rest is read. Not in a sentence with a
+// condition — "until the build ends there is nothing left to do" waits, "nothing left but the sound" has a part left.
+const LEAD_CONDITION = /때까지|동안|말고|빼고|외에|밖에|제외|(?<![화장측전정표도단])면[ ,]|(뒤|후)(에|에는)?,? (더 |이제 )?(남은|할)/u
+const LEAD_NOTHING =
+  /((아직|더|더는|이제|따로|현재) )*((남은|남아 있는|남겨 둔|더 할|안 끝난|끝나지 않은|못 ?끝낸|못 ?받은|못 ?한|막힌|멈춘|미룬|기다리는( 중인)?|기다릴|(뒤에서 )?(도는|돌고 있는)|(답|허락|허가|결정|선택)(이|을|를)? ?(필요한|기다리는|받아야 할|받을)|(정|결정|선택)(할|해야 할)|고를|골라야 할|물을) (것|거|건|게|일|곳|문제|작업|단계|부분|시험|명령|에이전트)|막힘|멈춤|기다림)(은|는|이|가|도)?( (하나도|더는?|이제|따로|전혀))* 없(습니다|었습니다|었음|음|다(?!고|면|는)|고|으며|네요|어요|이)|(nothing|no (work|tasks?|steps?|items?|parts?))( else)?( is| are)?( left)? ?(remains?|remaining|left|blocked|unfinished)|no remaining [a-z]+/giu
+const leadDenied = (sentence: string): string => (LEAD_CONDITION.test(sentence) ? sentence : sentence.replace(LEAD_NOTHING, ''))
 // The words of an end row whose agent did not say which (core writes it into the row's evidence column: 'said:wait'),
 // by the first three sentences of its note. Core's scv_lead_said_kind reads the whole message with the same words.
 // Words can be missed, so it leans to "not over": a doubt keeps the box.
@@ -7251,6 +7257,7 @@ export const leadSaid = (note: string): LeadSaid => {
     .split('\n')
     .filter(one => one.trim() !== '')
     .slice(0, 3)
+    .map(leadDenied)
   if (head.some(one => LEAD_WAITS.test(one) && !/고쳤|바꿨|없앴/.test(one))) return 'wait'
   if (head.some(one => LEAD_ASKS.test(one) && !/훅이? ?(막|거절)/.test(one))) return 'ask'
 
