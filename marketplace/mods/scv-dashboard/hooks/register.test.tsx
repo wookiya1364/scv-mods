@@ -16790,7 +16790,8 @@ test('lead T74 계획 없이 띄운 에이전트는 창과 거울 창에서 임�
   const at = (running: readonly number[]) => IDS.map((id, n) => ({ id, description: WHAT[n] ?? '', type: 'x', status: running.includes(n) ? 'running' : 'completed' }))
   const launch = (n: number, session?: string) => leadLine('launch', 900 + n, IDS[n] ?? '', TEMP, '-', 'auto', session).split('\t').map((cell, i) => (i === 6 ? (WHAT[n] ?? '') : i === 5 ? '-' : cell)).join('\t')
   const rows = (session?: string) => [launch(0, session), launch(1, session)].join('\n')
-  const kit = engine(on, LEAD_PLANS())
+  const clock = { at: 1_000_000 }
+  const kit = engine(on, LEAD_PLANS(), clock)
   kit.proc.stdout = JSON.stringify({ sessionId: 'local-id', bridgeSessionId: 'session_viewer' })
   kit.extra[LEAD_AT] = `${rows()}\n`
   list.value = [...at([0, 1]).slice(0, 2), { id: 'a0000000000000009', description: '아래 일', type: 'x', status: 'running', parentId: IDS[0] }]
@@ -16805,10 +16806,15 @@ test('lead T74 계획 없이 띄운 에이전트는 창과 거울 창에서 임�
   // one at work that no row names: counted, and never "no agent at work"
   list.value = at([2])
   await $.command.run({ command: 'scv-dashboard', args: '' } as never)
+  const just = await leadPicture($)
+  expect(just?.alt).toBe('에이전트 그림 — 에이전트 1명')
+  for (const part of ['기록에 없는 에이전트 1명', '기록에 없는 일', '끝 · 기록 남기는 중']) expect(just?.source ?? '').toContain(part)
+  // the temp plan whose works are all done is over: gone, once it was seen that their ends were not written down
+  clock.at += 11 * 60_000
+  await $.command.run({ command: 'scv-dashboard', args: '' } as never)
   const stray = await leadPicture($)
   expect(stray?.alt).toBe('에이전트 그림 — 에이전트 1명')
-  for (const part of ['기록에 없는 에이전트 1명', '기록에 없는 일']) expect(stray?.source ?? '').toContain(part)
-  // the temp plan whose works are all done is over: gone at once
+  expect(stray?.source ?? '').toContain('기록에 없는 에이전트 1명')
   expect(stray?.source ?? '').not.toContain('임시 계획')
 
   // the viewer draws the same from what the working session sends

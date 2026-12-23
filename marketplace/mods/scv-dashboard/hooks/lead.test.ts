@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { LEAD_COLOR, LEAD_DONE_KEEP_MS, inkPick, leadArchived, leadAtWork, leadBehind, leadDoneByPlan, leadFlow, leadKept, leadLines, leadMoves, leadPlace, leadPlanOver, leadRealRows, leadRows, leadLoose, leadSessions, leadSettle, leadStepName, leadStepNumbers, leadSvg, leadTemp, leadTempNow, leadTrue, leadUnknown, leadView, leadWorkers, nowBarOf, parseLeadSeen, parsePlan } from './model'
+import { LEAD_COLOR, LEAD_DONE_KEEP_MS, inkPick, leadArchived, leadAtWork, leadBehind, leadDoneByPlan, leadFlow, leadKept, leadLedgerEnd, leadLines, leadMoves, leadPlace, leadPlanOver, leadRealRows, leadRows, leadLoose, leadSeenKept, leadSessions, leadSettle, leadStepName, leadStepNumbers, leadSvg, leadTemp, leadTempNow, leadTrue, leadUnknown, leadView, leadWorkers, nowBarOf, parseLeadSeen, parsePlan } from './model'
 import type { LeadSeen, LeadWorker } from './model'
 import { PACKS, toLang } from './lang'
 import { WORDS } from './words'
@@ -1173,7 +1173,7 @@ const paneOf = (rows: string[], how: { now: number; over?: string[]; seen?: Lead
   const isOver = (plan: string) => (how.over ?? []).includes(plan)
   const seen = how.seen ?? null
   const look = facts(how.now, how.say)
-  const settled = leadSettle(leadTemp(leadTrue(leadWorkers(leadRealRows(leadRows(rows.join('\n'), [SESSION]))), { seen, now, own: [SESSION], signals: [] }), { seen }), { stagesOf: look.stagesOf, signals: [], now, isOver })
+  const settled = leadSettle(leadTemp(leadTrue(leadWorkers(leadRealRows(leadRows(rows.join('\n'), [SESSION]))), { seen, now, own: [SESSION], signals: [] }), { seen, now }), { stagesOf: look.stagesOf, signals: [], now, isOver })
   const state = leadUnknown(leadKept(settled, { now, isOver }), { seen, now })
 
   return { state, view: leadView(state, { ...look, titleOf: plan => (plan === NEW_PLAN ? '읽은 글 세기 — 읽은 것은 읽음' : look.titleOf(plan)), signals: [], behind: how.behind ?? '' }) }
@@ -1358,4 +1358,120 @@ test('lead T84 끝난 일은 상자 맨 아래 초록 한 줄로 접히고, 펼�
   expect(drawn.source).toContain('방금 끝남: ')
   // the words are in English and Japanese
   for (const key of ['▸ 끝난 일 {#0}개', '▾ 끝난 일 {#0}개', '끝난 일 {#0}개 펼치기', '끝난 일 {#0}개 접기', '방금 끝남: {0}']) expect(Object.keys(WORDS)).toContain(key)
+})
+
+// ── work that is over leaves its line, and work that is not stays: ends that were never written, words sent on since ──
+
+const linesOf = (view: { cards: { rows: { name: string; label: string }[] }[] }) => view.cards.flatMap(card => card.rows.map(one => [one.name, one.label]))
+const LOOSE = '1797313000'
+const loose = (n = 1, words = '소리 바꾸기') => row('launch', LOOSE, SESSION, idOf(n), SIX_PLAN, '-', words, '-', 'auto')
+
+test('lead T86 끝난 에이전트를 깨운 말은 앞서 넘긴 말을 닫는다 — 끝 줄이 안 적혔어도', () => {
+  const rows = [loose(), resumed(AGENT, 1797313100, SIX_PLAN, '첫째 말'), resumed(AGENT, 1797313200, SIX_PLAN, '둘째 말'), resumed(AGENT, 1797313300, SIX_PLAN, '셋째 말', 'queued')]
+  const [mine] = leadWorkers(leadRows(rows.join('\n'), [SESSION])).workers
+  // 'resumed' says the agent had ended; 'queued' says it was at work, and closes nothing
+  expect(mine?.forwards.map(one => [one.note, one.doneAt])).toEqual([['첫째 말', 1797313200_000], ['둘째 말', null], ['셋째 말', null]])
+  // what the host changed or took away is not a word that an end closes
+  const changed = leadWorkers(leadRows([loose(), row('forward', '1797313050', SESSION, AGENT, SIX_PLAN, '-', 'change', '-', '이름 바꾸기'), resumed(AGENT, 1797313100, SIX_PLAN, '첫째 말')].join('\n'), [SESSION])).workers[0]
+  expect(changed?.forwards.map(one => one.doneAt)).toEqual([null, null])
+})
+
+test('lead T87 제목 줄은 처음 끝난 때 닫힌다 — 다시 깨운 뒤에는 그 말이 하는 일이다', () => {
+  const seen = agentsAre({ id: AGENT, status: 'running' })
+  const first = ended(AGENT, 1797313600, SIX_PLAN, '-', '소리를 바꿈.')
+  const again = resumed(AGENT, 1797314000, SIX_PLAN, '더 크게')
+  expect(linesOf(paneOf([loose()], { now: 1797313100, seen }).view)).toEqual([['소리 바꾸기', '하는 중']])
+  expect(linesOf(paneOf([loose(), resumed(AGENT, 1797313050, SIX_PLAN, '하나 더', 'queued')], { now: 1797313100, seen }).view)[0]).toEqual(['소리 바꾸기', '하는 중'])
+  for (const rows of [[loose(), first, again], [loose(), again]]) expect(linesOf(paneOf(rows, { now: 1797314010, seen }).view)).toEqual([['소리 바꾸기', '끝'], ['더 크게', '하는 중']])
+  // the same in a temp plan's box
+  const boxed = paneOf([temp(1, 1797313000, '원인 찾기'), ended(AGENT, 1797313600, TEMP, '-', '찾음.'), resumed(AGENT, 1797314000, TEMP, '고치기')], { now: 1797314010, seen })
+  expect(linesOf(boxed.view)).toEqual([['원인 찾기', '끝'], ['고치기', '하는 중']])
+  expect(boxed.view.cards[0]?.time).toBe('1명 하는 중')
+})
+
+test('lead T88 임시 계획 상자의 줄은 그 에이전트의 상태를 따른다 — 하나가 일해도 다른 에이전트의 말은 하는 중이 아니다', () => {
+  const rows = [temp(1, 1797313000, '일 하나'), temp(2, 1797313001, '일 둘'), resumed(idOf(1), 1797313100, TEMP, '하나에게 한 말', 'queued'), resumed(idOf(2), 1797313101, TEMP, '둘에게 한 말', 'queued')]
+  const lines = linesOf(paneOf(rows, { now: 1797313900, seen: agentsAre({ id: idOf(1), status: 'running' }, { id: idOf(2), status: 'killed' }) }).view)
+  expect(lines).toEqual([['일 하나', '하는 중'], ['일 둘', '끝내지 못함'], ['하나에게 한 말', '하는 중'], ['둘에게 한 말', '대기']])
+})
+
+test('lead T89 앱이 끝났다고 하는데 끝 줄이 없으면 끝 · 기록 못 남김이다 — 실패 · 강제 종료 · 모르는 것은 그대로 남는다', () => {
+  const AT = 1797314000
+  const rows = [loose(), resumed(AGENT, 1797313100, SIX_PLAN, '첫째 말', 'queued')]
+  const seenAs = (status: string, overAt?: number): LeadSeen => ({ agents: [{ id: AGENT, status, ...(overAt === undefined ? {} : { overAt: overAt * 1000 }) }], sessions: [] })
+  const done = paneOf(rows, { now: AT + 60, seen: seenAs('completed', AT) })
+  expect(done.view.cards.map(card => [card.time, card.foot.includes('다시 맡겨야 함'), card.foot.includes('끝 보고 없이 끝남')])).toEqual([['끝 · 기록 못 남김', false, false]])
+  expect(linesOf(done.view).map(one => one[1])).toEqual(['끝', '끝'])
+  // the hook may still be at its check: the record is on its way
+  expect(paneOf(rows, { now: AT + 14, seen: seenAs('completed', AT) }).view.cards.map(card => card.time)).toEqual(['끝 · 기록 남기는 중'])
+  // a step still open and no word from the agent: not finished, whatever the app says of its agent
+  const stepped = paneOf([row('launch', LOOSE, SESSION, AGENT, SIX_PLAN, '1-3', '-', '-', 'auto')], { now: AT + 60, seen: seenAs('completed', AT) })
+  expect(stepped.view.cards.map(card => [card.time, card.foot.includes('끝 보고 없이 끝남')])).toEqual([['끝내지 못함', true]])
+  // a while later it is a finished scope like any other
+  expect(paneOf(rows, { now: AT + 700, seen: seenAs('completed', AT) }).view.cards).toEqual([])
+  // nothing is closed for an agent that failed, was stopped, or that the app says nothing about
+  for (const seen of [seenAs('failed', AT), seenAs('killed', AT), agentsAre()])
+    for (const now of [AT + 60, AT + 700]) {
+      const { view } = paneOf(rows, { now, seen })
+      expect(view.cards.map(card => [card.time, card.foot.includes('끝 보고 없이 끝남')])).toEqual([['끝내지 못함', true]])
+      expect(linesOf(view).map(one => one[1])).toEqual(['대기', '대기'])
+    }
+  // an end the app told before the newest word is not that word's end
+  expect(paneOf(rows, { now: 1797313110, seen: seenAs('completed', 1797313050) }).state.workers.map(one => one.status)).toEqual(['starting'])
+  // in a temp plan's box: said for a while, then gone
+  const boxed = (now: number) => paneOf([temp(1, 1797313000, '원인 찾기')], { now, seen: seenAs('completed', AT) }).view
+  expect([boxed(AT + 60).cards.map(card => card.time), linesOf(boxed(AT + 60))]).toEqual([['끝 · 기록 못 남김'], [['원인 찾기', '끝 · 기록 못 남김']]])
+  expect(boxed(AT + 700).cards).toEqual([])
+})
+
+test('lead T90 앱이 목록에서 뺀 에이전트도 마지막으로 들은 끝을 기억한다', () => {
+  const at = (n: number) => n * 1000
+  const first = leadSeenKept(null, agentsAre({ id: idOf(1), status: 'running' }, { id: idOf(2), status: 'completed' }, { id: idOf(3), status: 'killed' }), at(100))
+  expect(first?.agents).toEqual([{ id: idOf(1), status: 'running' }, { id: idOf(2), status: 'completed', overAt: at(100) }, { id: idOf(3), status: 'killed', overAt: at(100) }])
+  // gone from the list: what was said stays, with the time it was first seen. A running one that is gone is not kept
+  const second = leadSeenKept(first, agentsAre({ id: idOf(3), status: 'killed' }), at(200))
+  expect(second?.agents).toEqual([{ id: idOf(2), status: 'completed', overAt: at(100) }, { id: idOf(3), status: 'killed', overAt: at(100) }])
+  // woken again: it is what the app says now, and its next end has its own time
+  const third = leadSeenKept(second, agentsAre({ id: idOf(2), status: 'running' }), at(300))
+  expect(third?.agents.find(one => one.id === idOf(2))).toEqual({ id: idOf(2), status: 'running' })
+  expect(leadSeenKept(third, agentsAre({ id: idOf(2), status: 'completed' }), at(400))?.agents.find(one => one.id === idOf(2))?.overAt).toBe(at(400))
+  expect(leadSeenKept(first, null, at(500))).toBe(null)
+  // over the mirror it travels too
+  expect(parseLeadSeen(JSON.parse(JSON.stringify(first)))).toEqual(first)
+})
+
+test('lead T91 장부의 끝만 읽어도 거기 나오는 에이전트의 시작 줄은 함께 읽는다', () => {
+  const filler = Array.from({ length: 40 }, (_, i) => row('launch', String(1797313100 + i), SESSION, `b${i}`, SIX_PLAN, '-', '채우는 일', '-', 'auto'))
+  const whole = [loose(1, '옛 시작'), loose(), row('made', '1797313010', SESSION, AGENT, NEW_PLAN, '-', '-', '-', '-'), ended(AGENT, 1797313020, SIX_PLAN, '-', '함.'), loose(2, '나오지 않는 일'), ...filler, resumed(AGENT, 1797314000, SIX_PLAN, '더 크게'), ''].join('\n')
+  const cut = leadLedgerEnd(whole, 400)
+  expect(cut.length).toBeLessThan(whole.length)
+  expect(cut.split('\n').slice(0, 2)).toEqual([loose(), row('made', '1797313010', SESSION, AGENT, NEW_PLAN, '-', '-', '-', '-')])
+  expect(cut).not.toContain('나오지 않는 일')
+  // so an agent that is in the ledger is never one that no row names
+  const { state } = paneOf(cut.split('\n'), { now: 1797314010, seen: agentsAre({ id: AGENT, status: 'running', what: '소리 바꾸기' }) })
+  expect([state.unknown, state.workers.filter(one => one.agent === AGENT).map(one => one.status)]).toEqual([undefined, ['running']])
+  expect(leadLedgerEnd(whole, whole.length)).toBe(whole)
+})
+
+test('lead T92 사람의 답을 기다리며 끝난 일은 시간이 지나도 숨기지 않는다', () => {
+  const asks = ['두 가지를 만들었습니다. 어느 쪽으로 할까요?', '다 만들었습니다. 올릴지 정해 주세요.', '올리려면 허가가 필요합니다.']
+  for (const words of asks) {
+    const { view } = paneOf([loose(), ended(AGENT, 1797313600, SIX_PLAN, '-', words)], { now: 1797313600 + 3600 })
+    expect(view.cards.map(card => [card.time, card.foot])).toEqual([['답을 기다림', `에이전트의 마지막 말: ${words}`]])
+    const boxed = paneOf([temp(1, 1797313000, '원인 찾기'), ended(AGENT, 1797313600, TEMP, '-', words)], { now: 1797313600 + 3600 }).view
+    expect([boxed.cards.map(card => card.time), linesOf(boxed)]).toEqual([['답을 기다림'], [['원인 찾기', '답을 기다림']]])
+  }
+  // a stop in a later sentence is about something on the way; "could not" in the first one is the result
+  const later = (words: string) => paneOf([loose(), ended(AGENT, 1797313600, SIX_PLAN, '-', words)], { now: 1797313600 + 3600 }).view.cards.map(card => card.time)
+  expect(later('소리를 바꿨습니다. 처음에는 도구가 막혀 다른 길로 했습니다. 실패 0')).toEqual([])
+  expect(later('소리는 아직 바꾸지 못했습니다. 나머지는 했습니다.')).toEqual(['끝내지 못함'])
+})
+
+test('lead T93 한 차례에 넘긴 말은 가장 새것이 하는 일이고, 앞의 말은 몇 개인지 한 줄이다 — 펼치면 다 보인다', () => {
+  const rows = [loose(), ended(AGENT, 1797313600, SIX_PLAN, '-', '함.'), resumed(AGENT, 1797313700, SIX_PLAN, '말 하나'), resumed(AGENT, 1797313701, SIX_PLAN, '말 둘', 'queued'), resumed(AGENT, 1797313702, SIX_PLAN, '말 셋', 'queued')]
+  const { state } = paneOf(rows, { now: 1797313800, seen: agentsAre({ id: AGENT, status: 'running' }) })
+  const look = (doneLine: 'folded' | 'open') => linesOf(leadView(state, { ...facts(1797313800), signals: [], doneLine }))
+  expect(look('folded')).toEqual([['앞서 넘긴 말 2개', '같은 차례'], ['말 셋', '하는 중']])
+  expect(look('open')).toEqual([['소리 바꾸기', '끝'], ['말 하나', '하는 중'], ['말 둘', '하는 중'], ['말 셋', '하는 중']])
+  for (const pack of [PACKS.english, PACKS.japanese]) for (const text of ['끝 · 기록 못 남김', '끝 · 기록 남기는 중','답을 기다림', '앞서 넘긴 말 2개', '같은 차례']) expect([text, /[가-힣]/.test(toLang(pack ?? null)(text))]).toEqual([text, false])
 })

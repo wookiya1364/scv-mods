@@ -483,7 +483,7 @@ import { APPLIED_LINE, LIVE_IMPORT_KEY, LIVE_ON_NOTE, applyOutcome, importPlan, 
 import type { LiveState } from './model'
 import { drawOutcome, failureLine, isPassDue, openAnswer, planStamp, sameValue } from './model'
 import type { PaneDraws } from './model'
-import { LEAD_COLOR, leadMoves, leadRows, leadSettle, leadSvg, leadView, leadWire, leadWorkers } from './model'
+import { LEAD_COLOR, leadLedgerEnd, leadMoves, leadRows, leadSeenKept, leadSettle,leadSvg, leadView, leadWire, leadWorkers } from './model'
 import type { AskMode, BranchNow, ClearKept, CompactState, Talk, Visual, Gallery, GalleryItem, GalleryOpened, GalleryPublished, GalleryRow, GalleryShelf, GalleryWire, ReviewMode, ReviewData, ReviewWire, FoldFacts, FoldId, Folds, VersionWire, ConfirmStop, Flight, FlowEnd, FlowScene, GearRunRow, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
 
 const PANE = 'scv-dashboard'
@@ -520,7 +520,8 @@ const leadArchivedPlans = atom({ plugin: 'scv-dashboard', key: 'lead-archived' }
 const leadSeenNow = atom({ plugin: 'scv-dashboard', key: 'lead-seen' } as const, null as LeadSeen | null)
 const setLeadSeen = async ($: Api, next: LeadSeen | null) => put(await read($, leadSeenNow), () => next, change => update($, leadSeenNow, change))
 const setLeadArchived = async ($: Api, names: string[]) => put(await read($, leadArchivedPlans), () => names, change => update($, leadArchivedPlans, change))
-// Only the ledger's end is kept: the rows of the workers at work now are its newest ones.
+// Only the ledger's end is kept, with the launch of every agent it names (leadLedgerEnd): the rows of the workers at
+// work now are its newest ones.
 const LEAD_LEDGER_KEEP = 65_536
 const knownRead = { at: 0, list: [] as KnownSession[] }
 const expanded = atom({ plugin: 'scv-dashboard', key: 'expanded' } as const, { steps: false, tests: false, blocks: true } as Expanded)
@@ -1997,7 +1998,7 @@ const setFold = async ($: Api, id: FoldId, isFolded?: boolean): Promise<Folds> =
 // ledger: which of the plans it names are archived.
 const loadLead = async ($: Api, cwd: string) => {
   const whole = String(await $.fs.read(`${cwd ? `${cwd}/` : ''}scv/journal/.lead-ledger`).catch(() => ''))
-  const text = whole.length > LEAD_LEDGER_KEEP ? whole.slice(whole.indexOf('\n', whole.length - LEAD_LEDGER_KEEP) + 1) : whole
+  const text = leadLedgerEnd(whole, LEAD_LEDGER_KEEP)
   await put(await read($, leadLedger), was => (was === text ? was : text), change => update($, leadLedger, change))
   const archive = text === '' ? [] : await $.fs.list(`${cwd ? `${cwd}/` : ''}scv/archive`).catch(() => [])
   await setLeadArchived($, leadArchived(text, archive.filter(one => one.kind === 'dir').map(one => one.name)))
@@ -2017,7 +2018,7 @@ const loadLeadSeen = async ($: Api) => {
     what: one.description ?? '',
     ...(one.parentId || one.spawnedBy ? { isChild: true } : {}),
   })
-  await setLeadSeen($, Array.isArray(agents) ? { agents: agents.map(seen), sessions } : null)
+  await setLeadSeen($, leadSeenKept(await read($, leadSeenNow), Array.isArray(agents) ? { agents: agents.map(seen), sessions } : null, await $.clock.now()))
 }
 
 // The refresh the timer started and that has not ended: the timer starts no other beside it (isPassDue). A refresh
@@ -4532,7 +4533,7 @@ export const register: Register = on => {
     const leadRowsNow = leadRows(await read($, leadLedger), seenNow.own).map(row => ({ ...row, plan: leadPlanSlug(planSlugs, row.plan) }))
     const leadState = leadUnknown(
       leadKept(
-        leadSettle(leadTemp(leadTrue(leadWorkers(leadRealRows(leadRowsNow)), { seen: leadAppSays, now: at, own: seenNow.own, signals: reported }), { seen: leadAppSays }), {
+        leadSettle(leadTemp(leadTrue(leadWorkers(leadRealRows(leadRowsNow)), { seen: leadAppSays, now: at, own: seenNow.own, signals: reported }), { seen: leadAppSays, now: at }), {
           stagesOf: leadStagesOf,
           signals: reported,
           now: at,
