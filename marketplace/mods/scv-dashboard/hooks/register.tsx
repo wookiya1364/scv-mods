@@ -483,7 +483,7 @@ import { APPLIED_LINE, LIVE_IMPORT_KEY, LIVE_ON_NOTE, applyOutcome, importPlan, 
 import type { LiveState } from './model'
 import { drawOutcome, failureLine, isPassDue, openAnswer, planStamp, sameValue } from './model'
 import type { PaneDraws } from './model'
-import { LEAD_COLOR, leadLedgerEnd, leadMoves, leadRows, leadSeenKept, leadSettle,leadSvg, leadView, leadWire, leadWorkers } from './model'
+import { LEAD_COLOR, leadFoldLabel, leadLedgerEnd, leadMoves, leadPieces, leadRows, leadSeenKept, leadSettle, leadView, leadWire, leadWorkers, linesOfPx, svgPx } from './model'
 import type { AskMode, BranchNow, ClearKept, CompactState, Talk, Visual, Gallery, GalleryItem, GalleryOpened, GalleryPublished, GalleryRow, GalleryShelf, GalleryWire, ReviewMode, ReviewData, ReviewWire, FoldFacts, FoldId, Folds, VersionWire, ConfirmStop, Flight, FlowEnd, FlowScene, GearRunRow, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
 
 const PANE = 'scv-dashboard'
@@ -4558,9 +4558,14 @@ export const register: Register = on => {
             doneLine: leadIsDoneOpen ? 'open' : 'folded',
           })
         : null
-    // the green line of a box lives inside a picture that cannot be pressed: this button under it folds and opens every box
+    // A picture takes no press. On the desktop the green line of each box is a real button laid over the picture, in the
+    // room the picture leaves for it; elsewhere the picture draws the line and the button under it is the one to press.
+    // Either button folds and opens every box.
+    const toggleLeadDone = () => void update($, leadDoneOpen, was => !was).catch(() => undefined)
+    const isLeadPressed = e.surface === 'desktop'
     const leadOver = leadLook ? leadLook.cards.reduce((sum, one) => sum + (one.fold?.count ?? 0), 0) : 0
-    const leadDrawn = leadLook ? leadSvg(leadLook, pxOfCells(flowRoom)) : null
+    // a picture higher than the engine takes is drawn in pieces, one under the other: every line stays
+    const leadDrawn = leadLook ? leadPieces(leadLook, pxOfCells(flowRoom), isLeadPressed ? 'buttons' : 'picture') : []
     // how many workers are at work and how many scopes are over: the card's top line, and the picture's other words.
     // Only a worker at work is counted: one that ended, waits or rests has its box in the picture, which says so.
     const leadGoing = leadAtWork(leadState)
@@ -4577,21 +4582,37 @@ export const register: Register = on => {
     // the same line stands beside the title, open or folded: who is at work is seen either way
     foldFacts.leadLine = leadCounts
     const leadCardEl =
-      Svg && leadLook && leadDrawn && leadDrawn.source !== '' && leadDrawn.source.length <= WHEEL_SOURCE_LIMIT
+      Svg && leadLook && leadDrawn.length > 0 && leadDrawn.every(piece => piece.source.length <= WHEEL_SOURCE_LIMIT)
         ? foldCard(
             'lead',
             [
-              <Svg
-                key="lead-picture"
-                source={leadDrawn.source}
-                alt={`에이전트 그림 — ${leadCounts}`}
-                width={leadDrawn.width}
-                height={leadDrawn.height}
-                {...(leadMoves(leadLook) ? { isInteractive: true } : {})}
-              />,
+              <Box key="lead-pictures" flexDirection="column" alignSelf="flex-start">
+                {leadDrawn.map((piece, n) => (
+                  <Box key={`lead-piece-${n}`} flexDirection="column" alignSelf="flex-start">
+                    <Svg
+                      key={`lead-picture-${n}`}
+                      source={piece.source}
+                      alt={`에이전트 그림 — ${[leadCounts, ...(leadDrawn.length > 1 ? [`${n + 1}/${leadDrawn.length}`] : [])].join(' · ')}`}
+                      width={piece.width}
+                      height={piece.height}
+                      {...(leadMoves(leadLook) ? { isInteractive: true } : {})}
+                    />
+                    {piece.spots.map(spot => (
+                      <Box key={`lead-done-at-${spot.card}`} position="absolute" top={linesOfPx(spot.top)} left={0} right={0} flexDirection="row">
+                        <Box width={`${spot.left}%`} flexShrink={0} />
+                        <Box width={`${spot.wide}%`} flexShrink={0} flexDirection="row">
+                          <Button key={`lead-done-${spot.card}`} label={spot.head} plain onPress={toggleLeadDone}>
+                            {leadFoldLabel(spot.head, (piece.width * spot.wide) / 100)}
+                          </Button>
+                        </Box>
+                      </Box>
+                    ))}
+                  </Box>
+                ))}
+              </Box>,
               ...(leadOver > 0
                 ? [
-                    <Button key="lead-done-toggle" plain onPress={() => void update($, leadDoneOpen, was => !was).catch(() => undefined)}>
+                    <Button key="lead-done-toggle" plain onPress={toggleLeadDone}>
                       {[leadIsDoneOpen ? '▾ ' : '▸ ', <Text key="lead-done-toggle-text" dimColor>{say(leadIsDoneOpen ? `끝난 일 ${leadOver}개 접기` : `끝난 일 ${leadOver}개 펼치기`)}</Text>]}
                     </Button>,
                   ]
@@ -5684,7 +5705,7 @@ export const register: Register = on => {
     const tagEl = (label: string, tone: TagTone) => {
       const picture = tagSvg(say(label), tone)
 
-      return Svg ? <Svg source={picture.source} alt={label} width={picture.width} height={picture.height} /> : <Text color={tone === 'away' ? STATE_COLOR.yourTurn : tone === 'idle' ? NOTE_COLOR : ACCENT}>{`[${label}]`}</Text>
+      return Svg ? <Svg source={picture.source} alt={label} width={svgPx(picture.width)} height={picture.height} /> : <Text color={tone === 'away' ? STATE_COLOR.yourTurn : tone === 'idle' ? NOTE_COLOR : ACCENT}>{`[${label}]`}</Text>
     }
     const iconEl = (name: IconName, color: string, alt: string) => (Svg ? <Svg source={iconSvg(name, color)} alt={alt} width={16} height={16} /> : null)
     const dotEl = (state: StageState) => (Svg ? <Svg source={dotSvg(state)} alt={STATE_LABEL[state]} width={8} height={8} /> : <Text color={STATE_COLOR[state]}>{STATE_MARK[state]}</Text>)

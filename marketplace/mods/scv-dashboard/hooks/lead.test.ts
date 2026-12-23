@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { LEAD_COLOR, LEAD_DONE_KEEP_MS, inkPick, leadArchived, leadAtWork, leadBehind, leadDoneByPlan, leadFlow, leadKept, leadLedgerEnd, leadLines, leadMoves, leadPlace, leadPlanOver, leadRealRows, leadRows, leadLoose, leadSeenKept, leadSessions, leadSettle, leadStepName, leadStepNumbers, leadSvg, leadTemp, leadTempNow, leadTrue, leadUnknown, leadView, leadWorkers, nowBarOf, parseLeadSeen, parsePlan } from './model'
+import { LEAD_COLOR, LEAD_DONE_KEEP_MS, SVG_MAX_PX, WHEEL_SOURCE_LIMIT, inkPick, leadArchived, leadAtWork, leadBehind, leadCuts, leadDoneByPlan, leadFlow, leadFoldLabel, leadFoldSpots, leadKept, leadLedgerEnd, leadLines, leadMoves, leadPieces, leadPlace, leadPlanOver, leadRealRows, leadRows, leadLoose, leadSeenKept, leadSessions, leadSettle, leadStepName, leadStepNumbers, leadSvg, leadTemp, leadTempNow, leadTrue, leadUnknown, leadView, leadWorkers, nowBarOf, parseLeadSeen, parsePlan, svgPx, wheelRoomOf } from './model'
 import type { LeadSeen, LeadWorker } from './model'
 import { PACKS, toLang } from './lang'
 import { WORDS } from './words'
@@ -1354,10 +1354,71 @@ test('lead T84 끝난 일은 상자 맨 아래 초록 한 줄로 접히고, 펼�
   const tall = leadSvg({ ...plain, cards: [{ ...first, rows: lines }] }, 400).height
   const short = leadSvg({ ...plain, cards: [{ ...first, rows: [], fold: { head: '▸ 끝난 일 12개', sub: '방금 끝남: 단계 12', count: 12 } }] }, 400).height
   expect(short).toBeLessThan(tall)
-  expect(drawn.source).toContain(`▸ 끝난 일 ${count}개`)
+  expect(drawn.source).toContain(`>끝난 일 ${count}개<`)
+  // a picture takes no press: it never draws the arrow, and leaves the line to the buttons where they stand
+  expect(drawn.source).not.toMatch(/[▸▾]/)
+  const bare = leadSvg(folded, 400, 'buttons')
+  expect(bare.source).not.toContain(`끝난 일 ${count}개`)
+  expect([bare.width, bare.height]).toEqual([drawn.width, drawn.height])
+  // the button's words: the line's own, then only blanks, and none where there is no room
+  expect(leadFoldLabel('▸ 끝난 일 2개', 400).trim()).toBe('▸ 끝난 일 2개')
+  expect(leadFoldLabel('▸ 끝난 일 2개', 400).length).toBeGreaterThan(50)
+  expect(leadFoldLabel('▸ 끝난 일 2개', 40)).toBe('▸ 끝난 일 2개')
+  // each button stands where the picture would have drawn the line, one box wide or two side by side
+  for (const [view, width] of [[folded, 400], [open, 400], [folded, 720], [open, 720]] as const) {
+    const { source, width: wide } = leadSvg(view, width)
+    const bands = [...source.matchAll(/<rect class="rw gn" x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="(\d+)" rx="4"\/><text[^>]*>끝난 일/g)].map(found => found.slice(1).map(Number))
+    const spots = leadFoldSpots(view, width)
+    expect(spots.length).toBe(view.cards.filter(card => card.fold).length)
+    expect(bands.length).toBe(spots.length)
+    spots.forEach((spot, i) => {
+      // the words (20 px) in the middle of the green (24 px), at a whole line of the pane
+      expect([spot.top - 2, bands[i]?.[3], spot.top % 20]).toEqual([bands[i]?.[1], 24, 0])
+      // whole percents, inside the green line and at most one percent short of it at each side
+      const [from, to] = [(spot.left * wide) / 100, ((spot.left + spot.wide) * wide) / 100]
+      const [x, w] = [bands[i]?.[0] ?? 0, bands[i]?.[2] ?? 0]
+      expect(Number.isInteger(spot.left) && Number.isInteger(spot.wide)).toBe(true)
+      expect(from >= x && from < x + wide / 100 && to <= x + w && to > x + w - wide / 100).toBe(true)
+    })
+  }
   expect(drawn.source).toContain('방금 끝남: ')
   // the words are in English and Japanese
   for (const key of ['▸ 끝난 일 {#0}개', '▾ 끝난 일 {#0}개', '끝난 일 {#0}개 펼치기', '끝난 일 {#0}개 접기', '방금 끝남: {0}']) expect(Object.keys(WORDS)).toContain(key)
+})
+
+test('lead T94 그림이 한도보다 길면 줄 사이에서 나뉘고, 나눈 조각에 모든 줄이 하나씩 그대로 있다', () => {
+  const look = { ...facts(1797314060), doneLine: 'open' as const }
+  const view = leadView(stateOf(2), look)
+  const first = view.cards[0]
+  if (!first) throw new Error('no card')
+  const rowsOf = (card: number, count: number) => Array.from({ length: count }, (_, i) => ({ ...first.rows[0]!, tag: null, step: i + 1, name: `일감 ${card}-${i + 1}.`, state: 'done' as const }))
+  const fold = (count: number) => ({ head: `▾ 끝난 일 ${count}개`, sub: '', count })
+  const tall = { ...view, cards: [56, 13, 26, 83, 25, 150].map((count, i) => ({ ...first, rows: rowsOf(i, count), fold: fold(count) })) }
+  for (const width of [300, 400, 700]) {
+    const whole = leadSvg(tall, width, 'buttons')
+    expect(whole.height).toBeGreaterThan(SVG_MAX_PX)
+    const pieces = leadPieces(tall, width, 'buttons')
+    expect(pieces.length).toBeGreaterThan(1)
+    for (const piece of pieces) {
+      expect(piece.height).toBeGreaterThan(0)
+      expect(piece.height <= SVG_MAX_PX && piece.width <= SVG_MAX_PX && piece.source.length <= WHEEL_SOURCE_LIMIT).toBe(true)
+      expect(piece.source).toContain(`height="${piece.height}" viewBox="0 ${piece.top} `)
+    }
+    // one under the other, with no gap and nothing twice
+    expect(pieces.map(piece => piece.top)).toEqual(pieces.map((_, i) => pieces.slice(0, i).reduce((sum, one) => sum + one.height, 0)))
+    expect(pieces.reduce((sum, one) => sum + one.height, 0)).toBe(whole.height)
+    expect(pieces.flatMap(piece => piece.spots.map(spot => spot.top % 20)).every(one => one === 0)).toBe(true)
+    const names = (source: string) => [...source.matchAll(/>(일감 \d+-\d+\.)</g)].map(found => found[1] ?? '')
+    expect(names(whole.source).length).toBe(353)
+    expect(pieces.flatMap(piece => names(piece.source))).toEqual(names(whole.source))
+    expect(pieces.flatMap(piece => piece.spots.map(spot => [spot.card, spot.top + piece.top]))).toEqual(leadFoldSpots(tall, width).map(spot => [spot.card, spot.top]))
+  }
+  // a picture that fits is one piece, the very picture it was; none is none
+  expect(leadPieces(view, 400).map(piece => piece.source)).toEqual([leadSvg(view, 400).source])
+  expect(leadPieces({ ...view, behind: '', cards: [], done: [] }, 400)).toEqual([])
+  // where no place is free it is cut at the limit, and it always ends
+  expect(leadCuts(250, [{ top: 0, bottom: 40 }, { top: 40, bottom: 80 }, { top: 80, bottom: 120 }], 100)).toEqual([80, 180])
+  expect([svgPx(0), svgPx(320), svgPx(99_999), wheelRoomOf(100_000)]).toEqual([1, 320, SVG_MAX_PX, SVG_MAX_PX])
 })
 
 // ── work that is over leaves its line, and work that is not stays: ends that were never written, words sent on since ──
