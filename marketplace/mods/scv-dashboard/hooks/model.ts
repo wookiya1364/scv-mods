@@ -7155,8 +7155,9 @@ const LEAD_KINDS: readonly string[] = ['add', 'change', 'delete']
 // doneAt: when the worker said that passed work was over (the ledger's finish row); null while it is open.
 // by · isAtRest: in a temp plan's box, whose words they are and whether that agent is not at work (leadTemp) — one box
 // holds many agents, and a word is only as far as the agent it was sent to. isEarlier: a word of the same go as a newer
-// one (leadGoWords).
-export type LeadForward = { kind: LeadKind; at: number; note: string; doneAt: number | null; by?: string; isAtRest?: boolean; isEarlier?: boolean }
+// one (leadGoWords). isName: the newest word of an agent that is not at work and is past what it was launched for
+// (leadNamed): what the agent was doing goes by this word, so its line carries the agent's own state.
+export type LeadForward = { kind: LeadKind; at: number; note: string; doneAt: number | null; by?: string; isAtRest?: boolean; isEarlier?: boolean; isName?: boolean }
 // status: running — at work; reported — it said its steps are over and the host has not closed it yet; stopped —
 // it stopped before something that needs the person's yes; ended — the agent ended with no report (the ledger's end
 // row, written by core's hook when a subagent stops): its scope is not over, so it keeps its box — the same box, at
@@ -7177,6 +7178,8 @@ export type LeadForward = { kind: LeadKind; at: number; note: string; doneAt: nu
 // agent needed was refused to it (core's block row) — kept only for work with no step numbers, where no step says so.
 // firstEndAt: when it first ended — what it was launched for is over by then, and the words sent on since are its work.
 // isUnrecorded: the app says it finished ('completed') and no row says so — only the record is missing.
+// isEndUnknown: it is not at work, and neither a row nor the app says how it ended: nothing is said of it but that.
+// said: how its last words leave its work, when core wrote that into the end row (LeadSaid).
 export type LeadWorker = {
   agent: string
   plan: string
@@ -7186,6 +7189,7 @@ export type LeadWorker = {
   forwards: LeadForward[]
   tries?: number
   endNote?: string
+  said?: LeadSaid
   isSession?: boolean
   note?: string
   aliases?: string[]
@@ -7200,22 +7204,24 @@ export type LeadWorker = {
   isBlocked?: boolean
   firstEndAt?: number
   isUnrecorded?: boolean
+  isEndUnknown?: boolean
   tasks?: LeadTask[]
 }
 // One work of a temp plan (leadTemp): an agent started with no plan named, and how far it is. short: it ended before
-// its work was over. endNote: the agent's own last words. made: the plans it wrote. passed: how many words were sent
-// on to it.
-export type LeadTask = { agent: string; name: string; state: 'running' | 'starting' | 'waiting' | 'stopped' | 'short' | 'asking' | 'done'; startedAt: number; endedAt: number; endNote?: string; made?: string[]; passed?: number; isUnrecorded?: boolean; isPastFirst?: boolean }
+// its work was over; lost: nobody says how it ended (isEndUnknown); asking · waits: its last words ask the person, or
+// say it goes on when something has come (LeadSaid) — the app does not say it waits, as it does of 'waiting'. endNote: the agent's own last words. made: the
+// plans it wrote. passed: how many words were sent on to it. word: the newest word sent on since it first ended — what
+// it did last goes by it. goAt: when the work it has in hand was given (leadGoAt).
+export type LeadTask = { agent: string; name: string; state: 'running' | 'starting' | 'waiting' | 'stopped' | 'short' | 'lost' | 'asking' | 'waits' | 'done'; startedAt: number; endedAt: number; endNote?: string; made?: string[]; passed?: number; isUnrecorded?: boolean; isPastFirst?: boolean; word?: string; goAt?: number }
 // The host's words for work that stopped short: such an end row does not finish anything.
 const LEAD_SHORT_END = /멈춤|멈췄|막힘|막혀|막혔|못 ?끝|끝내지 못|못 ?받|찾지 못|끊겨|끊김|실패|stopped|blocked|unfinished|not finished|failed/i
 // How long an agent's own last words wait for the host to read them.
 export const LEAD_READ_MS = 10 * 60_000
 // An agent that ended with a result in its own words, which the host has not answered (isTaken not set yet), and
-// nothing on the way stopped it. Its own words are a sentence or more, so they are read by where a stop stands in them
-// (LEAD_TASK_SHORT), not by a word anywhere: "the 0 failed tests" and "it is no longer blocked" are results. One that
-// finished with only its record missing (isUnrecorded) has no words, and is a result too.
+// nothing on the way stopped it. Its own words say whether they are a result (leadSaid): work it waits for, a question
+// or a part left is none. One that finished with only its record missing (isUnrecorded) has no words, and is one too.
 const isLeadUnread = (worker: LeadWorker): boolean =>
-  worker.status === 'ended' && !worker.isSession && worker.endedAt !== undefined && worker.isTaken === undefined && !worker.isBlocked && (worker.isUnrecorded === true || (worker.endNote !== undefined && !isShortNote(worker.endNote)))
+  worker.status === 'ended' && !worker.isSession && worker.endedAt !== undefined && worker.isTaken === undefined && !worker.isBlocked && (worker.isUnrecorded === true || saidOf(worker) === 'done')
 // Whether an agent's own words say it stopped short: the note is it or ends with it, or its first sentence — what the
 // note is about — ends with a stop or a "could not". A stop in a later sentence is about something on the way.
 const isShortNote = (note: string): boolean => {
@@ -7223,10 +7229,50 @@ const isShortNote = (note: string): boolean => {
 
   return LEAD_TASK_SHORT.test(note) || LEAD_TASK_SHORT.test(first) || /(지 못했(습니다|음|다)|못 ?[가-힣]{1,5}(음|함|냄|김|됨|습니다))[\s.!…]*$/.test(first)
 }
-// An agent's last words that ask the person for something: a question at the end, "decide", "a yes is needed". It waits
-// for an answer, and only the host's next word to it says it got one: it is never settled by time.
-const LEAD_ASKS = /([?？]|까요)[\s.!…)」”"']*$|(정해|골라|답해|결정해|허락해|허가해) ?(주세요|주셔야)|(허가|허락|결정|답)(이|가|을|를)? ?(하나씩 ?)?(더 ?)?(필요|기다|받아야)|(needs?|waiting for) (your|a) (answer|decision|approval|yes)/i
-const isAsking = (worker: LeadWorker): boolean => worker.status === 'ended' && !worker.isSession && worker.isTaken === undefined && worker.endNote !== undefined && LEAD_ASKS.test(worker.endNote)
+// How an agent's last words leave its work: 'done' — over; 'wait' — it goes on when something behind it, or an hour, has
+// come; 'ask' — it waits for the person's answer, choice or yes; 'left' — a part is left, or it stopped short.
+export type LeadSaid = 'done' | 'wait' | 'ask' | 'left'
+const LEAD_WAITS =
+  /기다리(는 중|고 있|겠|며)|기다립니다|기다린 (뒤|후)|[^인] 기다림|(^|[^가-힣])[가-힣]{1,6}는 중(입니다|이고|이라|이며|임|[^\p{L}\p{N}]*$)|(돌|돌리|받|만들|찍|뽑|굽|올리|확인하)고 있(습니다|고|음|어)|뒤에서 (시작|돌|도는)|(끝나면|오면|되면|뜨면|풀리면|알리면) .*(겠습니다|겠음)[^\p{L}\p{N}]*$|(끝나면|오면) .*(알림|알려|알립|마무리|보고|이어|넘어|시작|검토|만듭|넣습)|\d+시( ?\d+분)?(부터|쯤|에) .*(받습니다|시작합니다|겠습니다)[^\p{L}\p{N}]*$|분?부터입니다|(오면|끝나면|풀리면|되는 대로|지는 대로) .*(받|이어|잇|올리)[^.]{0,8}(습니다|니다|음)|(풀릴|끝날|올) 때까지 .*(없습니다|기다)|waiting (for|until)|still running|running in the background|I.ll (continue|check|resume|go on)/iu
+const LEAD_ASKS =
+  /(골라|정해|답해|결정해|허락해|허가해) ?(주세요|주시면|주셔야|야 (합|함|할))|(하나|어느|할지|되는지)[^.?!]*(골라|알려) ?(주세요|주시면)|(허가|허락|결정|답)(이|가|을|를)? ?(하나씩 ?)?(더 ?)?(있어야|필요|기다|받아야|주시면|오면)|(사용자|사람)가 (정할|고를|답할) (차례|때)|(needs?|waiting for) (your|a) (answer|decision|approval|yes)|([?？]|까요)[^\p{L}\p{N}]*$/iu
+const LEAD_STOPS = /절반만|나머지[^.]*아직|(멈췄|막혔)(습니다|음|다)[^\p{L}\p{N}]*$|안 됐(습니다|음|다)|만 남(았|음)|끝난 것이 아|끝나지 않/iu
+const LEAD_LEAVES =
+  /멈췄|멈춥|멈춤|멈추고|막혔(습|고|음|어|다)|막혀|막힘|막아서|못 ?끝|못 ?했|못했|못함|못 ?받|절반|중간까지|일부만|남기고|남았|남음|남아 있(습|고|음|어)|남은 (것|일)(은|이) |나머지는|아직|unfinished|not finished|stopped|blocked|remain/iu
+// What an agent often says it did not do without its work being unfinished — a check, a test, a commit, a release — and
+// a stop it tells of that is over: "fixed what was stuck", "went another way".
+const LEAD_ASIDE = /커밋|배포|확인|시험|서버[^.]*(올리|올려|반영|적용|켜|시작)|실제|눈으로|귀로|보지|들어 ?보|기록|지시|commit|deploy|막힘을|막혔던|못 받던|멈춤 없이|다른 (길|방법)(로|으로)/iu
+// Said outright that something is left, the work is not over, whatever it is — a check, a test or a release too.
+const LEAD_REMAINS =
+  /남았([^던]|$)|남음|남습니다|남아 ?있(습|고|음|어|다|네|으)|남은 ?(건|게|(것|일|거|단계|작업|부분)(은|는|이|가|:| :))( |$)|아직(입니다|이다|임|이에요|이고|이며|[^\p{L}\p{N}]*$)|(is|are) left|still pending|still remain|remains? to|not finished|unfinished/iu
+// A record or a result file that stays behind is no work left.
+const LEAD_KEPT = /(기록|로그|결과|파일|사진|흔적)(은|는|이|가|도|만)? ([가-힣/]+에 |그대로 |계속 )?(남았|남음|남아 ?있)|막힘을|막혔던|못 받던/u
+// "Nothing is left" says no part is left: such words are taken out before the rest is read. Not in a sentence with a
+// condition — "until the build ends there is nothing left to do" waits, "nothing left but the sound" has a part left.
+const LEAD_CONDITION = /때까지|동안|말고|빼고|외에|밖에|제외|(^|[^화장측전정표도단])면[ ,]|(뒤|후)(에|에는)?,? (더 |이제 )?(남은|할)/u
+const LEAD_NOTHING =
+  /((아직|더|더는|이제|따로|현재) )*((남은|남아 있는|남겨 둔|더 할|안 끝난|끝나지 않은|못 ?끝낸|못 ?받은|못 ?한|막힌|멈춘|미룬|기다리는( 중인)?|기다릴|(뒤에서 )?(도는|돌고 있는)|(답|허락|허가|결정|선택)(이|을|를)? ?(필요한|기다리는|받아야 할|받을)|(정|결정|선택)(할|해야 할)|고를|골라야 할|물을) (것|거|건|게|일|곳|문제|작업|단계|부분|시험|명령|에이전트)|막힘|멈춤|기다림)(은|는|이|가|도)?( (하나도|더는?|이제|따로|전혀))* 없(습니다|었습니다|었음|음|다(?!고|면|는)|고|으며|네요|어요|이)|(nothing|no (work|tasks?|steps?|items?|parts?))( else)?( is| are)?( left)? ?(remains?|remaining|left|blocked|unfinished)|no remaining [a-z]+/giu
+const leadDenied = (sentence: string): string => (LEAD_CONDITION.test(sentence) ? sentence : sentence.replace(LEAD_NOTHING, ''))
+// The words of an end row whose agent did not say which (core writes it into the row's evidence column: 'said:wait'),
+// by the first three sentences of its note. Core's scv_lead_said_kind reads the whole message with the same words.
+// Words can be missed, so it leans to "not over": a doubt keeps the box.
+export const leadSaid = (note: string): LeadSaid => {
+  const head = note
+    .replace(/([.?!])["”)*]*\s+/gu, '$1\n')
+    .split('\n')
+    .filter(one => one.trim() !== '')
+    .slice(0, 3)
+    .map(leadDenied)
+  if (head.some(one => LEAD_WAITS.test(one) && !/고쳤|바꿨|없앴/.test(one))) return 'wait'
+  if (head.some(one => LEAD_ASKS.test(one) && !/훅이? ?(막|거절)/.test(one))) return 'ask'
+
+  return isShortNote(note) || head.some(one => (LEAD_STOPS.test(one) && !/기록|지시|plan-link/.test(one)) || (LEAD_LEAVES.test(one) && !LEAD_ASIDE.test(one)) || (LEAD_REMAINS.test(one) && !LEAD_KEPT.test(one))) ? 'left' : 'done'
+}
+// How an ended agent's last words leave its work; undefined: it is not at rest, the host took its result, or it said nothing.
+const saidOf = (worker: LeadWorker): LeadSaid | undefined =>
+  worker.status !== 'ended' || worker.isSession || worker.isTaken !== undefined ? undefined : (worker.said ?? (worker.endNote === undefined ? undefined : leadSaid(worker.endNote)))
+// It waits for the person's answer, and only the host's next word to it says it got one: it is never settled by time.
+const isAsking = (worker: LeadWorker): boolean => saidOf(worker) === 'ask'
 // note · plans: what a scope with no step numbers was, kept so its finished line still says it. made: the plans the
 // worker wrote while at work. isSession: a dedicated session's scope. tasks: the works of a temp plan (leadTemp).
 // maker: of a temp plan, the one work that wrote a plan still open — what its finished line tells of (leadKept).
@@ -7358,7 +7404,7 @@ export const leadWorkers = (rows: readonly LeadRow[]): LeadState =>
       const put = (next: LeadWorker): LeadState => ({ ...state, workers: state.workers.map(one => (one === worker ? next : one)) })
       if (row.kind === 'resume') {
         // what it said at its last end is no word about this round
-        const { endNote: _note, endedAt: _endedAt, isTaken: _isTaken, mismatch, ...rest } = worker
+        const { endNote: _note, said: _said, endedAt: _endedAt, isTaken: _isTaken, mismatch, ...rest } = worker
         // 'resumed': the agent had ended and this word woke it. The words before it are over, whether or not their end
         // was written down (the hook that writes it can be cut off). A check that could not compare is made again at
         // the next end; one that did not match still says so
@@ -7400,7 +7446,10 @@ export const leadWorkers = (rows: readonly LeadRow[]): LeadState =>
         if (row.what !== 'auto' && endedAt !== undefined && worker.endNote !== undefined && !worker.forwards.some(one => one.kind !== 'more' && one.at >= endedAt))
           return put({ ...worker, isTaken: !(LEAD_TEMP.test(worker.plan) ? LEAD_TASK_SHORT : LEAD_SHORT_END).test(row.note) })
 
-        return put({ ...worker, status: 'ended', endedAt: row.at, firstEndAt: worker.firstEndAt ?? row.at, isTaken: undefined, forwards: passedBy,...(row.note !== '' && row.note !== 'auto' ? { endNote: row.note } : {}) })
+        const { said: _said, ...rest } = worker
+        const said = row.evidence.match(/^said:(wait|ask|left)$/)?.[1] as LeadSaid | undefined
+
+        return put({ ...rest, status: 'ended', endedAt: row.at, firstEndAt: worker.firstEndAt ?? row.at, isTaken: undefined, forwards: passedBy, ...(said ? { said } : {}), ...(row.note !== '' && row.note !== 'auto' ? { endNote: row.note } : {}) })
       }
       if (row.kind === 'close')
         return {
@@ -7498,8 +7547,9 @@ export const leadTrue = (state: LeadState, facts: { seen: LeadSeen | null; now: 
     const isOldEnd = over?.overAt !== undefined && over.overAt < givenAt
     if ((mine.length === 0 || isOldEnd) && now - givenAt < LEAD_START_MS) return { ...worker, status: 'starting' }
     // the app says it finished, and no row does: only the record is missing, and its words are over. An agent that
-    // failed or was stopped, and one the app says nothing about, keep their words open: nothing says those are done
-    if (!over || isOldEnd) return { ...worker, status: 'ended' }
+    // failed or was stopped, and one the app says nothing about, keep their words open: nothing says those are done.
+    // Of the last one nothing is known at all, so it is not said to have stopped short
+    if (!over || isOldEnd) return { ...worker, status: 'ended', ...(mine.some(one => one.status === 'failed' || one.status === 'killed') ? {} : { isEndUnknown: true }) }
     const endedAt = Math.max(over.overAt ?? 0, givenAt)
 
     return { ...worker, status: 'ended', isUnrecorded: true, endedAt, firstEndAt: worker.firstEndAt ?? endedAt, forwards: overBy(worker.forwards, endedAt) }
@@ -7533,7 +7583,7 @@ const LEAD_TASK_SHORT =
 // The state with the works of each temp plan put together: one temp plan is one box, however many agents are in it,
 // and one finished line when all of them are over. A work is over when its agent ended with a result, or the host took
 // it; it stopped short when the app says the agent failed or was stopped, when its last words say so, or when it ended
-// with no word at all. A box with a work that stopped short stays, at rest. Asked after leadTrue, so the works are at
+// with no word at all; one whose last words wait or ask (LeadSaid) is not over either. A box with a work that stopped short stays, at rest. Asked after leadTrue, so the works are at
 // work only when their agents are.
 // A work whose record alone is missing (isUnrecorded) is over too, but its line stays for LEAD_READ_MS so it is seen
 // (now: the clock; without it the line goes at once).
@@ -7542,9 +7592,16 @@ export const leadTemp = (state: LeadState, facts: { seen: LeadSeen | null; now?:
   if (!state.workers.some(isTemp) && !state.finished.some(isTemp)) return state
   const appSays = (worker: LeadWorker, ...words: string[]) => facts.seen !== null && facts.seen.agents.some(one => one.id === worker.agent && words.includes(one.status))
   const isShort = (worker: LeadWorker) =>
-    worker.isTaken !== undefined ? !worker.isTaken : appSays(worker, 'failed', 'killed') || (worker.endNote === undefined ? !appSays(worker, 'completed') : LEAD_TASK_SHORT.test(worker.endNote))
-  const stateOf = (worker: LeadWorker): LeadTask['state'] =>
-    worker.status === 'running' || worker.status === 'starting' || worker.status === 'waiting' || worker.status === 'stopped' ? worker.status : isAsking(worker) ? 'asking' : worker.status === 'reported' || !isShort(worker) ? 'done' : 'short'
+    worker.isTaken !== undefined ? !worker.isTaken : appSays(worker, 'failed', 'killed') || (saidOf(worker) === undefined ? worker.endNote === undefined && !appSays(worker, 'completed') : saidOf(worker) === 'left')
+  const stateOf = (worker: LeadWorker): LeadTask['state'] => {
+    if (worker.status === 'running' || worker.status === 'starting' || worker.status === 'waiting' || worker.status === 'stopped') return worker.status
+    if (worker.isEndUnknown) return 'lost'
+    const said = saidOf(worker)
+    if (said === 'ask') return 'asking'
+    if (said === 'wait' && !appSays(worker, 'failed', 'killed')) return 'waits'
+
+    return worker.status === 'reported' || !isShort(worker) ? 'done' : 'short'
+  }
   const madeOf = (one: { made?: string[] }) => (one.made ? { made: one.made } : {})
   const taskOf = (worker: LeadWorker): LeadTask => ({
     agent: worker.agent,
@@ -7556,7 +7613,8 @@ export const leadTemp = (state: LeadState, facts: { seen: LeadSeen | null; now?:
     ...madeOf(worker),
     ...(worker.forwards.length > 0 ? { passed: worker.forwards.length } : {}),
     ...(isJustUnrecorded(worker) ? { isUnrecorded: true } : {}),
-    ...(isPastFirst(worker) ? { isPastFirst: true } : {}),
+    ...(isPastFirst(worker) ? { isPastFirst: true, goAt: leadGoAt(worker) } : {}),
+    ...(leadLastWord(worker) ? { word: leadLastWord(worker)?.note ?? '' } : {}),
   })
   const isJustUnrecorded = (worker: LeadWorker) => worker.isUnrecorded === true && facts.now !== undefined && facts.now - (worker.endedAt ?? facts.now) < LEAD_READ_MS
   const closedOf = (one: LeadDone): LeadTask => ({ agent: one.agent, name: one.note || one.agent, state: 'done', startedAt: one.startedAt, endedAt: one.endedAt, ...madeOf(one) })
@@ -7573,7 +7631,7 @@ export const leadTemp = (state: LeadState, facts: { seen: LeadSeen | null; now?:
       isOver: tasks.every(one => one.state === 'done' && !one.isUnrecorded),
       status,
       // each word with whose it is, and whether that agent is at work: the box is, when any of its agents is
-      forwards: mine.flatMap(one => one.forwards.map(each => ({ ...each, by: one.agent, ...(one.status === 'running' ? {} : { isAtRest: true }) }))).sort((a, b) => a.at - b.at),
+      forwards: mine.flatMap(one => leadNamed(one).forwards.map(each => ({ ...each, by: one.agent, ...(one.status === 'running' ? {} : { isAtRest: true }) }))).sort((a, b) => a.at - b.at),
       facts: { agent: plan, plan, steps: '', startedAt: Math.min(...tasks.map(one => one.startedAt)), endedAt: Math.max(...tasks.map(one => one.endedAt)), tasks, ...(made.length > 0 ? { made } : {}) },
     }
   })
@@ -7612,7 +7670,7 @@ export const leadAtWork = (state: LeadState): { agents: number; sessions: number
 export const leadTempNow = (state: LeadState): { plan: string; at: number; count: number } | null => {
   const box = state.workers.filter(one => one.tasks?.some(task => task.state === 'running')).pop()
 
-  return box ? { plan: box.plan, at: Math.max(...(box.tasks ?? []).map(task => task.startedAt)), count: (box.tasks ?? []).filter(task => task.state === 'running').length } : null
+  return box ? { plan: box.plan, at: Math.max(...(box.tasks ?? []).map(task => (task.state === 'running' ? (task.goAt ?? task.startedAt) : task.startedAt))), count: (box.tasks ?? []).filter(task => task.state === 'running').length } : null
 }
 
 // The step numbers a bundle names: '1-3' → 1 2 3, '4,5,7' → 4 5 7.
@@ -7628,8 +7686,25 @@ export const leadStepNumbers = (steps: string): number[] =>
       return Array.from({ length: to - from + 1 }, (_, i) => from + i)
     })
 
-// Whether a worker at work is past what it was launched for: it ended once, and a word sent on since is in its hands.
-const isPastFirst = (worker: LeadWorker): boolean => worker.status === 'running' && worker.firstEndAt !== undefined && worker.forwards.some(one => one.doneAt === null)
+// The newest word sent on to a worker since it first ended: what it does, or did last. undefined: none was.
+const leadLastWord = (worker: LeadWorker): LeadForward | undefined => {
+  const { firstEndAt } = worker
+
+  return firstEndAt === undefined ? undefined : worker.forwards.filter(one => one.at >= firstEndAt).pop()
+}
+// Whether a worker is past what it was launched for: it ended once, and a word sent on since is in its hands — or was,
+// when it is not at work now.
+const isPastFirst = (worker: LeadWorker): boolean =>
+  worker.firstEndAt !== undefined && (worker.status === 'running' ? worker.forwards.some(one => one.doneAt === null) : leadLastWord(worker) !== undefined)
+// When the work a worker has in hand was given: its launch, or — past that — the first word of this go still open.
+const leadGoAt = (worker: LeadWorker): number =>
+  worker.status === 'running' && isPastFirst(worker) ? Math.max(worker.startedAt, Math.min(...worker.forwards.filter(one => one.doneAt === null).map(one => one.at))) : worker.startedAt
+// The worker with the word it goes by marked (isName), when it is not at work and past what it was launched for.
+const leadNamed = (worker: LeadWorker): LeadWorker => {
+  const name = worker.status !== 'running' && isPastFirst(worker) ? leadLastWord(worker) : undefined
+
+  return name ? { ...worker, forwards: worker.forwards.map(one => (one === name ? { ...one, isName: true } : one)) } : worker
+}
 
 // The words passed to a worker, for its lines: of the words sent on in one go of an agent, the newest is what it does;
 // the ones before it are one line that tells how many. They are open too — nothing says which are done until the
@@ -7652,8 +7727,9 @@ export const leadGoWords = (worker: LeadWorker): LeadWorker => {
 // One line of a worker's flow. held: the step it had in hand when the host passed a change or a delete — set down
 // until that is over.
 export type LeadFlowState = 'done' | 'review' | 'doing' | 'held' | 'waiting' | 'blocked'
-// tag: what kind of passed work the line is (null: a step of the plan, with its number).
-export type LeadFlowRow = { tag: LeadKind | null; step: number | null; name: string; state: LeadFlowState; isEarlier?: boolean }
+// tag: what kind of passed work the line is (null: a step of the plan, with its number). isName · by: of a word its
+// agent goes by (LeadForward).
+export type LeadFlowRow = { tag: LeadKind | null; step: number | null; name: string; state: LeadFlowState; isEarlier?: boolean; isName?: boolean; by?: string }
 
 // A step's name as the picture says it: the sentence of its plan line, the code marks (`) around names taken off —
 // the picture is read as plain words. ('`notes/a.txt` 에 한 줄을 쓴다 — …' → 'notes/a.txt 에 한 줄을 쓴다')
@@ -7687,6 +7763,7 @@ export const leadFlow = (worker: LeadWorker, stages: readonly Stage[], signals: 
     step: null,
     name: one.note,
     ...(one.isEarlier ? { isEarlier: true } : {}),
+    ...(one.isName ? { isName: true, ...(one.by === undefined ? {} : { by: one.by }) } : {}),
     state: one.doneAt !== null ? 'done' : isAtWork && !one.isAtRest && !one.isEarlier && (one.kind !== 'add' || stand === null || isOver(stand)) ? 'doing' : 'waiting',
   })
   const stepRow = (step: number): LeadFlowRow => {
@@ -7736,20 +7813,26 @@ const leadLooseFacts = (worker: LeadWorker): { note?: string; plans?: string[]; 
 // doing another way. Across several plans, one line a plan; on one plan the pane has, the launch's words (what the
 // worker is to do). A worker the box already names by those words (no plan, or a plan the pane does not have) has no
 // line of its own. What the host passed to it follows, as in a flow. The line's state is the worker's own — but once it
-// ended and was woken by a new word, what it was launched for is over: the new word is what it does.
+// ended and was woken by a new word, what it was launched for is over: the new word is what it does, and once it is at
+// rest again the state stands on that word.
 // titleOf: a plan's title (the folder name itself when the pane does not have the plan).
 export const leadLoose = (worker: LeadWorker, titleOf: (plan: string) => string): LeadFlowRow[] => {
-  const state: LeadFlowState = isPastFirst(worker) || worker.isUnrecorded ? 'done' : worker.status === 'running' ? 'doing' : worker.status === 'reported' ? 'done' : worker.status === 'stopped' ? 'held' : 'waiting'
+  const isPast = isPastFirst(worker)
+  const state: LeadFlowState = worker.isUnrecorded ? 'done' : worker.status === 'running' ? 'doing' : worker.status === 'reported' ? 'done' : worker.status === 'stopped' ? 'held' : 'waiting'
   const plans = [worker.plan, ...(worker.plans ?? [])].filter(plan => plan !== '')
   const names = plans.length > 1 ? plans.map(plan => leadShort(titleOf(plan))) : leadWords(worker) !== '' && plans.length === 1 && titleOf(worker.plan) !== worker.plan ? [leadWords(worker)] : []
 
-  return [...names.map((name): LeadFlowRow => ({ tag: null, step: null, name, state })), ...leadFlow({ ...worker, steps: '' }, [], [])]
+  return [
+    ...names.map((name): LeadFlowRow => ({ tag: null, step: null, name, state: isPast ? 'done' : state })),
+    ...leadFlow({ ...leadNamed(worker), steps: '' }, [], []).map(row => (row.isName ? { ...row, state } : row)),
+  ]
 }
 
 // A scope that is over without the host having closed it is a finished scope, not a box that says it must be given
 // again. Its passed work is all over, and one of these holds:
-// - its steps are all over (done, or done and waiting for a look), and its agent ended. A dedicated session needs no
-//   end: it is another session, and no hook of this one writes its end row.
+// - its steps are all done, and its agent ended. A dedicated session needs no end: it is another session, and no hook of
+//   this one writes its end row. A step that waits for a person's look is not done: the box stays and says so — for a
+//   day, as a finished scope does (the plan's own line keeps saying it after that).
 // - it has no step numbers to look at, and the host took the result after its agent's own end (isTaken), with no tool
 //   call refused to the agent on the way — or the host said nothing about that result for LEAD_READ_MS (now: the
 //   clock; without it only the host's word counts).
@@ -7778,10 +7861,11 @@ export const leadSettle = (state: LeadState, facts: { stagesOf: (plan: string) =
     const isOver = (step: number) => stages[step - 1]?.state === 'done' || stages[step - 1]?.state === 'review'
     if (numbers.length === 0) return (worker.isTaken && !worker.isBlocked) || isLeft(worker) ? (worker.endedAt ?? null) : null
     if (!numbers.every(isOver)) return null
-    if (worker.endedAt !== undefined) return worker.endedAt
     const overAt = (step: number) => facts.signals.find(one => one.plan === worker.plan && one.step === step && (one.state === 'done' || one.state === 'review'))?.at ?? 0
+    const at = worker.endedAt ?? Math.max(worker.startedAt, ...numbers.map(overAt), ...worker.forwards.map(one => one.doneAt ?? 0))
+    const isLooked = numbers.every(step => stages[step - 1]?.state === 'done')
 
-    return Math.max(worker.startedAt, ...numbers.map(overAt), ...worker.forwards.map(one => one.doneAt ?? 0))
+    return isLooked || (facts.now !== undefined && facts.now - at >= LEAD_DONE_KEEP_MS) ? at : null
   }
   const ends = state.workers.map(worker => ({ worker, endedAt: endOf(worker) }))
   const doneOf = (worker: LeadWorker, endedAt: number): LeadDone => ({ agent: worker.agent, plan: worker.plan, steps: worker.steps, startedAt: worker.startedAt, endedAt, ...leadLooseFacts(worker), ...(worker.made ? { made: worker.made } : {}), ...(worker.isSession ? { isSession: true } : {}) })
@@ -7813,7 +7897,7 @@ export const leadPlanOver = (plan: Plan | undefined): boolean =>
 // but when one of its works wrote a plan that is still open, its line stays, for a day at most: it tells of that work
 // (maker) and of the open plans it wrote. Of several such works, the newest.
 // Open boxes are never touched — but a temp plan whose works are all over, some of them short, leaves a day after the
-// last one too: nobody closes it. The ledger keeps every row. isOver: whether a plan is over or stands in the
+// last one too, and so does work with no step numbers that ended with words of its own: nobody closes them. The ledger keeps every row. isOver: whether a plan is over or stands in the
 // project's archive — of a plan the pane does not know nothing is said, so only the time counts.
 export const leadKept = (state: LeadState, facts: { now: number; isOver: (plan: string) => boolean }): LeadState => {
   const openOf = (task: LeadTask) => (task.made ?? []).filter(plan => !facts.isOver(plan))
@@ -7828,7 +7912,8 @@ export const leadKept = (state: LeadState, facts: { now: number; isOver: (plan: 
     return facts.now - one.endedAt < LEAD_DONE_KEEP_MS && !(plans.length > 0 && plans.every(facts.isOver))
   }
   const finished = state.finished.flatMap(one => (one.tasks ? tempShown(one, one.tasks) : isShown(one) ? [one] : []))
-  const workers = state.workers.filter(one => !(one.tasks && one.status === 'ended' && facts.now - (one.endedAt ?? one.startedAt) >= LEAD_DONE_KEEP_MS))
+  const isLoose = (one: LeadWorker) => one.tasks !== undefined || (!one.isSession && one.endNote !== undefined && leadStepNumbers(one.steps).length === 0)
+  const workers = state.workers.filter(one => !(isLoose(one) && one.status === 'ended' && facts.now - (one.endedAt ?? one.startedAt) >= LEAD_DONE_KEEP_MS))
 
   return finished.length === state.finished.length && finished.every((one, i) => one === state.finished[i]) && workers.length === state.workers.length ? state : { ...state, workers, finished }
 }
@@ -7855,8 +7940,9 @@ export const leadArchived = (text: string, archived: readonly string[]): string[
 // still); none: nothing was passed (grey, dashed).
 export type LeadLink = { tone: 'open' | 'past' | 'none'; text: string }
 // isTask: a work of a temp plan — its words start at the box's edge (it has no number), and once over it is grey with
-// only its state word in colour, so the works going on stand out.
-export type LeadCard = { name: string; time: string; scope: string; isBusy: boolean; link: LeadLink; rows: (LeadFlowRow & { label: string; tagText: string; isTask?: boolean; warn?: 'bad' | 'ask' })[]; foot: string; fold?: LeadFold }
+// only its state word in colour, so the works going on stand out. sub: why this one line stands so, right under it.
+// foot: the same of the whole box, under its lines.
+export type LeadCard = { name: string; time: string; scope: string; isBusy: boolean; link: LeadLink; rows: (LeadFlowRow & { label: string; tagText: string; isTask?: boolean; warn?: 'bad' | 'ask'; sub?: string })[]; foot: string; fold?: LeadFold }
 // What a box says of its finished lines folded into one: head — the green line ('▸ 끝난 일 21개'), sub — under it, the
 // one that ended newest.
 // box: which box it is, the same from one drawing to the next.
@@ -7887,7 +7973,9 @@ export type LeadView = { behind: string; said: LeadTwoLines | null; hostTitle: s
 export const LEAD_TAG: Record<LeadKind, string> = { add: '추가', change: '변경', delete: '삭제', more: '이어서' }
 export const LEAD_STATE: Record<LeadFlowState, string> = { done: '끝', review: '끝 · 확인 기다림', doing: '하는 중', held: '잠시 내려놓음', waiting: '대기', blocked: '막힘' }
 // How a work of a temp plan stands, in words.
-const LEAD_TASK_WORD: Record<LeadTask['state'], string> = { running: '하는 중', starting: '시작을 기다림', waiting: '뒤에서 돌린 일을 기다림', stopped: '멈춤 · 허가를 기다림', short: '끝내지 못함', asking: '답을 기다림', done: '끝' }
+const LEAD_TASK_WORD: Record<LeadTask['state'], string> = { running: '하는 중', starting: '시작을 기다림', waiting: '뒤에서 돌린 일을 기다림', stopped: '멈춤 · 허가를 기다림', short: '끝내지 못함', lost: '끝 기록 없음', asking: '답을 기다림', waits: '아직 기다리는 중', done: '끝' }
+// Every step of a scope is over, and one of them waits for a person's look.
+const LEAD_LOOK = '확인 기다림'
 // The app says the agent finished, and its end was not written down.
 const LEAD_UNRECORDED = '끝 · 기록 못 남김'
 // For this long after that the hook may still be at its check (its limit is 10 s): the record is on its way.
@@ -7995,6 +8083,11 @@ export const leadView = (
 
     return leadStepNumbers(worker.steps).some(step => stages[step - 1] !== undefined && stages[step - 1]?.state !== 'done' && stages[step - 1]?.state !== 'review')
   }
+  const isAllOver = (worker: LeadWorker) => {
+    const states = leadStepNumbers(worker.steps).map(step => facts.stagesOf(worker.plan)[step - 1]?.state)
+
+    return states.includes('review') && states.every(one => one === 'done' || one === 'review')
+  }
   // the lines that are over folded: the words of one go are folded too; opened, every word stands
   const roundOf = (worker: LeadWorker) => (facts.doneLine !== undefined && !isBoxOpen(boxOf(worker)) ? leadGoWords(worker) : worker)
   const flowRow = (row: LeadFlowRow) => ({ ...row, name: row.isEarlier ? say(row.name) : row.name, label: say(row.isEarlier ? LEAD_EARLIER : LEAD_STATE[row.state]), tagText: row.tag ? say(LEAD_TAG[row.tag]) : '' })
@@ -8002,60 +8095,92 @@ export const leadView = (
   const tempCard = (worker: LeadWorker, tasks: readonly LeadTask[]): LeadCard => {
     // what an agent woken by a new word was launched for is over: that word, under it, is what it does
     const isOver = (one: LeadTask) => (one.state === 'done' && !one.isUnrecorded) || one.isPastFirst === true
-    const rankOf = (one: LeadTask) => (isOver(one) ? 2 : one.state === 'short' || one.state === 'asking' || one.isUnrecorded ? 1 : 0)
+    const rankOf = (one: LeadTask) => (isOver(one) ? 2 : one.state === 'short' || one.state === 'lost' || one.state === 'asking' || one.state === 'waits' || one.isUnrecorded ? 1 : 0)
     const going = tasks.filter(one => one.state === 'running').length
     const short = tasks.filter(one => one.state === 'short')
+    const lost = tasks.filter(one => one.state === 'lost')
     const asking = tasks.filter(one => one.state === 'asking')
-    const lone = short.length + asking.length === 1 ? (short[0] ?? asking[0]) : undefined
+    const waits = tasks.filter(one => one.state === 'waits')
+    const open = [...short, ...asking, ...waits]
+    const lone = open.length === 1 ? open[0] : undefined
+    // a work's state in words, and — under the one that stopped short, asks or waits — what its agent said last
+    const stands = (one: LeadTask) => ({
+      state: one.isUnrecorded ? ('review' as const) : one.state === 'done' ? ('done' as const) : one.state === 'running' ? ('doing' as const) : ('waiting' as const),
+      label: say(one.isUnrecorded ? unrecorded(one.endedAt) : LEAD_TASK_WORD[one.state]),
+      ...(one === lone ? { sub: one.endNote ? say(`에이전트의 마지막 말: ${one.endNote}`) : say('끝 보고 없이 끝남') } : {}),
+    })
     const rowOf = (one: LeadTask) => ({
       tag: null,
       step: null,
       name: one.name,
-      state: isOver(one) ? ('done' as const) : one.isUnrecorded ? ('review' as const) : one.state === 'running' ? ('doing' as const) : ('waiting' as const),
-      label: say(one.isUnrecorded ? unrecorded(one.endedAt) : isOver(one) ? LEAD_TASK_WORD.done : LEAD_TASK_WORD[one.state]),
+      ...(one.isPastFirst ? { state: 'done' as const, label: say(LEAD_TASK_WORD.done) } : stands(one)),
       tagText: '',
       isTask: true,
     })
+    // the word an agent at rest goes by carries that agent's state
+    const wordRow = (row: LeadFlowRow) => {
+      const mine = row.isName ? tasks.find(one => one.agent === row.by) : undefined
+
+      return mine ? { ...flowRow(row), ...stands(mine) } : flowRow(row)
+    }
 
     const newest = tasks.filter(one => one.state === 'done' && !one.isUnrecorded).reduce<LeadTask | null>((best, one) => (best === null || one.endedAt >= best.endedAt ? one : best), null)
     const listed = doneLined(
       boxOf(worker),
-      [...[...tasks].sort((a, b) => rankOf(a) - rankOf(b) || a.startedAt - b.startedAt).map(rowOf), ...leadFlow({ ...roundOf(worker), steps: '' }, [], []).map(flowRow)],
-      newest?.name,
+      [...[...tasks].sort((a, b) => rankOf(a) - rankOf(b) || a.startedAt - b.startedAt).map(rowOf), ...leadFlow({ ...roundOf(worker), steps: '' }, [], []).map(wordRow)],
+      newest?.word ?? newest?.name,
     )
 
     return {
       name: say(planOf(worker)),
-      time: going > 0 ? say(`${going}명 하는 중`) : worker.status === 'ended' ? (short.length > 0 ? say(`${short.length}개 끝내지 못함`) : asking.length > 0 ? say(LEAD_TASK_WORD.asking) : say(unrecorded(Math.max(...tasks.map(one => one.endedAt))))) : say(LEAD_TASK_WORD[worker.status === 'waiting' || worker.status === 'starting' ? worker.status : 'stopped']),
+      time: going > 0 ? say(`${going}명 하는 중`) : worker.status === 'ended' ? (short.length > 0 ? say(`${short.length}개 끝내지 못함`) : lost.length > 0 ? say(`${lost.length}개 끝 기록 없음`) : asking.length > 0 ? say(LEAD_TASK_WORD.asking) : waits.length > 0 ? say(LEAD_TASK_WORD.waits) : say(unrecorded(Math.max(...tasks.map(one => one.endedAt))))) : say(LEAD_TASK_WORD[worker.status === 'waiting' || worker.status === 'starting' ? worker.status : 'stopped']),
       scope: say(`계획 없이 맡긴 일 ${tasks.length}개`),
       isBusy: going > 0,
       link: linkOf(worker),
       rows: [...listed.rows, ...madeRows(worker)],
-      foot: lone ? (lone.endNote ? say(`에이전트의 마지막 말: ${lone.endNote}`) : say('끝 보고 없이 끝남')) : '',
+      foot: '',
       ...(listed.fold ? { fold: listed.fold } : {}),
     }
   }
   const planCards = state.workers.map((worker): LeadCard => {
     if (worker.tasks) return tempCard(worker, worker.tasks)
-    const minutes = leadMinutes(facts.now - worker.startedAt)
+    const minutes = leadMinutes(facts.now - leadGoAt(worker))
     // its agent said its result a moment ago: not "not finished" until the host has had time to read it
     // (one that said nothing and left a step open is not finished, whatever the app says of its agent)
     const isUnread = isLeadUnread(worker) && facts.now - (worker.endedAt ?? 0) < LEAD_READ_MS && !(worker.isUnrecorded && hasStepLeft(worker))
-    const isAsked = isAsking(worker)
+    // its last words ask, or wait for something; or its steps are over and one of them waits for a person's look
+    const isLook = ['ended', 'resting', 'unknown'].includes(worker.status) && isAllOver(worker)
+    const open = isAsking(worker) ? LEAD_TASK_WORD.asking : isLook ? LEAD_LOOK : saidOf(worker) === 'wait' ? LEAD_TASK_WORD.waits : ''
     const isLost = isUnread && worker.isUnrecorded === true
     const listed = doneLined(boxOf(worker), (hasSteps(worker.steps) ? leadFlow(roundOf(worker), facts.stagesOf(worker.plan), facts.signals) : leadLoose(roundOf(worker), facts.titleOf)).map(flowRow))
+    // why the box is as it is. Of an end nobody wrote down nothing more is said
+    const foot =
+      worker.status === 'ended'
+        ? [
+            (worker.tries ?? 1) > 1 ? say(`${worker.tries ?? 1}번째 시도`) : '',
+            isUnread || open !== '' || worker.isEndUnknown ? '' : say('다시 맡겨야 함'),
+            worker.endNote ? say(`${worker.isSession ? '세션' : '에이전트'}의 마지막 말: ${worker.endNote}`) : isLost || worker.isEndUnknown ? '' : say('끝 보고 없이 끝남'),
+          ]
+            .filter(one => one !== '')
+            .join(' · ')
+        : worker.forwards.length === 0 && (worker.status === 'running' || worker.status === 'reported')
+          ? say('받은 전달 0개 · 멈춘 적 없음')
+          : ''
+    // a plan it wrote stands under its work: the words about the work stay with the work, not under that plan
+    const made = madeRows(worker)
+    const isUnderWork = worker.status === 'ended' && foot !== '' && made.length > 0 && listed.rows.length > 0
 
     return {
       name: say(nameOf(worker)),
       time:
-        isAsked || isLost
-          ? say(isAsked ? LEAD_TASK_WORD.asking : unrecorded(worker.endedAt ?? 0))
+        open !== '' || isLost
+          ? say(open !== '' ? open : unrecorded(worker.endedAt ?? 0))
           : worker.status === 'reported' || isUnread
           ? say('끝 보고함 · 호스트가 확인 중')
           : worker.status === 'stopped'
             ? say('멈춤 · 허가를 기다림')
             : worker.status === 'ended'
-              ? say('끝내지 못함')
+              ? say(worker.isEndUnknown ? LEAD_TASK_WORD.lost : '끝내지 못함')
               : worker.status === 'starting'
                 ? say('시작을 기다림')
                 : worker.status === 'waiting'
@@ -8078,16 +8203,11 @@ export const leadView = (
       isBusy: worker.status === 'running',
       link: linkOf(worker),
       rows: [
-        ...listed.rows,
+        ...listed.rows.map((row, i) => (isUnderWork && i === listed.rows.length - 1 ? { ...row, sub: foot } : row)),
         // a plan it wrote: the writing is over, the plan is not — so the line carries no state word
-        ...madeRows(worker),
+        ...made,
       ],
-      foot:
-        worker.status === 'ended'
-          ? [(worker.tries ?? 1) > 1 ? say(`${worker.tries ?? 1}번째 시도`) : '', isUnread || isAsked ? '' : say('다시 맡겨야 함'), worker.endNote ? say(`${worker.isSession ? '세션' : '에이전트'}의 마지막 말: ${worker.endNote}`) : isLost ? '' : say('끝 보고 없이 끝남')].filter(one => one !== '').join(' · ')
-          : worker.forwards.length === 0 && (worker.status === 'running' || worker.status === 'reported')
-            ? say('받은 전달 0개 · 멈춘 적 없음')
-            : '',
+      foot: isUnderWork ? '' : foot,
       ...(listed.fold ? { fold: listed.fold } : {}),
     }
   })
@@ -8236,14 +8356,16 @@ const leadNameX = (row: { tag: LeadKind | null; isTask?: boolean } | undefined):
 // long for its line takes a second one, so what the work is stays readable.
 // top: where the box starts down the picture. The words of the green line are a button, and a button stands only at a
 // whole line of the pane (20 px): the line moves down, by less than one line, until its words do.
-const leadCardLines = (card: LeadCard, cardW: number, top: number): { rows: { at: number; lines: string[] }[]; rowsHigh: number; foot: string[]; foldAt: number; high: number } => {
-  const rows = card.rows.reduce<{ at: number; lines: string[] }[]>((list, row) => {
+const leadCardLines = (card: LeadCard, cardW: number, top: number): { rows: { at: number; lines: string[]; sub: string[] }[]; rowsHigh: number; foot: string[]; foldAt: number; high: number } => {
+  // a row with the words under it, when it has any
+  const highOf = (one: { lines: string[]; sub: string[] }) => leadRowHigh(one.lines) + LEAD_ROW_GAP + (one.sub.length > 0 ? one.sub.length * LEAD_FOOT_PX + 5 : 0)
+  const rows = card.rows.reduce<{ at: number; lines: string[]; sub: string[] }[]>((list, row) => {
     const last = list[list.length - 1]
     const room = cardW - leadNameX(row) - 16 - Math.ceil(columnsOf(row.label) * LEAD_SMALL_CH) - 10
 
-    return [...list, { at: last ? last.at + leadRowHigh(last.lines) + LEAD_ROW_GAP : 0, lines: leadLines(row.name, room) }]
+    return [...list, { at: last ? last.at + highOf(last) : 0, lines: leadLines(row.name, room), sub: row.sub ? leadLines(row.sub, cardW - 32, LEAD_SMALL_CH) : [] }]
   }, [])
-  const rowsHigh = rows.reduce((sum, one) => sum + leadRowHigh(one.lines) + LEAD_ROW_GAP, 0)
+  const rowsHigh = rows.reduce((sum, one) => sum + highOf(one), 0)
   const foot = card.foot ? leadLines(card.foot, cardW - 24, LEAD_SMALL_CH) : []
 
   // the folded line stands at the foot of the box, under the foot lines: a green line and, under it, the newest one over
@@ -8563,6 +8685,7 @@ const leadInk = (view: LeadView, width: number, foldLines: 'picture' | 'buttons'
             : text(cardX + 22, rowY + 17, String(row.step ?? ''), 'dim', 'middle'),
         ...place.lines.map((line, n) => text(place.nameX, rowY + 17 + n * LEAD_LINE_PX, line, isQuiet ? 'dim' : '')),
         text(cardX + cardW - 16, rowY + 16, row.label, isQuiet ? 'sm ov' : row.state === 'waiting' || row.state === 'held' ? 'sm dim' : 'sm', 'end'),
+        ...place.sub.map((line, n) => text(cardX + 16, rowY + leadRowHigh(place.lines) + 12 + n * LEAD_FOOT_PX, line, 'sm dim')),
       )
     })
     footLines.forEach((line, n) => parts.push(text(cardX + 12, rowsTop + rowsHigh + 13 + n * LEAD_FOOT_PX, line, 'sm dim')))
