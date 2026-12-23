@@ -791,6 +791,7 @@ export const WORDS: Readonly<Record<string, readonly [english: string, japanese:
   '▸ 끝난 일 {#0}개': ['▸ {0} finished', '▸ 完了 {0}件'],
   '▾ 끝난 일 {#0}개': ['▾ {0} finished', '▾ 完了 {0}件'],
   '끝난 일 {#0}개 펼치기': ['Show {0} finished', '完了 {0}件を開く'],
+  '끝난 일 {#0}개 모두 펼치기': ['Show all {0} finished', '完了 {0}件をすべて開く'],
   '끝난 일 {#0}개 접기': ['Hide {0} finished', '完了 {0}件を閉じる'],
   '방금 끝남: {0}': ['Just finished: {0}', '今終わった: {0}'],
   '에이전트 그림': ['Agents', 'エージェントの図'],

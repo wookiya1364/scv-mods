@@ -483,7 +483,7 @@ import { APPLIED_LINE, LIVE_IMPORT_KEY, LIVE_ON_NOTE, applyOutcome, importPlan, 
 import type { LiveState } from './model'
 import { drawOutcome, failureLine, isPassDue, openAnswer, planStamp, sameValue } from './model'
 import type { PaneDraws } from './model'
-import { LEAD_COLOR, leadLedgerEnd, leadMoves, leadRows, leadSeenKept, leadSettle,leadSvg, leadView, leadWire, leadWorkers } from './model'
+import { LEAD_COLOR, leadAllLine, leadAllPressed, leadBoxPressed, leadFoldLabel, leadFoldRows, leadLedgerEnd, leadMoves, leadPieces, leadRows, leadSeenKept, leadSettle, leadView, leadWire, leadWorkers, linesOfPx, svgPx } from './model'
 import type { AskMode, BranchNow, ClearKept, CompactState, Talk, Visual, Gallery, GalleryItem, GalleryOpened, GalleryPublished, GalleryRow, GalleryShelf, GalleryWire, ReviewMode, ReviewData, ReviewWire, FoldFacts, FoldId, Folds, VersionWire, ConfirmStop, Flight, FlowEnd, FlowScene, GearRunRow, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
 
 const PANE = 'scv-dashboard'
@@ -612,9 +612,10 @@ const galleryOpenTool = atom({ plugin: 'scv-dashboard', key: 'galleryOpenTool' }
 const flowReview = atom({ plugin: 'scv-dashboard', key: 'review' } as const, null as (ReviewData & { plan: string }) | null)
 const reviewAt = atom({ plugin: 'scv-dashboard', key: 'reviewAt' } as const, {} as Record<string, number>)
 const reviewPlaying = atom({ plugin: 'scv-dashboard', key: 'reviewPlaying' } as const, false as boolean)
-// leadDoneOpen: whether the lines that are over are shown in the boxes of the lead picture (false: folded into one line
-// at the foot of each box). This session's own, never sent: a session that mirrors another folds its own.
-const leadDoneOpen = atom({ plugin: 'scv-dashboard', key: 'leadDoneOpen' } as const, false as boolean)
+// leadDoneOpen: the boxes of the lead picture whose finished lines are shown (every other box folds them into one line at
+// its foot). A version before kept true (every box) or false (none) here, and both are still read. This session's own,
+// never sent: a session that mirrors another folds its own.
+const leadDoneOpen = atom({ plugin: 'scv-dashboard', key: 'leadDoneOpen' } as const, [] as boolean | string[])
 const hostReview = atom({ plugin: 'scv-dashboard', key: 'hostReview' } as const, null as ReviewWire | null)
 // reviewNone: the plan in view that was read and found without a flow picture (null: it has one, or no plan).
 // hostReviewNone: the plan the working session says that about, in a session that mirrors it.
@@ -4545,7 +4546,7 @@ export const register: Register = on => {
     )
     // the commands this session left running stand over the picture — only where a lead ledger names this session
     const leadBehindLine = leadRowsNow.length > 0 ? leadBehind(board) : ''
-    const leadIsDoneOpen = await read($, leadDoneOpen)
+    const leadOpened = await read($, leadDoneOpen)
     const leadLook =
       Svg && (leadBehindLine !== '' || leadState.workers.length > 0 || leadState.finished.length > 0 || (leadState.unknown ?? []).length > 0)
         ? leadView(leadState, {
@@ -4555,12 +4556,20 @@ export const register: Register = on => {
             stagesOf: leadStagesOf,
             signals: reported,
             say,
-            doneLine: leadIsDoneOpen ? 'open' : 'folded',
+            doneLine: leadOpened === true ? 'open' : leadOpened === false ? 'folded' : leadOpened,
           })
         : null
-    // the green line of a box lives inside a picture that cannot be pressed: this button under it folds and opens every box
+    // A picture takes no press. On the desktop the green line of each box is a real button laid over the picture, in the
+    // room the picture leaves for it; elsewhere the picture draws the line and the button under it is the one to press.
+    // The line of a box folds and opens that box alone; the button under the picture does it for every box.
+    const leadBoxes = leadLook ? leadLook.cards.flatMap(one => (one.fold ? [one.fold.box] : [])) : []
+    const toggleLeadBox = (box: string) => void update($, leadDoneOpen, was => leadBoxPressed(was, box, leadBoxes)).catch(() => undefined)
+    const toggleLeadDone = () => void update($, leadDoneOpen, was => leadAllPressed(was, leadBoxes)).catch(() => undefined)
+    const isLeadPressed = e.surface === 'desktop'
     const leadOver = leadLook ? leadLook.cards.reduce((sum, one) => sum + (one.fold?.count ?? 0), 0) : 0
-    const leadDrawn = leadLook ? leadSvg(leadLook, pxOfCells(flowRoom)) : null
+    const leadAll = leadAllLine(leadOpened, leadBoxes, leadOver)
+    // a picture higher than the engine takes is drawn in pieces, one under the other: every line stays
+    const leadDrawn = leadLook ? leadPieces(leadLook, pxOfCells(flowRoom), isLeadPressed ? 'buttons' : 'picture') : []
     // how many workers are at work and how many scopes are over: the card's top line, and the picture's other words.
     // Only a worker at work is counted: one that ended, waits or rests has its box in the picture, which says so.
     const leadGoing = leadAtWork(leadState)
@@ -4577,22 +4586,41 @@ export const register: Register = on => {
     // the same line stands beside the title, open or folded: who is at work is seen either way
     foldFacts.leadLine = leadCounts
     const leadCardEl =
-      Svg && leadLook && leadDrawn && leadDrawn.source !== '' && leadDrawn.source.length <= WHEEL_SOURCE_LIMIT
+      Svg && leadLook && leadDrawn.length > 0 && leadDrawn.every(piece => piece.source.length <= WHEEL_SOURCE_LIMIT)
         ? foldCard(
             'lead',
             [
-              <Svg
-                key="lead-picture"
-                source={leadDrawn.source}
-                alt={`에이전트 그림 — ${leadCounts}`}
-                width={leadDrawn.width}
-                height={leadDrawn.height}
-                {...(leadMoves(leadLook) ? { isInteractive: true } : {})}
-              />,
+              <Box key="lead-pictures" flexDirection="column" alignSelf="flex-start">
+                {leadDrawn.map((piece, n) => (
+                  <Box key={`lead-piece-${n}`} flexDirection="column" alignSelf="flex-start">
+                    <Svg
+                      key={`lead-picture-${n}`}
+                      source={piece.source}
+                      alt={`에이전트 그림 — ${[leadCounts, ...(leadDrawn.length > 1 ? [`${n + 1}/${leadDrawn.length}`] : [])].join(' · ')}`}
+                      width={piece.width}
+                      height={piece.height}
+                      {...(leadMoves(leadLook) ? { isInteractive: true } : {})}
+                    />
+                    {leadFoldRows(piece.spots).map(row => (
+                      <Box key={`lead-done-at-${row.top}`} position="absolute" top={linesOfPx(row.top)} left={0} right={0} height={1} flexDirection="row">
+                        {row.cells.flatMap(({ gap, spot }) => [
+                          <Box key={`lead-done-gap-${spot.box}`} width={0} flexGrow={gap} />,
+                          <Box key={`lead-done-room-${spot.box}`} width={0} flexGrow={spot.wide} height={1} overflow="hidden" flexDirection="row" alignItems="flex-start">
+                            <Button key={`lead-done-${spot.box}`} label={spot.head} plain onPress={() => toggleLeadBox(spot.box)}>
+                              <Text wrap="clip">{leadFoldLabel(spot.head, spot.wide)}</Text>
+                            </Button>
+                          </Box>,
+                        ])}
+                        <Box width={0} flexGrow={row.rest} />
+                      </Box>
+                    ))}
+                  </Box>
+                ))}
+              </Box>,
               ...(leadOver > 0
                 ? [
-                    <Button key="lead-done-toggle" plain onPress={() => void update($, leadDoneOpen, was => !was).catch(() => undefined)}>
-                      {[leadIsDoneOpen ? '▾ ' : '▸ ', <Text key="lead-done-toggle-text" dimColor>{say(leadIsDoneOpen ? `끝난 일 ${leadOver}개 접기` : `끝난 일 ${leadOver}개 펼치기`)}</Text>]}
+                    <Button key="lead-done-toggle" plain onPress={toggleLeadDone}>
+                      {[leadAll.sign, <Text key="lead-done-toggle-text" dimColor>{say(leadAll.text)}</Text>]}
                     </Button>,
                   ]
                 : []),
@@ -5684,7 +5712,7 @@ export const register: Register = on => {
     const tagEl = (label: string, tone: TagTone) => {
       const picture = tagSvg(say(label), tone)
 
-      return Svg ? <Svg source={picture.source} alt={label} width={picture.width} height={picture.height} /> : <Text color={tone === 'away' ? STATE_COLOR.yourTurn : tone === 'idle' ? NOTE_COLOR : ACCENT}>{`[${label}]`}</Text>
+      return Svg ? <Svg source={picture.source} alt={label} width={svgPx(picture.width)} height={picture.height} /> : <Text color={tone === 'away' ? STATE_COLOR.yourTurn : tone === 'idle' ? NOTE_COLOR : ACCENT}>{`[${label}]`}</Text>
     }
     const iconEl = (name: IconName, color: string, alt: string) => (Svg ? <Svg source={iconSvg(name, color)} alt={alt} width={16} height={16} /> : null)
     const dotEl = (state: StageState) => (Svg ? <Svg source={dotSvg(state)} alt={STATE_LABEL[state]} width={8} height={8} /> : <Text color={STATE_COLOR[state]}>{STATE_MARK[state]}</Text>)

@@ -16893,7 +16893,144 @@ test('lead T84 보관된 계획의 끝난 일은 창에 끝내지 못함으로 �
   for (const gone of ['끝내지 못함', '다시 맡겨야 함', '보관된 일']) expect(picture?.source).not.toContain(gone)
 })
 
-test('lead T33 영어를 고르면 에이전트 그림 칸의 글에 한글이 남지 않는다 — 계획 이름과 사람의 말만 그대로', async ($, on) => {
+test('lead T96 상자 안의 초록 줄이 진짜 단추다 — 누르면 끝난 일의 이름이 보이고, 다시 누르면 접힌다', async ($, on) => {
+  const kit = engine(on, LEAD_PLANS())
+  kit.extra[LEAD_AT] = `${LEAD_RUNNING.join('\n')}\n`
+  await start($)
+  const DONE = '첫 글 파일 만들기'
+  const look = async () => {
+    const nodes = await drawnNodes($)
+    const line = keyed(nodes, 'Button', 'lead-done-w-')
+
+    return {
+      labels: line.map(one => one.props?.label),
+      all: textsOf(nodes).filter(text => /^끝난 일 \d+개 (모두 )?(펼치기|접기)$/.test(text)),
+      source: String(nodes.find(node => node.type === 'Svg' && String(node.props?.source ?? '').includes('id="lead"'))?.props?.source ?? ''),
+    }
+  }
+  const [SIX, CARDS] = ['lead-done-w-six six', 'lead-done-w-cards cards']
+
+  const folded = await look()
+  expect(folded.labels).toEqual(['▸ 끝난 일 1개', '▸ 끝난 일 1개'])
+  expect(folded.all).toEqual(['끝난 일 2개 펼치기'])
+  // the picture under it does not draw the same line: what looks like a button is the button
+  expect(folded.source).not.toMatch(/[▸▾]/)
+  expect(folded.source).not.toContain('>끝난 일 1개<')
+  expect(folded.source).not.toContain(`>${DONE}<`)
+
+  // the box that was pressed opens, the other one stays as it was
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: SIX })
+  const one = await look()
+  expect(one.labels).toEqual(['▾ 끝난 일 1개', '▸ 끝난 일 1개'])
+  expect(one.source).toContain(`>${DONE}<`)
+  expect(one.source).not.toContain('>첫 카드 만들기<')
+  // with one of two open the line under the picture opens the rest
+  expect(one.all).toEqual(['끝난 일 2개 모두 펼치기'])
+  await ui.press({ key: 'lead-done-toggle' })
+  const open = await look()
+  expect(open.labels).toEqual(['▾ 끝난 일 1개', '▾ 끝난 일 1개'])
+  expect(open.source).toContain('>첫 카드 만들기<')
+  expect(open.all).toEqual(['끝난 일 2개 접기'])
+  await ui.press({ key: SIX })
+  expect((await look()).labels).toEqual(['▸ 끝난 일 1개', '▾ 끝난 일 1개'])
+  await ui.press({ key: CARDS })
+  expect(await look()).toEqual(folded)
+  await ui.press({ key: 'lead-done-toggle' })
+  expect(await look()).toEqual(open)
+  await ui.press({ key: 'lead-done-toggle' })
+  expect(await look()).toEqual(folded)
+  await ui.unmount()
+
+  // a phone lays no button over the picture: the picture's line has no arrow, and the button under it opens the boxes
+  const phone = await drawnNodes($, 'mobile')
+  const source = String(phone.find(node => node.type === 'Svg' && String(node.props?.source ?? '').includes('id="lead"'))?.props?.source ?? '')
+  expect(keyed(phone, 'Button', 'lead-done-w-')).toEqual([])
+  expect(source).toContain('>끝난 일 1개<')
+  expect(source).not.toMatch(/[▸▾]/)
+  expect(keyed(phone, 'Button', 'lead-done-toggle').length).toBe(1)
+
+  // the pane that mirrors another session: the same line, pressed there
+  await $.command.run({ command: 'scv-mirror', args: 'session_host' } as never)
+  const plans = Object.entries(LEAD_PLANS()).map(([slug, one]) => ({ slug, isArchived: false, ...one }))
+  await hostSends($, { snapshot: { plans, cwd: '/host', root: '/host' }, sessionsSeen: { own: ['host-id'], known: [] }, lead: [leadLine('launch', 900, 'w-six', 'six', '-', '-', 'host-id'), leadLine('launch', 901, 'w-cards', 'cards', '-', '-', 'host-id')].join('\n') })
+  expect((await look()).labels).toEqual(['▸ 끝난 일 1개', '▸ 끝난 일 1개'])
+  const far = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await far.press({ key: SIX })
+  expect((await look()).labels).toEqual(['▾ 끝난 일 1개', '▸ 끝난 일 1개'])
+  expect((await look()).all).toEqual(['끝난 일 2개 모두 펼치기'])
+  expect((await look()).source).toContain(`>${DONE}<`)
+  await far.unmount()
+})
+
+test('lead T95 끝난 일이 수백 줄이어도 펼친 창과 거울 창이 그려진다 — 그림은 나뉘고 줄은 모두 남는다', async ($, on) => {
+  const COUNT = 200
+  const long = { six: plan({ title: '긴 계획', status: 'in_progress', steps: [...Array.from({ length: COUNT }, (_, i) => `[x] 일감 ${i + 1}.`), '[~] 남은 일'] }) }
+  const row = (session: string) => leadLine('launch', 900, 'w-six', 'six', '-', '-', session).replace('1-3', '1-100,101-201')
+  const kit = engine(on, long)
+  kit.extra[LEAD_AT] = `${row('local-id')}\n`
+  await start($)
+  const leadPictures = (nodes: readonly Drawn[]) => nodes.filter(node => node.type === 'Svg' && String(node.props?.source ?? '').includes('id="lead"'))
+  const isWhole = async () => {
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    await ui.press({ key: 'lead-done-w-six six' })
+    const nodes = await drawnNodes($)
+    expect(textsOf(nodes)).not.toContain('대시보드를 그리지 못함')
+    const pictures = leadPictures(nodes)
+    expect(pictures.length).toBeGreaterThan(1)
+    for (const one of pictures) expect(Number(one.props?.height)).toBeLessThanOrEqual(4096)
+    const source = pictures.map(one => String(one.props?.source)).join('')
+    for (let i = 1; i <= COUNT; i += 1) expect(source.split(`>일감 ${i}.<`).length - 1).toBe(1)
+    await ui.press({ key: 'lead-done-w-six six' })
+    expect(leadPictures(await drawnNodes($)).length).toBe(1)
+    await ui.unmount()
+  }
+  await isWhole()
+
+  await $.command.run({ command: 'scv-mirror', args: 'session_host' } as never)
+  await hostSends($, { snapshot: { plans: [{ slug: 'six', isArchived: false, ...long.six }], cwd: '/host', root: '/host' }, sessionsSeen: { own: ['host-id'], known: [] }, lead: row('host-id') })
+  await isWhole()
+})
+
+test('lead T98 옛 판이 남긴 "전부 펼침"을 만나도 그려지고, 둘째 조각에 있는 줄도 제 상자만 접는다', async ($, on) => {
+  const COUNT = 99
+  const steps = (name: string) => [...Array.from({ length: COUNT }, (_, i) => `[x] ${name} ${i + 1}.`), '[~] 남은 일']
+  const kit = engine(on, { six: plan({ title: '긴 계획', status: 'in_progress', steps: steps('일감') }), cards: plan({ title: '긴 카드', status: 'in_progress', steps: steps('카드') }) })
+  kit.extra[LEAD_AT] = `${[leadLine('launch', 900, 'w-six', 'six'), leadLine('launch', 901, 'w-cards', 'cards')].join('\n').replaceAll('1-3', '1-100')}\n`
+  const kept = { value: true as unknown, version: 1 }
+  on('state.get' as never, ((_: unknown, e: { key: string }, next: (e: unknown) => unknown) => (e.key === 'leadDoneOpen' ? { value: { ...kept } } : next(e))) as never)
+  on('state.set' as never, ((_: unknown, e: { key: string; value: unknown }, next: (e: unknown) => unknown) => {
+    if (e.key !== 'leadDoneOpen') return next(e)
+    Object.assign(kept, { value: e.value, version: kept.version + 1 })
+
+    return { value: { isSet: true, version: kept.version } }
+  }) as never)
+  await start($)
+  const look = async () => {
+    const nodes = await drawnNodes($)
+    const piecesOf = (key: string) => nodes.flatMap(node => (String(node.props?.key ?? '').startsWith('lead-piece-') && JSON.stringify(node).includes(`"${key}"`) ? [String(node.props?.key)] : []))
+    const source = nodes.filter(node => node.type === 'Svg' && String(node.props?.source ?? '').includes('id="lead"')).map(node => String(node.props?.source)).join('')
+
+    return { labels: keyed(nodes, 'Button', 'lead-done-w-').map(one => one.props?.label), six: source.split('>일감 ').length - 1, cards: source.split('>카드 ').length - 1, at: piecesOf('lead-done-w-cards cards') }
+  }
+  // kept true: every box is open, as it was in that version
+  const was = await look()
+  expect([was.labels, was.six, was.cards]).toEqual([[`▾ 끝난 일 ${COUNT}개`, `▾ 끝난 일 ${COUNT}개`], COUNT, COUNT])
+  // the line of the second box stands in a later piece, and folds its own box alone
+  expect(was.at.length).toBe(1)
+  expect(was.at).not.toEqual(['lead-piece-0'])
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'lead-done-w-cards cards' })
+  expect(kept.value).toEqual(['w-six six'])
+  expect(await look()).toMatchObject({ labels: [`▾ 끝난 일 ${COUNT}개`, `▸ 끝난 일 ${COUNT}개`], six: COUNT, cards: 0 })
+  // kept false: every box is folded, and the first press opens one
+  Object.assign(kept, { value: false, version: kept.version + 1 })
+  await ui.press({ key: 'lead-done-w-cards cards' })
+  expect(kept.value).toEqual(['w-cards cards'])
+  await ui.unmount()
+})
+
+test('lead T33 영어를 고르면 에이전트 그림 칸의 글에 한글이 남지 않는다— 계획 이름과 사람의 말만 그대로', async ($, on) => {
   const kit = engine(on, LEAD_PLANS())
   withProject(kit, { settings: EN })
   kit.extra[LEAD_AT] = `${LEAD_RUNNING.join('\n')}\n`
