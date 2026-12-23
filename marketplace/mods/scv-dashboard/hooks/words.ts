@@ -776,6 +776,8 @@ export const WORDS: Readonly<Record<string, readonly [english: string, japanese:
   '임시 계획 · {0} ({#1})': ['Temp plan · {0} ({1})', '仮の計画 · {0} ({1})'],
   '{#0}명 하는 중': ['{0} at work', '{0}人が作業中'],
   '{#0}개 끝내지 못함': ['{0} not finished', '{0}件が未完了'],
+  '끝 기록 없음': ['end not recorded', '終了の記録なし'],
+  '{#0}개 끝 기록 없음': ['{0} with no end recorded', '{0}件は終了の記録なし'],
   '계획 없이 맡긴 일 {#0}개': ['{0} works given without a plan', '計画なしで任せた作業 {0}件'],
   '에이전트 {#0}명이 일하는 중': ['{0} agents at work', 'エージェント {0} が作業中'],
   '에이전트 {#0}명 · 전용 세션 {#1}개가 일하는 중': ['{0} agents · {1} dedicated sessions at work', 'エージェント {0} · 専用セッション {1} が作業中'],

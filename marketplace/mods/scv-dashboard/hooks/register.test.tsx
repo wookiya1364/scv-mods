@@ -16745,7 +16745,7 @@ test('lead T59 창과 거울 창은 앱이 실제로 돌리는 에이전트만 �
   const picture = await leadPicture($)
   expect(picture?.alt).toBe('에이전트 그림 — 에이전트 1명')
   expect((picture?.source ?? '').split('>하는 중<').length - 1).toBe(1)
-  expect(picture?.source).toContain('끝내지 못함')
+  expect([picture?.source.includes('>끝 기록 없음<'), picture?.source.includes('끝내지 못함')]).toEqual([true, false])
 
   // the last one ends and no row says so
   running.ids = []
@@ -16758,7 +16758,8 @@ test('lead T59 창과 거울 창은 앱이 실제로 돌리는 에이전트만 �
   const shot = { plans: Object.entries(LEAD_PLANS()).map(([slug, one]) => ({ slug, isArchived: false, ...one })), cwd: '/host', root: '/host' }
   const there = { snapshot: shot, sessionsSeen: { own: ['host-id'], known: [] }, lead: rows('host-id').join('\n') }
   await hostSends($, { ...there, leadSeen: { agents: [{ id: IDS[0], status: 'idle' }, { id: IDS[1], status: 'running' }], sessions: [] } })
-  expect((await leadPicture($))?.alt).toBe('에이전트 그림 — 에이전트 1명')
+  const mirrored = await leadPicture($)
+  expect([mirrored?.alt, mirrored?.source.includes('>끝 기록 없음<'), mirrored?.source.includes('끝내지 못함')]).toEqual(['에이전트 그림 — 에이전트 1명', true, false])
   await hostSends($, there)
   expect((await leadPicture($))?.alt).toBe('에이전트 그림 — 에이전트 2명')
 })
