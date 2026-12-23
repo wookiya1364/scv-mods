@@ -7241,9 +7241,12 @@ const LEAD_LEAVES =
   /멈췄|멈춥|멈춤|멈추고|막혔(습|고|음|어|다)|막혀|막힘|막아서|못 ?끝|못 ?했|못했|못함|못 ?받|절반|중간까지|일부만|남기고|남았|남음|남아 있(습|고|음|어)|남은 (것|일)(은|이) |나머지는|아직|unfinished|not finished|stopped|blocked|remain/iu
 // What an agent often says it did not do without its work being unfinished — a check, a test, a commit, a release — and
 // a stop it tells of that is over: "fixed what was stuck", "went another way".
-const LEAD_ASIDE = /커밋|배포|확인|시험|서버[^.]*(올리|올려|반영|적용|켜)|실제|눈으로|귀로|보지|들어 ?보|기록|지시|commit|deploy|막힘을|막혔던|못 받던|멈춤 없이|다른 (길|방법)(로|으로)/iu
+const LEAD_ASIDE = /커밋|배포|확인|시험|서버[^.]*(올리|올려|반영|적용|켜|시작)|실제|눈으로|귀로|보지|들어 ?보|기록|지시|commit|deploy|막힘을|막혔던|못 받던|멈춤 없이|다른 (길|방법)(로|으로)/iu
 // Said outright that something is left, the work is not over, whatever it is — a check, a test or a release too.
-const LEAD_REMAINS = /남았([^던]|$)|남음|남아 있(습|고|음|어)|남은 (것|일)(은|이) |아직(입니다|이다|임)/u
+const LEAD_REMAINS =
+  /남았([^던]|$)|남음|남습니다|남아 ?있(습|고|음|어|다|네)|남은 ?(건|게|(것|일|거|단계|작업|부분)(은|이|:| :))|아직(입니다|이다|임|이에요|이고|이며)|still remain|remains? to|not finished|unfinished/iu
+// A record or a result file that stays behind is no work left.
+const LEAD_KEPT = /(기록|로그|결과|파일|사진|흔적)(은|는|이|가|도|만)? ([가-힣/]+에 |그대로 |계속 )?(남았|남음|남아 ?있)|막힘을|막혔던|못 받던/u
 // "Nothing is left" says no part is left: such words are taken out before the rest is read. Not in a sentence with a
 // condition — "until the build ends there is nothing left to do" waits, "nothing left but the sound" has a part left.
 const LEAD_CONDITION = /때까지|동안|말고|빼고|외에|밖에|제외|(^|[^화장측전정표도단])면[ ,]|(뒤|후)(에|에는)?,? (더 |이제 )?(남은|할)/u
@@ -7263,7 +7266,7 @@ export const leadSaid = (note: string): LeadSaid => {
   if (head.some(one => LEAD_WAITS.test(one) && !/고쳤|바꿨|없앴/.test(one))) return 'wait'
   if (head.some(one => LEAD_ASKS.test(one) && !/훅이? ?(막|거절)/.test(one))) return 'ask'
 
-  return isShortNote(note) || head.some(one => (LEAD_STOPS.test(one) && !/기록|지시|plan-link/.test(one)) || (LEAD_LEAVES.test(one) && !LEAD_ASIDE.test(one)) || (LEAD_REMAINS.test(one) && !/기록|지시|막힘을|막혔던|못 받던/.test(one))) ? 'left' : 'done'
+  return isShortNote(note) || head.some(one => (LEAD_STOPS.test(one) && !/기록|지시|plan-link/.test(one)) || (LEAD_LEAVES.test(one) && !LEAD_ASIDE.test(one)) || (LEAD_REMAINS.test(one) && !LEAD_KEPT.test(one))) ? 'left' : 'done'
 }
 // How an ended agent's last words leave its work; undefined: it is not at rest, the host took its result, or it said nothing.
 const saidOf = (worker: LeadWorker): LeadSaid | undefined =>
