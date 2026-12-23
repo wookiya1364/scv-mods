@@ -7244,7 +7244,7 @@ const LEAD_LEAVES =
 const LEAD_ASIDE = /커밋|배포|확인|시험|서버[^.]*(올리|올려|반영|적용|켜|시작)|실제|눈으로|귀로|보지|들어 ?보|기록|지시|commit|deploy|막힘을|막혔던|못 받던|멈춤 없이|다른 (길|방법)(로|으로)/iu
 // Said outright that something is left, the work is not over, whatever it is — a check, a test or a release too.
 const LEAD_REMAINS =
-  /남았([^던]|$)|남음|남습니다|남아 ?있(습|고|음|어|다|네)|남은 ?(건|게|(것|일|거|단계|작업|부분)(은|이|:| :))|아직(입니다|이다|임|이에요|이고|이며)|still remain|remains? to|not finished|unfinished/iu
+  /남았([^던]|$)|남음|남습니다|남아 ?있(습|고|음|어|다|네|으)|남은 ?(건|게|(것|일|거|단계|작업|부분)(은|는|이|가|:| :))( |$)|아직(입니다|이다|임|이에요|이고|이며|[^\p{L}\p{N}]*$)|(is|are) left|still pending|still remain|remains? to|not finished|unfinished/iu
 // A record or a result file that stays behind is no work left.
 const LEAD_KEPT = /(기록|로그|결과|파일|사진|흔적)(은|는|이|가|도|만)? ([가-힣/]+에 |그대로 |계속 )?(남았|남음|남아 ?있)|막힘을|막혔던|못 받던/u
 // "Nothing is left" says no part is left: such words are taken out before the rest is read. Not in a sentence with a
