@@ -769,6 +769,7 @@ export const WORDS: Readonly<Record<string, readonly [english: string, japanese:
   '끝 · 기록 못 남김': ['done · record missing', '完了 · 記録なし'],
   '끝 · 기록 남기는 중': ['done · writing its record', '完了 · 記録中'],
   '답을 기다림':['waiting for your answer', '返事待ち'],
+  '아직 기다리는 중': ['still waiting', 'まだ待機中'],
   '앞서 넘긴 말 {#0}개': ['{0} words passed before', '先に渡した言葉 {0}件'],
   '같은 차례': ['same round', '同じ回'],
   '끝 보고 없이 끝남':['ended with no report', '完了報告なしで終了'],
