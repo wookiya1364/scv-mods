@@ -7859,7 +7859,27 @@ export type LeadLink = { tone: 'open' | 'past' | 'none'; text: string }
 export type LeadCard = { name: string; time: string; scope: string; isBusy: boolean; link: LeadLink; rows: (LeadFlowRow & { label: string; tagText: string; isTask?: boolean; warn?: 'bad' | 'ask' })[]; foot: string; fold?: LeadFold }
 // What a box says of its finished lines folded into one: head — the green line ('▸ 끝난 일 21개'), sub — under it, the
 // one that ended newest.
-export type LeadFold = { head: string; sub: string; count: number }
+// box: which box it is, the same from one drawing to the next.
+export type LeadFold = { box: string; head: string; sub: string; count: number }
+// The boxes whose finished lines are shown. A version before this kept one answer for all of them: true — every box,
+// false — none; it is read as that until a press writes the boxes by name.
+export type LeadOpened = boolean | readonly string[]
+export const leadIsOpen = (opened: LeadOpened, box: string): boolean => (typeof opened === 'boolean' ? opened : opened.includes(box))
+// A press on one box's line: that box opens or folds, every other one stays as it is. boxes: the ones in the picture.
+export const leadBoxPressed = (opened: LeadOpened, box: string, boxes: readonly string[]): string[] => boxes.filter(one => leadIsOpen(opened, one) !== (one === box))
+// The line under the picture is for every box: all — each is open, and a press folds them all; some · none — a press
+// opens the ones still folded.
+export const leadOpenCount = (opened: LeadOpened, boxes: readonly string[]): 'all' | 'some' | 'none' => {
+  const open = boxes.filter(one => leadIsOpen(opened, one)).length
+
+  return open === 0 ? 'none' : open === boxes.length ? 'all' : 'some'
+}
+export const leadAllPressed = (opened: LeadOpened, boxes: readonly string[]): string[] => (leadOpenCount(opened, boxes) === 'all' ? [] : [...boxes])
+export const leadAllLine = (opened: LeadOpened, boxes: readonly string[], count: number): { sign: string; text: string } => {
+  const now = leadOpenCount(opened, boxes)
+
+  return now === 'all' ? { sign: '▾ ', text: `끝난 일 ${count}개 접기` } : { sign: '▸ ', text: now === 'some' ? `끝난 일 ${count}개 모두 펼치기` : `끝난 일 ${count}개 펼치기` }
+}
 export type LeadTwoLines ={ head: string; text: string }
 // behind: the line over the whole picture — the commands the host left running (leadBehind); '' when there is none.
 export type LeadView = { behind: string; said: LeadTwoLines | null; hostTitle: string; host: string; cards: LeadCard[]; doneTitle: string; done: LeadTwoLines[]; legend: readonly string[] }
@@ -7912,8 +7932,17 @@ export const leadBehind = (board: JobBoard): string => {
 // pane's language (the Korean text as it is by default).
 export const leadView = (
   state: LeadState,
-  facts: { now: number; titleOf: (plan: string) => string; stagesOf: (plan: string) => readonly Stage[]; signals: readonly StepSignal[]; behind?: string; say?: (text: string) => string; doneLine?: 'folded' | 'open' },
+  facts: { now: number; titleOf: (plan: string) => string; stagesOf: (plan: string) => readonly Stage[]; signals: readonly StepSignal[]; behind?: string; say?: (text: string) => string; doneLine?: 'folded' | 'open' | readonly string[] },
 ): LeadView => {
+  // a box is its worker on its plan; a second one of the same two is told apart by its place among them
+  const boxes = state.workers.map((worker, i) => {
+    const isSame = (one: LeadWorker) => one.agent === worker.agent && one.plan === worker.plan
+    const before = state.workers.slice(0, i).filter(isSame).length
+
+    return `${worker.agent} ${worker.plan}${before > 0 ? ` ${before + 1}` : ''}`
+  })
+  const boxOf = (worker: LeadWorker) => boxes[state.workers.indexOf(worker)] ?? ''
+  const isBoxOpen = (box: string) => facts.doneLine !== undefined && leadIsOpen(facts.doneLine === 'open' || (facts.doneLine !== 'folded' && facts.doneLine), box)
   // every text is put together in Korean and said once, whole: the language table reads a whole text and its parts
   const say = facts.say ?? ((text: string) => text)
   const ago = (at: number) => (leadMinutes(facts.now - at) < 1 ? '방금' : `${leadSpan(leadMinutes(facts.now - at))} 전`)
@@ -7939,17 +7968,17 @@ export const leadView = (
   ]
   // doneLine: the lines that are over stand as one green line at the foot of the box — 'folded': they leave the box,
   // and the newest that ended is named under the line; 'open': they stay, and the line only tells how many (a press on
-  // it folds them again). The lines that still want a look (at work, waiting, stopped, a check that did not match)
-  // stay either way. last: the one that ended newest (else the last of them). Nothing over: no line. No doneLine: the
-  // box is drawn as it was.
-  const doneLined = <Row extends { state: string; name: string }>(rows: Row[], last?: string): { rows: Row[]; fold?: LeadFold } => {
+  // it folds them again); a list: the boxes that are open, the others are folded. The lines that still want a look (at
+  // work, waiting, stopped, a check that did not match) stay either way. last: the one that ended newest (else the last
+  // of them). Nothing over: no line. No doneLine: the box is drawn as it was.
+  const doneLined = <Row extends { state: string; name: string }>(box: string, rows: Row[], last?: string): { rows: Row[]; fold?: LeadFold } => {
     const over = rows.filter(row => row.state === 'done')
     if (facts.doneLine === undefined || over.length === 0) return { rows }
-    const isOpen = facts.doneLine === 'open'
+    const isOpen = isBoxOpen(box)
 
     return {
       rows: isOpen ? rows : rows.filter(row => row.state !== 'done'),
-      fold: { count: over.length, head: say(`${isOpen ? '▾' : '▸'} 끝난 일 ${over.length}개`), sub: isOpen ? '' : say(`방금 끝남: ${last ?? over[over.length - 1]?.name ?? ''}`) },
+      fold: { box, count: over.length, head: say(`${isOpen ? '▾' : '▸'} 끝난 일 ${over.length}개`), sub: isOpen ? '' : say(`방금 끝남: ${last ?? over[over.length - 1]?.name ?? ''}`) },
     }
   }
   const linkOf = (worker: LeadWorker): LeadLink => {
@@ -7967,7 +7996,7 @@ export const leadView = (
     return leadStepNumbers(worker.steps).some(step => stages[step - 1] !== undefined && stages[step - 1]?.state !== 'done' && stages[step - 1]?.state !== 'review')
   }
   // the lines that are over folded: the words of one go are folded too; opened, every word stands
-  const roundOf = (worker: LeadWorker) => (facts.doneLine === 'folded' ? leadGoWords(worker) : worker)
+  const roundOf = (worker: LeadWorker) => (facts.doneLine !== undefined && !isBoxOpen(boxOf(worker)) ? leadGoWords(worker) : worker)
   const flowRow = (row: LeadFlowRow) => ({ ...row, name: row.isEarlier ? say(row.name) : row.name, label: say(row.isEarlier ? LEAD_EARLIER : LEAD_STATE[row.state]), tagText: row.tag ? say(LEAD_TAG[row.tag]) : '' })
   // a temp plan's box: one line a work, the ones going on first, then the ones that stopped short, then the ones over
   const tempCard = (worker: LeadWorker, tasks: readonly LeadTask[]): LeadCard => {
@@ -7990,6 +8019,7 @@ export const leadView = (
 
     const newest = tasks.filter(one => one.state === 'done' && !one.isUnrecorded).reduce<LeadTask | null>((best, one) => (best === null || one.endedAt >= best.endedAt ? one : best), null)
     const listed = doneLined(
+      boxOf(worker),
       [...[...tasks].sort((a, b) => rankOf(a) - rankOf(b) || a.startedAt - b.startedAt).map(rowOf), ...leadFlow({ ...roundOf(worker), steps: '' }, [], []).map(flowRow)],
       newest?.name,
     )
@@ -8013,7 +8043,7 @@ export const leadView = (
     const isUnread = isLeadUnread(worker) && facts.now - (worker.endedAt ?? 0) < LEAD_READ_MS && !(worker.isUnrecorded && hasStepLeft(worker))
     const isAsked = isAsking(worker)
     const isLost = isUnread && worker.isUnrecorded === true
-    const listed = doneLined((hasSteps(worker.steps) ? leadFlow(roundOf(worker), facts.stagesOf(worker.plan), facts.signals) : leadLoose(roundOf(worker), facts.titleOf)).map(flowRow))
+    const listed = doneLined(boxOf(worker), (hasSteps(worker.steps) ? leadFlow(roundOf(worker), facts.stagesOf(worker.plan), facts.signals) : leadLoose(roundOf(worker), facts.titleOf)).map(flowRow))
 
     return {
       name: say(nameOf(worker)),
@@ -8148,8 +8178,8 @@ const LEAD_CH = 7.8
 const LEAD_SMALL_CH = 6.6
 const LEAD_ROW_PX = 24
 const LEAD_ROW_GAP = 3
-// over and under the words (one line of the pane) inside the green line of a box
-const LEAD_FOLD_PAD_PX = (LEAD_ROW_PX - TEXT_LINE_PX) / 2
+// the green line of a box: as high as the button on it, one line of the pane, so no part of it is dead to a press
+const LEAD_FOLD_PX = TEXT_LINE_PX
 const LEAD_LINE_PX = 17
 const LEAD_FOOT_PX = 15
 const LEAD_BOX_PX = 46
@@ -8218,9 +8248,9 @@ const leadCardLines = (card: LeadCard, cardW: number, top: number): { rows: { at
 
   // the folded line stands at the foot of the box, under the foot lines: a green line and, under it, the newest one over
   const footHigh = foot.length > 0 ? 20 + (foot.length - 1) * LEAD_FOOT_PX : 0
-  const foldHigh = card.fold ? LEAD_ROW_PX + (card.fold.sub !== '' ? LEAD_FOOT_PX : 0) + 2 : 0
+  const foldHigh = card.fold ? LEAD_FOLD_PX + (card.fold.sub !== '' ? LEAD_FOOT_PX : 0) + 2 : 0
 
-  const wordsAt = top + 52 + rowsHigh + footHigh + LEAD_FOLD_PAD_PX
+  const wordsAt = top + 52 + rowsHigh + footHigh
   const foldAt = rowsHigh + footHigh + (card.fold ? Math.ceil(wordsAt / TEXT_LINE_PX) * TEXT_LINE_PX - wordsAt : 0)
 
   return { rows, rowsHigh, foot, foldAt, high: 52 + foldAt + foldHigh + 8 }
@@ -8351,26 +8381,39 @@ export const leadPlace = (view: LeadView, width: number): LeadPlace => {
   return { width: W, height: Math.ceil(legend ? legend.y + 4 + Math.ceil(view.legend.length / perLine) * 20 : end), columns, behind, said, host, cards, done, legend }
 }
 
-// Where the words of each box's green line stand in the picture, for the button laid over it: top in px (always a whole
-// line of the pane), left and wide in percent of the picture's width (a percent needs no letter width, which differs
-// from screen to screen). card: which box of the picture it is, from 0.
-export type LeadFoldSpot = { card: number; head: string; top: number; left: number; wide: number }
+// Where each box's green line stands in the picture, for the button laid over it: top in px (always a whole line of the
+// pane); left, wide and right — the room before it, its own and the room after it — as shares of the picture's width
+// (shares hold at any width of the pane, and need no letter width, which differs from screen to screen). card: which
+// box of the picture it is, from 0; box: its name.
+export type LeadFoldSpot = { card: number; box: string; head: string; top: number; left: number; wide: number; right: number }
 // The words of that button, with blanks that do not break after them: a button is only as wide as its words, and the
-// whole green line is to take the press. A blank is reckoned wider than it is drawn, so the words never run over.
-export const leadFoldLabel = (head: string, width: number): string => `${head}${'\u00a0'.repeat(Math.max(0, Math.floor((width - columnsOf(head) * LEAD_CH - 24) / 4)))}`
+// whole green line is to take the press. There are more blanks than any line needs; what is over is cut off.
+export const leadFoldLabel = (head: string, width: number): string => `${head}${'\u00a0'.repeat(Math.ceil(width / 2))}`
 export const leadFoldSpots = (view: LeadView, width: number): LeadFoldSpot[] => {
   const laid = leadPlace(view, width)
-  // the engine takes whole percents alone: rounded inwards, so the button never leaves the green line
-  const percent = (px: number) => (px / laid.width) * 100
 
   return view.cards.flatMap((card, i) => {
     const spot = laid.cards[i]
     if (!spot || !card.fold) return []
-    const left = Math.ceil(percent(spot.x + 8))
+    const top = spot.y + 52 + leadCardLines(card, spot.w, spot.y).foldAt
 
-    return [{ card: i, head: card.fold.head, top: spot.y + 52 + leadCardLines(card, spot.w, spot.y).foldAt + LEAD_FOLD_PAD_PX, left, wide: Math.floor(percent(spot.x + spot.w - 8)) - left }]
+    return [{ card: i, box: card.fold.box, head: card.fold.head, top, left: spot.x + 8, wide: spot.w - 16, right: laid.width - spot.x - spot.w + 8 }]
   })
 }
+// The buttons that stand side by side go in one row, each after the room before it (gap): a row of its own for each would
+// lie over the ones beside it and take their press. rest: the room after the last one.
+export type LeadFoldRow = { top: number; cells: { gap: number; spot: LeadFoldSpot }[]; rest: number }
+export const leadFoldRows = (spots: readonly LeadFoldSpot[]): LeadFoldRow[] =>
+  [...new Set(spots.map(spot => spot.top))].map(top => {
+    const row = spots.filter(spot => spot.top === top).sort((a, b) => a.left - b.left)
+    const cells = row.map((spot, i) => {
+      const before = row[i - 1]
+
+      return { gap: spot.left - (before ? before.left + before.wide : 0), spot }
+    })
+
+    return { top, cells, rest: row[row.length - 1]?.right ?? 0 }
+  })
 
 // The lead picture as picture text, and its size. From the top: the commands the host left running behind the
 // conversation, as one line that blinks like a step in hand (only while one runs); what was said last (when something was
@@ -8525,9 +8568,9 @@ const leadInk = (view: LeadView, width: number, foldLines: 'picture' | 'buttons'
     footLines.forEach((line, n) => parts.push(text(cardX + 12, rowsTop + rowsHigh + 13 + n * LEAD_FOOT_PX, line, 'sm dim')))
     if (card.fold) {
       const foldY = rowsTop + lines.foldAt
-      const words = foldLines === 'picture' ? text(cardX + 16, foldY + 17, leadFit(card.fold.head.replace(/^[▸▾] /, ''), cardW - 32), '') : ''
-      parts.push(`<rect class="rw gn" x="${cardX + 8}" y="${foldY}" width="${cardW - 16}" height="${LEAD_ROW_PX}" rx="4"/>${words}`)
-      if (card.fold.sub !== '') parts.push(text(cardX + 16, foldY + LEAD_ROW_PX + 12, leadFit(card.fold.sub, cardW - 32, LEAD_SMALL_CH), 'sm dim'))
+      const words = foldLines === 'picture' ? text(cardX + 16, foldY + 15, leadFit(card.fold.head.replace(/^[▸▾] /, ''), cardW - 32), '') : ''
+      parts.push(`<rect class="rw gn" x="${cardX + 8}" y="${foldY}" width="${cardW - 16}" height="${LEAD_FOLD_PX}" rx="4"/>${words}`)
+      if (card.fold.sub !== '') parts.push(text(cardX + 16, foldY + LEAD_FOLD_PX + 12, leadFit(card.fold.sub, cardW - 32, LEAD_SMALL_CH), 'sm dim'))
     }
     if (card.link.tone === 'open') {
       // a dot moves along the way; at rest it stands at the way's end

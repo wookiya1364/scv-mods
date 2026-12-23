@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { LEAD_COLOR, LEAD_DONE_KEEP_MS, SVG_MAX_PX, WHEEL_SOURCE_LIMIT, inkPick, leadArchived, leadAtWork, leadBehind, leadCuts, leadDoneByPlan, leadFlow, leadFoldLabel, leadFoldSpots, leadKept, leadLedgerEnd, leadLines, leadMoves, leadPieces, leadPlace, leadPlanOver, leadRealRows, leadRows, leadLoose, leadSeenKept, leadSessions, leadSettle, leadStepName, leadStepNumbers, leadSvg, leadTemp, leadTempNow, leadTrue, leadUnknown, leadView, leadWorkers, nowBarOf, parseLeadSeen, parsePlan, svgPx, wheelRoomOf } from './model'
+import { LEAD_COLOR, LEAD_DONE_KEEP_MS, SVG_MAX_PX, WHEEL_SOURCE_LIMIT, inkPick, leadAllLine, leadAllPressed, leadArchived, leadAtWork, leadBehind, leadBoxPressed, leadCuts, leadDoneByPlan, leadFlow, leadFoldLabel, leadFoldRows, leadFoldSpots, leadIsOpen, leadKept, leadLedgerEnd, leadLines, leadMoves, leadPieces, leadPlace, leadPlanOver, leadRealRows, leadRows, leadLoose, leadSeenKept, leadSessions, leadSettle, leadStepName, leadStepNumbers, leadSvg, leadTemp, leadTempNow, leadTrue, leadUnknown, leadView, leadWorkers, nowBarOf, parseLeadSeen, parsePlan, svgPx, wheelRoomOf } from './model'
 import type { LeadSeen, LeadWorker } from './model'
 import { PACKS, toLang } from './lang'
 import { WORDS } from './words'
@@ -1352,7 +1352,7 @@ test('lead T84 끝난 일은 상자 맨 아래 초록 한 줄로 접히고, 펼�
   if (!first) throw new Error('no card')
   const lines = Array.from({ length: 12 }, (_, i) => ({ ...first.rows[0]!, step: i + 1, name: `단계 ${i + 1}`, state: 'done' as const }))
   const tall = leadSvg({ ...plain, cards: [{ ...first, rows: lines }] }, 400).height
-  const short = leadSvg({ ...plain, cards: [{ ...first, rows: [], fold: { head: '▸ 끝난 일 12개', sub: '방금 끝남: 단계 12', count: 12 } }] }, 400).height
+  const short = leadSvg({ ...plain, cards: [{ ...first, rows: [], fold: { box: 'a', head: '▸ 끝난 일 12개', sub: '방금 끝남: 단계 12', count: 12 } }] }, 400).height
   expect(short).toBeLessThan(tall)
   expect(drawn.source).toContain(`>끝난 일 ${count}개<`)
   // a picture takes no press: it never draws the arrow, and leaves the line to the buttons where they stand
@@ -1360,10 +1360,9 @@ test('lead T84 끝난 일은 상자 맨 아래 초록 한 줄로 접히고, 펼�
   const bare = leadSvg(folded, 400, 'buttons')
   expect(bare.source).not.toContain(`끝난 일 ${count}개`)
   expect([bare.width, bare.height]).toEqual([drawn.width, drawn.height])
-  // the button's words: the line's own, then only blanks, and none where there is no room
+  // the button's words: the line's own, then only blanks, more than the line can hold (a blank is over 3 px wide)
   expect(leadFoldLabel('▸ 끝난 일 2개', 400).trim()).toBe('▸ 끝난 일 2개')
-  expect(leadFoldLabel('▸ 끝난 일 2개', 400).length).toBeGreaterThan(50)
-  expect(leadFoldLabel('▸ 끝난 일 2개', 40)).toBe('▸ 끝난 일 2개')
+  expect((leadFoldLabel('▸ 끝난 일 2개', 400).length - '▸ 끝난 일 2개'.length) * 3).toBeGreaterThan(400)
   // each button stands where the picture would have drawn the line, one box wide or two side by side
   for (const [view, width] of [[folded, 400], [open, 400], [folded, 720], [open, 720]] as const) {
     const { source, width: wide } = leadSvg(view, width)
@@ -1372,18 +1371,57 @@ test('lead T84 끝난 일은 상자 맨 아래 초록 한 줄로 접히고, 펼�
     expect(spots.length).toBe(view.cards.filter(card => card.fold).length)
     expect(bands.length).toBe(spots.length)
     spots.forEach((spot, i) => {
-      // the words (20 px) in the middle of the green (24 px), at a whole line of the pane
-      expect([spot.top - 2, bands[i]?.[3], spot.top % 20]).toEqual([bands[i]?.[1], 24, 0])
-      // whole percents, inside the green line and at most one percent short of it at each side
-      const [from, to] = [(spot.left * wide) / 100, ((spot.left + spot.wide) * wide) / 100]
-      const [x, w] = [bands[i]?.[0] ?? 0, bands[i]?.[2] ?? 0]
-      expect(Number.isInteger(spot.left) && Number.isInteger(spot.wide)).toBe(true)
-      expect(from >= x && from < x + wide / 100 && to <= x + w && to > x + w - wide / 100).toBe(true)
+      // the very green line: from its top to its foot (one line of the pane), from its left end to its right end
+      expect([spot.left, spot.top, spot.wide, 20]).toEqual(bands[i] ?? [])
+      expect([spot.left + spot.wide + spot.right, spot.top % 20]).toEqual([wide, 0])
+    })
+    // buttons at one height share one row, in order, and the row is as wide as the picture: none lies over another
+    const rows = leadFoldRows(spots)
+    expect(rows.flatMap(row => row.cells).length).toBe(spots.length)
+    expect(new Set(rows.map(row => row.top)).size).toBe(rows.length)
+    rows.forEach(row => {
+      expect(row.cells.reduce((sum, cell) => sum + cell.gap + cell.spot.wide, row.rest)).toBe(wide)
+      expect(row.cells.every(cell => cell.gap > 0)).toBe(true)
     })
   }
   expect(drawn.source).toContain('방금 끝남: ')
   // the words are in English and Japanese
-  for (const key of ['▸ 끝난 일 {#0}개', '▾ 끝난 일 {#0}개', '끝난 일 {#0}개 펼치기', '끝난 일 {#0}개 접기', '방금 끝남: {0}']) expect(Object.keys(WORDS)).toContain(key)
+  for (const key of ['▸ 끝난 일 {#0}개', '▾ 끝난 일 {#0}개', '끝난 일 {#0}개 펼치기', '끝난 일 {#0}개 모두 펼치기', '끝난 일 {#0}개 접기', '방금 끝남: {0}']) expect(Object.keys(WORDS)).toContain(key)
+})
+
+test('lead T97 누른 상자만 펼쳐지고, 전부 여닫는 줄은 일부만 펼쳐졌을 때도 말이 되고, 옛 저장 값도 읽힌다', () => {
+  const boxes = ['a', 'b', 'c']
+  // one box alone, there and back
+  expect(leadBoxPressed([], 'b', boxes)).toEqual(['b'])
+  expect(leadBoxPressed(['b'], 'c', boxes)).toEqual(['b', 'c'])
+  expect(leadBoxPressed(['b', 'c'], 'b', boxes)).toEqual(['c'])
+  // what a version before kept: every box, or none — the first press writes the boxes by name
+  expect([true, false].map(was => boxes.map(box => leadIsOpen(was, box)))).toEqual([[true, true, true], [false, false, false]])
+  expect(leadBoxPressed(true, 'b', boxes)).toEqual(['a', 'c'])
+  expect(leadBoxPressed(false, 'b', boxes)).toEqual(['b'])
+  // a box that left the picture is not kept
+  expect(leadBoxPressed(['gone', 'a'], 'b', boxes)).toEqual(['a', 'b'])
+  // the line for all of them: opens what is still folded, and folds only when each is open
+  expect([[], ['b'], boxes, true, false].map(was => leadAllLine(was, boxes, 7))).toEqual([
+    { sign: '▸ ', text: '끝난 일 7개 펼치기' },
+    { sign: '▸ ', text: '끝난 일 7개 모두 펼치기' },
+    { sign: '▾ ', text: '끝난 일 7개 접기' },
+    { sign: '▾ ', text: '끝난 일 7개 접기' },
+    { sign: '▸ ', text: '끝난 일 7개 펼치기' },
+  ])
+  expect([[], ['b'], boxes, true, false].map(was => leadAllPressed(was, boxes))).toEqual([boxes, boxes, [], [], boxes])
+
+  // two boxes of one name on one plan are still two, and only the one named opens
+  const look = facts(1797314060)
+  const state = stateOf(2)
+  const twice = { ...state, workers: [...state.workers, ...state.workers.map(one => ({ ...one }))] }
+  const names = leadView(twice, { ...look, doneLine: [] }).cards.flatMap(card => (card.fold ? [card.fold.box] : []))
+  expect(names.length).toBeGreaterThan(1)
+  expect(new Set(names).size).toBe(names.length)
+  for (const name of names) {
+    const cards = leadView(twice, { ...look, doneLine: [name] }).cards
+    expect(cards.flatMap(card => (card.fold?.head.startsWith('▾') ? [card.fold.box] : []))).toEqual([name])
+  }
 })
 
 test('lead T94 그림이 한도보다 길면 줄 사이에서 나뉘고, 나눈 조각에 모든 줄이 하나씩 그대로 있다', () => {
@@ -1392,7 +1430,7 @@ test('lead T94 그림이 한도보다 길면 줄 사이에서 나뉘고, 나눈 
   const first = view.cards[0]
   if (!first) throw new Error('no card')
   const rowsOf = (card: number, count: number) => Array.from({ length: count }, (_, i) => ({ ...first.rows[0]!, tag: null, step: i + 1, name: `일감 ${card}-${i + 1}.`, state: 'done' as const }))
-  const fold = (count: number) => ({ head: `▾ 끝난 일 ${count}개`, sub: '', count })
+  const fold = (count: number) => ({ box: `box ${count}`, head: `▾ 끝난 일 ${count}개`, sub: '', count })
   const tall = { ...view, cards: [56, 13, 26, 83, 25, 150].map((count, i) => ({ ...first, rows: rowsOf(i, count), fold: fold(count) })) }
   for (const width of [300, 400, 700]) {
     const whole = leadSvg(tall, width, 'buttons')
