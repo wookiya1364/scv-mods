@@ -8557,10 +8557,18 @@ export const leadSvg = (view: LeadView, width: number, foldLines: 'picture' | 'b
   return { source: leadSource(drawn, 0, drawn.height), width: drawn.width, height: drawn.height }
 }
 
-// The lead picture's parts, before they are one text: its style and every shape and word, top to bottom.
-type LeadInk = { width: number; height: number; style: string; parts: string[] }
-const leadSource = (ink: LeadInk, top: number, height: number, parts: readonly string[] = ink.parts): string =>
-  `<svg id="lead" xmlns="http://www.w3.org/2000/svg" width="${ink.width}" height="${height}" viewBox="0 ${top} ${ink.width} ${height}"><style>${ink.style}</style>${parts.join('')}</svg>`
+// A layer of the lead picture. whole: everything in one picture. still and motion: the same picture in two, the still one
+// laid over the moving one — together they look as the whole does.
+type LeadLayer = 'whole' | 'still' | 'motion'
+// The lead picture's parts, before they are one text: every shape and word, top to bottom, and the style of each layer.
+type LeadInk = { width: number; height: number; styles: Record<LeadLayer, string>; parts: string[] }
+const leadSource = (ink: LeadInk, top: number, height: number, parts: readonly string[] = ink.parts, layer: LeadLayer = 'whole'): string =>
+  `<svg id="${layer === 'motion' ? 'lead-motion' : 'lead'}" xmlns="http://www.w3.org/2000/svg" width="${ink.width}" height="${height}" viewBox="0 ${top} ${ink.width} ${height}"><style>${ink.styles[layer]}</style>${parts.join('')}</svg>`
+
+// What moves by itself: a dot that runs along a way, and a light that blinks (a line in hand, a worker at work). Each is
+// a part of its own, with no word in it.
+const isLeadRunner = (part: string): boolean => part.startsWith('<circle class="go ')
+const isLeadMoving = (part: string): boolean => isLeadRunner(part) || /^<(?:rect|circle) class="[^"]* (?:blink|beat)"/.test(part)
 
 // From where to where a part stands, down the picture; null for one that says no place of its own that can be read
 // (a way, a moving dot): it is drawn in every piece.
@@ -8596,20 +8604,27 @@ export const leadCuts = (height: number, spans: readonly { top: number; bottom: 
 // The lead picture in pieces, top to bottom, none higher than limit: put one under the other they are the whole
 // picture, with every line in it. A picture that fits is one piece, the same as leadSvg's. spots: the buttons that
 // stand on a piece, counted from its top.
-export type LeadPiece = { source: string; width: number; height: number; top: number; spots: LeadFoldSpot[] }
+// motion: what moves in the piece, as a picture to lay under source; '' when nothing in it does, or when source holds it.
+// A picture that can move is a document of its own, and the app shows a document whose text changed as nothing until it
+// is loaded: with the words in it, every minute that turned over made the whole picture go black. So where parts can lie
+// over the picture ('buttons') the words stand in a still picture, and only a change of place opens a new document.
+export type LeadPiece = { source: string; motion: string; width: number; height: number; top: number; spots: LeadFoldSpot[] }
 export const leadPieces = (view: LeadView, width: number, foldLines: 'picture' | 'buttons' = 'picture', limit = SVG_MAX_PX): LeadPiece[] => {
   if (isLeadEmpty(view)) return []
   const ink = leadInk(view, width, foldLines)
-  const spots = foldLines === 'buttons' ? leadFoldSpots(view, width) : []
+  const isLayered = foldLines === 'buttons'
+  const spots = isLayered ? leadFoldSpots(view, width) : []
   const placed = ink.parts.map(part => ({ part, span: leadPartSpan(part) }))
   const cuts = leadCuts(ink.height, placed.flatMap(one => (one.span ? [one.span] : [])), limit)
 
   return [0, ...cuts].map((top, i) => {
     const bottom = cuts[i] ?? ink.height
     const parts = placed.filter(one => one.span === null || (one.span.bottom > top && one.span.top < bottom)).map(one => one.part)
+    const moving = isLayered ? parts.filter(isLeadMoving) : []
 
     return {
-      source: leadSource(ink, top, bottom - top, parts),
+      source: isLayered ? leadSource(ink, top, bottom - top, parts.filter(part => !isLeadRunner(part)), 'still') : leadSource(ink, top, bottom - top, parts),
+      motion: moving.length > 0 ? leadSource(ink, top, bottom - top, moving, 'motion') : '',
       width: ink.width,
       height: bottom - top,
       top,
@@ -8622,7 +8637,7 @@ const leadInk = (view: LeadView, width: number, foldLines: 'picture' | 'buttons'
   const laid = leadPlace(view, width)
   const W = laid.width
   const parts: string[] = []
-  const rules: string[] = []
+  const runs: { name: string; stops: string; rest: LeadPoint }[] = []
   const text = (x: number, y: number, body: string, cls = '', anchor = '') => `<text x="${x}" y="${y}"${cls ? ` class="${cls}"` : ''}${anchor ? ` text-anchor="${anchor}"` : ''}>${xmlText(body)}</text>`
   // a box of two lines; in the middle of the picture its words stand in the middle too
   const twoLines = (box: LeadBox, lines: LeadTwoLines, cls: string, headCls: string, centred: boolean) => {
@@ -8633,7 +8648,11 @@ const leadInk = (view: LeadView, width: number, foldLines: 'picture' | 'buttons'
   }
   if (laid.behind) {
     const { x, y, w, h } = laid.behind
-    parts.push(`<rect class="rw am blink" x="${x}" y="${y}" width="${w}" height="${h}" rx="6"/><circle class="dot beat" cx="${x + 14}" cy="${y + LEAD_BEHIND_PX / 2}" r="5"/>${leadBehindLines(view.behind, w).map((line, n) => text(x + 27, y + 18 + n * LEAD_LINE_PX, line)).join('')}`)
+    parts.push(
+      `<rect class="rw am blink" x="${x}" y="${y}" width="${w}" height="${h}" rx="6"/>`,
+      `<circle class="dot beat" cx="${x + 14}" cy="${y + LEAD_BEHIND_PX / 2}" r="5"/>`,
+      ...leadBehindLines(view.behind, w).map((line, n) => text(x + 27, y + 18 + n * LEAD_LINE_PX, line)),
+    )
   }
   if (laid.said && view.said) {
     const x = laid.said.x + laid.said.w / 2
@@ -8697,8 +8716,7 @@ const leadInk = (view: LeadView, width: number, foldLines: 'picture' | 'buttons'
     }
     if (card.link.tone === 'open') {
       // a dot moves along the way; at rest it stands at the way's end
-      const rest = way.points[way.points.length - 1] ?? [0, 0]
-      rules.push(`@keyframes go${i}{${leadStops(way.points)}}#lead .go${i}{transform:translate(${rest[0]}px,${rest[1]}px);animation:go${i} 2.4s linear infinite}`)
+      runs.push({ name: `go${i}`, stops: leadStops(way.points), rest: way.points[way.points.length - 1] ?? [0, 0] })
       parts.push(`<circle class="go go${i}" r="4.5"/>`)
     }
   })
@@ -8717,7 +8735,10 @@ const leadInk = (view: LeadView, width: number, foldLines: 'picture' | 'buttons'
     })
   }
   const H = laid.height
-  const style = [
+  // how the dots run, in the picture of that name
+  const running = (id: string) =>
+    runs.map(({ name, stops, rest }) => `@keyframes ${name}{${stops}}#${id} .${name}{transform:translate(${rest[0]}px,${rest[1]}px);animation:${name} 2.4s linear infinite}`).join('')
+  const colours = [
     `#lead text{font:13px ${REVIEW_FONT};fill:#c9d1d9}#lead .sm{font-size:11px}#lead .dim{fill:#8b949e}#lead .b{font-weight:600}#lead .wh{fill:#fff}#lead .pu{fill:#a8a2ee}#lead .ov{fill:#8fc455}`,
     `#lead .bx{fill:none;stroke:${LEAD_COLOR.waiting};stroke-opacity:.7}#lead .ln{fill:none;stroke:${LEAD_COLOR.passed}}#lead .hd{fill:${LEAD_COLOR.passed}}`,
     `#lead .rw{fill:none}#lead .gn{fill:${LEAD_COLOR.done};fill-opacity:.34}#lead .am{fill:${LEAD_COLOR.doing};fill-opacity:.4}#lead .bad{fill:${LEAD_COLOR.bad};fill-opacity:.5}#lead .ask{fill:${LEAD_COLOR.bad};fill-opacity:.2}`,
@@ -8726,13 +8747,30 @@ const leadInk = (view: LeadView, width: number, foldLines: 'picture' | 'buttons'
     `#lead .tip{fill:${LEAD_COLOR.waiting}}#lead .tip.open,#lead .tip.past{fill:${LEAD_COLOR.passed}}`,
     `#lead .dot{fill:${LEAD_COLOR.waiting}}#lead .beat{fill:${LEAD_COLOR.doing}}#lead .go{fill:${LEAD_COLOR.passed}}`,
     `#lead .lg.am{fill:${LEAD_COLOR.doing};fill-opacity:1}#lead .lg.gn2{fill:${LEAD_COLOR.done}}#lead .lg.wt{fill:${LEAD_COLOR.waiting}}#lead .lg.bad{fill:${LEAD_COLOR.bad}}#lead .lg.ask{fill:${LEAD_COLOR.bad};fill-opacity:.35}`,
-    '@keyframes blink{0%,100%{opacity:1}50%{opacity:.3}}#lead .blink,#lead .beat{animation:blink 1.2s ease-in-out infinite}',
-    ...rules,
-    '@media (prefers-reduced-motion:reduce){#lead .blink,#lead .beat,#lead .go{animation:none}}',
+  ].join('')
+  const inks = [
     // a light app: black words (grey ones a little softer); white stays on the purple tags alone
     '@media (prefers-color-scheme:light){#lead text,#lead .pu,#lead .ov{fill:#000000}#lead .dim{fill:#3d444d}#lead .wh{fill:#ffffff}}',
     inkRules(`#lead text{fill:${inkPick('#000000', '#c9d1d9')}}#lead .dim{fill:${inkPick('#3d444d', '#8b949e')}}#lead .pu{fill:${inkPick('#000000', '#a8a2ee')}}#lead .ov{fill:${inkPick('#000000', '#8fc455')}}#lead .wh{fill:#ffffff}`),
   ].join('')
+  const styles = {
+    whole: [
+      colours,
+      '@keyframes blink{0%,100%{opacity:1}50%{opacity:.3}}#lead .blink,#lead .beat{animation:blink 1.2s ease-in-out infinite}',
+      running('lead'),
+      '@media (prefers-reduced-motion:reduce){#lead .blink,#lead .beat,#lead .go{animation:none}}',
+      inks,
+    ].join(''),
+    // in two layers a light stands at its lowest (.3) in the still picture, and the moving one under it adds the rest:
+    // amber .4 is .12 here and .318 of what is left there. A new document under it dims a light, never takes it away.
+    still: `${colours}#lead .blink,#lead .beat{opacity:.3}${inks}`,
+    motion: [
+      `#lead-motion .am{fill:${LEAD_COLOR.doing};fill-opacity:.318}#lead-motion .beat{fill:${LEAD_COLOR.doing}}#lead-motion .go{fill:${LEAD_COLOR.passed}}`,
+      '@keyframes blink{0%,100%{opacity:1}50%{opacity:0}}#lead-motion .blink,#lead-motion .beat{animation:blink 1.2s ease-in-out infinite}',
+      running('lead-motion'),
+      '@media (prefers-reduced-motion:reduce){#lead-motion .blink,#lead-motion .beat,#lead-motion .go{animation:none}}',
+    ].join(''),
+  }
 
-  return { width: W, height: H, style, parts }
+  return { width: W, height: H, styles, parts }
 }

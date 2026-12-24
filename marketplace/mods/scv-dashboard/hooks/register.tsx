@@ -4586,21 +4586,25 @@ export const register: Register = on => {
     // the same line stands beside the title, open or folded: who is at work is seen either way
     foldFacts.leadLine = leadCounts
     const leadCardEl =
-      Svg && leadLook && leadDrawn.length > 0 && leadDrawn.every(piece => piece.source.length <= WHEEL_SOURCE_LIMIT)
+      Svg && leadLook && leadDrawn.length > 0 && leadDrawn.every(piece => Math.max(piece.source.length, piece.motion.length) <= WHEEL_SOURCE_LIMIT)
         ? foldCard(
             'lead',
             [
               <Box key="lead-pictures" flexDirection="column" alignSelf="flex-start">
                 {leadDrawn.map((piece, n) => (
                   <Box key={`lead-piece-${n}`} flexDirection="column" alignSelf="flex-start">
-                    <Svg
-                      key={`lead-picture-${n}`}
-                      source={piece.source}
-                      alt={`에이전트 그림 — ${[leadCounts, ...(leadDrawn.length > 1 ? [`${n + 1}/${leadDrawn.length}`] : [])].join(' · ')}`}
-                      width={piece.width}
-                      height={piece.height}
-                      {...(leadMoves(leadLook) ? { isInteractive: true } : {})}
-                    />
+                    {/* what moves lies under the picture; its alt says nothing and stays, so the app keeps its document */}
+                    {piece.motion !== '' ? <Svg key={`lead-motion-${n}`} source={piece.motion} alt="" width={piece.width} height={piece.height} isInteractive /> : null}
+                    <Box key={`lead-still-${n}`} {...(piece.motion !== '' ? { position: 'absolute' as const, top: 0, left: 0, right: 0 } : {})}>
+                      <Svg
+                        key={`lead-picture-${n}`}
+                        source={piece.source}
+                        alt={`에이전트 그림 — ${[leadCounts, ...(leadDrawn.length > 1 ? [`${n + 1}/${leadDrawn.length}`] : [])].join(' · ')}`}
+                        width={piece.width}
+                        height={piece.height}
+                        {...(!isLeadPressed && leadMoves(leadLook) ? { isInteractive: true } : {})}
+                      />
+                    </Box>
                     {leadFoldRows(piece.spots).map(row => (
                       <Box key={`lead-done-at-${row.top}`} position="absolute" top={linesOfPx(row.top)} left={0} right={0} height={1} flexDirection="row">
                         {row.cells.flatMap(({ gap, spot }) => [
