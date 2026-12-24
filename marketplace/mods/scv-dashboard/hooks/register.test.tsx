@@ -16550,12 +16550,15 @@ const LEAD_PLANS = () => ({
   cards: plan({ title: '색 카드 — 카드 파일을 만든다', status: 'in_progress', steps: ['[x] 첫 카드 만들기', '[~] 둘째 카드 만들기', '셋째 카드 만들기'] }),
 })
 const LEAD_RUNNING = [leadLine('launch', 900, 'w-six', 'six'), leadLine('launch', 901, 'w-cards', 'cards'), leadLine('forward', 990, 'w-six', 'six', 'delete', 'b.txt 는 필요 없어. 지워 줘.')]
+// the picture with the words, and what moves under it ('' when nothing does)
 const leadPicture = async ($: Engine) => {
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  const found = (await ui.findAll({ type: 'Svg' })).find(one => String(one.props.alt ?? '').startsWith('에이전트 그림') || String(one.props.source ?? '').includes('id="lead"'))
+  const pictures = await ui.findAll({ type: 'Svg' })
+  const found = pictures.find(one => String(one.props.alt ?? '').startsWith('에이전트 그림') || String(one.props.source ?? '').includes('id="lead"'))
+  const under = pictures.find(one => String(one.props.source ?? '').includes('id="lead-motion"'))
   await ui.unmount()
 
-  return found ? { alt: String(found.props.alt ?? ''), source: String(found.props.source ?? ''), isInteractive: found.props.isInteractive === true } : null
+  return found ? { alt: String(found.props.alt ?? ''), source: String(found.props.source ?? ''), isInteractive: found.props.isInteractive === true, motion: under?.props.isInteractive === true ? String(under.props.source ?? '') : '' } : null
 }
 
 test('lead T33 지휘 기록이 없으면 에이전트 그림이 없고, 다른 세션의 기록만 있어도 없다', async ($, on) => {
@@ -16576,7 +16579,8 @@ test('lead T33 에이전트가 도는 동안 그림이 보인다 — 넘긴 말�
   const picture = await leadPicture($)
 
   expect(picture?.alt).toBe('에이전트 그림 — 에이전트 2명')
-  expect(picture?.isInteractive).toBe(true)
+  // the words stand in a still picture; the dot and the lights move in one of their own under it
+  expect([picture?.isInteractive, picture?.motion.includes('class="go go0"')]).toEqual([false, true])
   const source = picture?.source ?? ''
   for (const text of ['사람이 방금 보낸 말', 'b.txt 는 필요 없어. 지워 줘.', '호스트 세션', '삭제 → 에이전트에게만 넘김 · 여섯 줄', '에이전트 · 여섯 줄', '에이전트 · 색 카드', '삭제 전달 · 방금', '전달 0개 · 안 멈춤', '잠시 내려놓음', '첫 글 파일 만들기', '둘째 카드 만들기']) expect(source).toContain(text)
   expect(source.split('class="way open"').length - 1).toBe(1)
@@ -16585,6 +16589,35 @@ test('lead T33 에이전트가 도는 동안 그림이 보인다 — 넘긴 말�
   const drawn = await drawnText($)
   expect(drawn).toContain('지휘 세션')
   expect(drawn).toContain('에이전트 2명')
+})
+
+test('lead T102 분이 지나면 글자만 바뀐다 — 움직이는 그림은 그대로라 앱이 다시 열지 않는다', async ($, on) => {
+  const kit = engine(on, LEAD_PLANS())
+  kit.extra[LEAD_AT] = `${LEAD_RUNNING.join('\n')}\n`
+  await start($)
+  const look = async (surface = 'desktop') => {
+    const nodes = await drawnNodes($, surface)
+    const lead = nodes.filter(node => node.type === 'Svg' && /id="lead(-motion)?"/.test(String(node.props?.source ?? '')))
+
+    return { all: lead.map(node => node.props), box: keyed(nodes, 'Box', 'lead-still-')[0]?.props }
+  }
+  const was = await look()
+  kit.clock.at += 5 * 60_000
+  await start($)
+  const now = await look()
+
+  // two pictures: what moves lies first, and the words are laid over it, at its top left
+  expect(was.all.map(one => [String(one?.source).includes('id="lead-motion"'), one?.isInteractive === true])).toEqual([[true, true], [false, false]])
+  expect([was.box?.position, was.box?.top, was.box?.left]).toEqual(['absolute', 0, 0])
+  // five minutes later the words say so, and what moves is the same to the letter: text, size and alt
+  expect(now.all[1]?.source).not.toBe(was.all[1]?.source)
+  expect(now.all[0]).toEqual(was.all[0])
+  expect(was.all[0]?.alt).toBe('')
+
+  // a phone lays nothing over a picture: one picture, with what moves in it
+  const phone = await look('mobile')
+  expect(phone.all.map(one => [String(one?.source).includes('@keyframes go0'), one?.isInteractive === true])).toEqual([[true, true]])
+  expect(phone.box?.position).toBe(undefined)
 })
 
 test('lead T38 지휘 그림이 있으면 아래 에이전트 칸은 없다 — 같은 에이전트를 두 번 보이지 않는다', async ($, on) => {
@@ -16605,7 +16638,7 @@ test('lead T33 모두 닫히면 에이전트 상자 없이 끝난 일만 남고,
   const picture = await leadPicture($)
 
   expect(picture?.alt).toBe('에이전트 그림 — 끝난 일 2개')
-  expect(picture?.isInteractive).toBe(false)
+  expect([picture?.isInteractive, picture?.motion]).toEqual([false, ''])
   const source = picture?.source ?? ''
   expect(source).toContain('아직 안 끝난 계획의 끝난 일')
   expect(source).toContain('✓ 여섯 줄 1–3단계 · 1분 35초 걸림')
@@ -16751,7 +16784,7 @@ test('lead T59 창과 거울 창은 앱이 실제로 돌리는 에이전트만 �
   running.ids = []
   await $.command.run({ command: 'scv-dashboard', args: '' } as never)
   const still = await leadPicture($)
-  expect([still?.alt, still?.isInteractive, (still?.source ?? '').includes('>하는 중<')]).toEqual(['에이전트 그림 — 지금 도는 에이전트 없음', false, false])
+  expect([still?.alt, still?.motion, (still?.source ?? '').includes('>하는 중<')]).toEqual(['에이전트 그림 — 지금 도는 에이전트 없음', '', false])
 
   // the viewer draws the same from what the working session sends; an older one sends nothing: its ledger's word
   await $.command.run({ command: 'scv-mirror', args: 'session_host' } as never)
@@ -16850,7 +16883,7 @@ test('lead T83 본 세션이 뒤로 보낸 명령은 지휘 칸 맨 위에 보�
   kit.extra[LEAD_AT] = `${[launched('local-id'), gone].join('\n')}\n`
   await $.command.run({ command: 'scv-dashboard', args: '' } as never)
   const picture = await leadPicture($)
-  expect([picture?.alt, picture?.isInteractive, wordsOf(picture?.source).startsWith(LINE)]).toEqual(['에이전트 그림 — 뒤의 명령 1개 · 끝난 일 1개', true, true])
+  expect([picture?.alt, picture?.motion.includes('blink'), wordsOf(picture?.source).startsWith(LINE)]).toEqual(['에이전트 그림 — 뒤의 명령 1개 · 끝난 일 1개', true, true])
 
   await behind('전체 시험')
   const two = await leadPicture($)
@@ -16860,7 +16893,7 @@ test('lead T83 본 세션이 뒤로 보낸 명령은 지휘 칸 맨 위에 보�
   // their ends come: the line is gone, and the rest of the picture stays
   for (const id of ['bg1', 'bg2']) await $.prompt.submit({ text: NOTICE(id, 'completed', 'done (exit code 0)'), wait: false, origin: { kind: 'task-notification' }, turnId: 't1' } as never)
   const after = await leadPicture($)
-  expect([after?.alt, after?.isInteractive, (after?.source ?? '').includes('뒤에서 도는 명령')]).toEqual(['에이전트 그림 — 끝난 일 1개', false, false])
+  expect([after?.alt, after?.motion, (after?.source ?? '').includes('뒤에서 도는 명령')]).toEqual(['에이전트 그림 — 끝난 일 1개', '', false])
 
   // the viewer draws the same line from what the working session sends — and none without a ledger there
   await $.command.run({ command: 'scv-mirror', args: 'session_host' } as never)

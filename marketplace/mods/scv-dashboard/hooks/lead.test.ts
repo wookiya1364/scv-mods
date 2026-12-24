@@ -1464,6 +1464,42 @@ test('lead T94 그림이 한도보다 길면 줄 사이에서 나뉘고, 나눈 
   expect([svgPx(0), svgPx(320), svgPx(99_999), wheelRoomOf(100_000)]).toEqual([1, 320, SVG_MAX_PX, SVG_MAX_PX])
 })
 
+test('lead T102 두 겹으로 그리면 글자는 멈춘 그림에만 있고, 분이 바뀌어도 움직이는 그림은 글자 하나 안 바뀐다', () => {
+  // the example with a command left running: every kind of thing that moves is in it
+  const at = (seconds: number) => leadView(stateOf(7), { ...facts(1797314030 + seconds), behind: '뒤에서 도는 명령 1개 · 하는 중 · 전체 시험' })
+  const shapes = (text: string) => [...text.matchAll(/<(?:rect|circle) class="(?:go [^"]*|[^"]* (?:blink|beat))"[^>]*>/g)].map(found => found[0])
+  for (const width of [300, 400, 700]) {
+    const [piece, ...rest] = leadPieces(at(0), width, 'buttons')
+    if (!piece) throw new Error('no picture')
+    expect(rest).toEqual([])
+    const whole = leadSvg(at(0), width, 'buttons').source
+    expect(shapes(whole).length).toBeGreaterThan(3)
+    // everything that moves, where it stood, and no word with it; the picture with the words has nothing that moves
+    expect(shapes(piece.motion)).toEqual(shapes(whole))
+    expect(piece.motion).not.toContain('<text')
+    expect(piece.source).not.toMatch(/@keyframes|animation|class="go /)
+    const words = (text: string) => text.match(/<text.*?<\/text>/g)
+    expect(words(piece.source)).toEqual(words(whole))
+    // a light at its lowest here and the rest of it there are as strong as the one light was
+    const number = (text: string, rule: RegExp) => Number(rule.exec(text)?.[1])
+    const amber = number(whole, /#lead \.am\{fill:[^;]+;fill-opacity:([\d.]+)/)
+    const low = amber * number(piece.source, /#lead \.beat\{opacity:([\d.]+)/)
+    const under = number(piece.motion, /#lead-motion \.am\{fill:[^;]+;fill-opacity:([\d.]+)/)
+    expect(Math.abs(low + under * (1 - low) - amber)).toBeLessThan(0.001)
+
+    // minutes and an hour later: other words, the very same moving picture
+    for (const seconds of [60, 600, 3600]) {
+      const [later] = leadPieces(at(seconds), width, 'buttons')
+      expect(later?.source).not.toBe(piece.source)
+      expect(later?.motion).toBe(piece.motion)
+    }
+  }
+  // nothing moves: one still picture. A surface that lays nothing over keeps its one picture, with what moves in it
+  const still = leadView(stateOf(), facts(1797314200))
+  expect([leadMoves(still), ...leadPieces(still, 700, 'buttons').map(one => one.motion)]).toEqual([false, ''])
+  expect(leadPieces(at(0), 700).map(one => [one.motion, one.source])).toEqual([['', leadSvg(at(0), 700).source]])
+})
+
 // ── work that is over leaves its line, and work that is not stays: ends that were never written, words sent on since ──
 
 const linesOf = (view: { cards: { rows: { name: string; label: string }[] }[] }) => view.cards.flatMap(card => card.rows.map(one => [one.name, one.label]))
