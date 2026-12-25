@@ -6468,6 +6468,9 @@ export const foldToggled = (folds: Folds, id: FoldId): Folds => ({ ...folds, [id
 export type FoldFacts = {
   version?: string | null
   contextPercent?: number | null
+  limits?: readonly UsageLimit[]
+  // whether the status card's title line fits the pane with these words; not given, the fullest line is taken
+  fits?: (line: string) => boolean
   isAskAll?: boolean | null
   review?: string | null
   gears?: number | null
@@ -6482,10 +6485,38 @@ export type FoldFacts = {
 }
 // a plan's title in the folded line: this many letters, then " …" (the pane is narrow)
 const FOLD_TITLE_ROOM = 16
+const joined = (parts: readonly (string | null | undefined | false)[]) => parts.filter((part): part is string => typeof part === 'string' && part !== '').join(' · ')
+
+// The status card's folded line, the fullest first: '버전 0.44.0 · 컨텍스트 38% · 사용 한도 5시간 12% · 7일 31%'. The two
+// windows say how much is used, as the open card does, in whole numbers; one without a reading is left out. The app
+// cuts a line that is too long at its end, where the 7-day window is, so a narrow pane (a phone's) gives up the words
+// '사용 한도' first and the version next: the open card has both.
+export const statusLines = (facts: FoldFacts): string[] => {
+  const version = facts.version && `버전 ${facts.version}`
+  const context = typeof facts.contextPercent === 'number' && `컨텍스트 ${Math.round(facts.contextPercent)}%`
+  const used = joined(
+    ['five_hour', 'seven_day'].map(kind => {
+      const limit = facts.limits?.find(one => one.kind === kind)
+
+      return limit && `${LIMIT_LABEL[kind]} ${Math.round(limit.percentUsed)}%`
+    }),
+  )
+
+  return used ? [joined([version, context, `사용 한도 ${used}`]), joined([version, context, used]), joined([context, used])] : [joined([version, context])]
+}
+
+// Whether a folded card's title line fits a pane this many cells wide, the card's own frame (four cells) taken off.
+// Every percent counts as 100%, so a number that grows never changes which words the line has. At 13 textWidth says a
+// little more than the desktop app's letters take (measured with the app's own font, 2026-12-25).
+export const foldFits = (line: string, columns: number): boolean => textWidth(line.replace(/\d+%/g, '100%'), 13) <= pxOfCells(columns - 4)
+
 export const foldSummary = (id: FoldId, facts: FoldFacts): string => {
-  const joined = (parts: readonly (string | null | undefined | false)[]) => parts.filter((part): part is string => typeof part === 'string' && part !== '').join(' · ')
   const count = (value: number | null | undefined) => (typeof value === 'number' ? String(value) : '')
-  if (id === 'limits') return joined([facts.version && `버전 ${facts.version}`, typeof facts.contextPercent === 'number' && `컨텍스트 ${Math.round(facts.contextPercent)}%`])
+  if (id === 'limits') {
+    const lines = statusLines(facts)
+
+    return lines.find(line => facts.fits?.(line) ?? true) ?? lines[lines.length - 1] ?? ''
+  }
   if (id === 'switch') return joined([facts.isAskAll === true ? '결정마다 물음' : facts.isAskAll === false ? '끝에서만 물음' : null, facts.review && `검토: ${facts.review}`])
   if (id === 'gears') return count(facts.gears)
   if (id === 'review') return facts.reviewLine ?? ''

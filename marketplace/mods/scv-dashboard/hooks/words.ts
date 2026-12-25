@@ -715,6 +715,8 @@ export const WORDS: Readonly<Record<string, readonly [english: string, japanese:
   '버전 {0}': ['version {0}', 'バージョン {0}'],
   '컨텍스트 {#0}%': ['context {0}%', 'コンテキスト {0}%'],
   '버전 {0} · 컨텍스트 {#1}%': ['version {0} · context {1}%', 'バージョン {0} · コンテキスト {1}%'],
+  '사용 한도 5시간 {#0}%': ['usage limit 5h {0}%', '使用上限 5時間 {0}%'],
+  '사용 한도 7일 {#0}%': ['usage limit 7d {0}%', '使用上限 7日 {0}%'],
   '결정마다 물음': ['asks at every decision', '決定のたびに聞く'],
   '끝에서만 물음': ['asks only at the ends', '最初と最後だけ聞く'],
   '검토: {0}': ['review: {0}', 'レビュー: {0}'],
