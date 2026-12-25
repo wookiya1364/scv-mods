@@ -96,7 +96,7 @@ Sections you do not need now fold under "more"; a blocked card never folds.
 
 **Wheel box.** In the desktop app a step flow taller than half the visible pane is drawn as one box of that height: the wheel scrolls inside the box and the pane stays where it is. The box opens at the current step. Press a row and its detail opens right under it — what the step does, its state, its note and its proof file names, what a finished step made and used, and a finished step's SVG proof pictures (charts, tables) drawn in place. Photos and buttons cannot stand inside the box, so one row under it (previous · step name · next) opens the step's card with the pictures and the open buttons. A long review picture gets the same box. A short plan and the terminal, editor and mobile views are unchanged. See [0.26.0](docs/releases/scv-dashboard/0.26.0.md).
 
-**Folding.** Every card has a title line that is a button: press it to fold or open the card. A folded card keeps one summary line. The pane remembers the folded cards per project. The question card and the blocked-work card do not fold.
+**Folding.** Every card has a title line that is a button: press it to fold or open the card. A folded card keeps one summary line; the status card's says the version, the context used and how much of the 5-hour and 7-day usage limits is used. The pane remembers the folded cards per project. The question card and the blocked-work card do not fold.
 
 **State as text.** `/scv-now` answers the versions, the plan, the step, the context and the folder as text in the conversation — for where the pane is not drawn. It answers while Claude is working too.
 
