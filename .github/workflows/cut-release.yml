@@ -101,3 +101,5 @@ jobs:
             git -c user.name=rehearsal -c user.email=rehearsal@example.invalid commit -q -m 'rehearsal notes (never pushed)'
           fi
           bash scripts/release.sh scv-dashboard "$next" --dry-run
+
+# 0.45.0 을 내기 전에 시험을 미리 돌려 보는 분기에만 있는 줄. 합치지 않는다.
