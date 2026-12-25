@@ -18,10 +18,12 @@ import type {
   JobBoard,
   Live,
   MadeFunction,
+  OrderMode,
   Permit,
   PipelineStep,
   PlanFile,
   Plan,
+  PowerWord,
   Since,
   Stage,
   StageState,
@@ -2713,7 +2715,8 @@ export const MIRROR_MARK = 'SCV-MIRROR'
 // in the viewer. gearConfirm: the answer before a step that reaches outside. branchList: the branch list open or
 // folded. wordsSave: a dictionary entry (was: the entry being edited, by its key). wordsRemove: one entry gone.
 // gearGoOn: the question of a stopped run opened under its gear (nothing runs by it). gearDrop: a stopped run
-// thrown away, by its token. gearRemove: one gear gone (asked about in the viewer first).
+// thrown away, by its token. gearRemove: one gear gone (asked about in the viewer first). orderMode · orderNames: how
+// the plugins' hooks run, and every name shown in the order to end at. power: SCV itself, on or off in that project.
 export type MirrorAct =
   | { do: 'fill'; slug: string }
   | { do: 'askMode'; to: AskMode }
@@ -2738,6 +2741,9 @@ export type MirrorAct =
   | { do: 'gearAsk'; name: string; to: 'ask' | 'none' }
   | { do: 'version'; press: 'check' | 'update' | 'reload' }
   | { do: 'reviewMode'; to: ReviewMode }
+  | { do: 'orderMode'; to: OrderMode }
+  | { do: 'orderNames'; names: string[] }
+  | { do: 'power'; to: PowerWord }
 
 // The acts a working session of this version takes; it says so in its state (`acts`). A viewer shows its controls
 // only for a host that says at least MIRROR_ACTS_MIN (1 would be the fill act alone — a host that takes only that
@@ -2748,8 +2754,9 @@ export type MirrorAct =
 // least MIRROR_ACTS_COMPACT.
 // The variants buttons, a gear's confirmation switch and the version row with its two buttons (variants · gearAsk ·
 // version) only for one that says at least MIRROR_ACTS_SWITCHES, and the three buttons of the review row (reviewMode)
-// only for one that says at least MIRROR_ACTS_REVIEW.
-export const MIRROR_ACTS = 8
+// only for one that says at least MIRROR_ACTS_REVIEW, and those of the plugins' order and of SCV's own switch
+// (orderMode · orderNames · power) only for one that says at least MIRROR_ACTS_ORDER.
+export const MIRROR_ACTS = 9
 export const MIRROR_ACTS_MIN = 2
 export const MIRROR_ACTS_LANG = 3
 export const MIRROR_ACTS_RUNS = 4
@@ -2757,6 +2764,7 @@ export const MIRROR_ACTS_GALLERY = 5
 export const MIRROR_ACTS_COMPACT = 6
 export const MIRROR_ACTS_SWITCHES = 7
 export const MIRROR_ACTS_REVIEW = 8
+export const MIRROR_ACTS_ORDER = 9
 
 export type MirrorMessage =
   | { kind: 'hello'; address: string }
@@ -2779,6 +2787,8 @@ const ACT_INPUT_MAX = 64 * 1024
 const ACT_VALUES_MAX = 32
 // a branch name as git prints it: one word, no control character, never an option
 const BRANCH_NAME = /^(?!-)[^\s\u0000-\u001f\u007f]{1,255}$/
+// the plugins' names in an order: at most this many, each one a word as short as a branch name
+const ORDER_NAMES_MAX = 64
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
@@ -2867,6 +2877,15 @@ export const parseAct = (json: string): MirrorAct | null => {
       return act.press === 'check' || act.press === 'update' || act.press === 'reload' ? { do: 'version', press: act.press } : null
     case 'reviewMode':
       return isReviewMode(act.to) ? { do: 'reviewMode', to: act.to } : null
+    case 'orderMode':
+      return act.to === 'together' || act.to === 'line' ? { do: 'orderMode', to: act.to } : null
+    case 'orderNames': {
+      const names = Array.isArray(act.names) ? act.names.filter((one): one is string => typeof one === 'string' && BRANCH_NAME.test(one)) : []
+
+      return Array.isArray(act.names) && names.length > 0 && names.length === act.names.length && names.length <= ORDER_NAMES_MAX && new Set(names).size === names.length ? { do: 'orderNames', names } : null
+    }
+    case 'power':
+      return act.to === 'on' || act.to === 'off' ? { do: 'power', to: act.to } : null
     default:
       return null
   }
@@ -2926,6 +2945,12 @@ export const actLabel = (act: MirrorAct, language: string | null = null): string
       return act.press === 'check' ? '버전 — 새 판 확인' : act.press === 'update' ? '버전 — 업데이트' : '버전 — 새로고침'
     case 'reviewMode':
       return `검토 자료 → ${reviewModeRow(JSON.stringify({ [REVIEW_KEY]: act.to })).label}`
+    case 'orderMode':
+      return `플러그인 돌리는 방법 → ${act.to === 'line' ? '순서대로' : '함께'}`
+    case 'orderNames':
+      return '플러그인 순서 바꾸기'
+    case 'power':
+      return `SCV → ${act.to === 'on' ? '켬' : '끔'}`
   }
 }
 
@@ -5335,7 +5360,8 @@ export const nowPlanOf = (plans: readonly Plan[], chosen: string | null, signals
   return plan ? { title: plan.title || plan.slug, done: plan.steps.filter(step => step.mark === 'done').length, total: plan.steps.length } : null
 }
 
-export type NowView = { version: string | null; plan: { title: string; done: number; total: number } | null; context: string | null; light: string | null; compact?: string | null; folder: string | null; branch: string | null }
+// isScvOff: SCV is turned off in this project — then that is said, and no plan.
+export type NowView = { isScvOff?: boolean; version: string | null; plan: { title: string; done: number; total: number } | null; context: string | null; light: string | null; compact?: string | null; folder: string | null; branch: string | null }
 
 // The first line of the text state: the app writes the mod's name before an answer's first line, so the values
 // start on the second and line up.
@@ -5349,8 +5375,9 @@ export const isNowAsk = (text: string): boolean => text.trim() === `/${NOW_COMMA
 export const nowText = (view: NowView): string =>
   [
     NOW_TITLE,
+    view.isScvOff ? 'SCV  끔' : null,
     view.version ? `버전  ${view.version}` : null,
-    view.plan ? `계획  ${view.plan.title} — ${view.plan.done}/${view.plan.total} 단계` : '계획  진행 중인 계획 없음',
+    view.isScvOff ? null : view.plan ? `계획  ${view.plan.title} — ${view.plan.done}/${view.plan.total} 단계` : '계획  진행 중인 계획 없음',
     view.context ? `컨텍스트  ${view.context}${view.light ? ` · 컨텍스트 초기화 ${view.light}` : ''}${view.compact ? ` · 컨텍스트 압축 ${view.compact}` : ''}` : null,
     view.folder ? `폴더  ${view.folder}${view.branch ? ` · 브랜치 ${view.branch}` : ''}` : null,
   ]
@@ -6442,14 +6469,14 @@ export const takeReviewWire = (value: unknown, held: ReviewWire | null): ReviewW
 }
 
 // ── every card folds: a title line that is one button, a summary that stays when folded, kept per project ─────
-export type FoldId = 'limits' | 'switch' | 'gears' | 'review' | 'plan' | 'lead' | 'agents' | 'gallery' | 'words' | 'more'
-export const FOLD_IDS: readonly FoldId[] = ['limits', 'switch', 'gears', 'review', 'plan', 'lead', 'agents', 'gallery', 'words', 'more']
-export const FOLD_TITLE: Record<FoldId, string> = { limits: '상태', switch: '설정', gears: '기어', review: '검토', plan: '계획', lead: '지휘 세션', agents: '에이전트', gallery: '갤러리', words: '낱말 사전', more: '더 보기' }
+export type FoldId = 'limits' | 'switch' | 'order' | 'gears' | 'review' | 'plan' | 'lead' | 'agents' | 'gallery' | 'words' | 'more'
+export const FOLD_IDS: readonly FoldId[] = ['limits', 'switch', 'order', 'gears', 'review', 'plan', 'lead', 'agents', 'gallery', 'words', 'more']
+export const FOLD_TITLE: Record<FoldId, string> = { limits: '상태', switch: '설정', order: '플러그인 순서', gears: '기어', review: '검토', plan: '계획', lead: '지휘 세션', agents: '에이전트', gallery: '갤러리', words: '낱말 사전', more: '더 보기' }
 // Which cards are folded (true: folded).
 export type Folds = Record<FoldId, boolean>
-// As the pane was before cards folded: everything open — but 'more', folded until the person opens it, and the
-// word dictionary, which was always folded at first.
-export const DEFAULT_FOLDS: Folds = { limits: false, switch: false, gears: false, review: false, plan: false, lead: false, agents: false, gallery: false, words: true, more: true }
+// As the pane was before cards folded: everything open — but 'more', folded until the person opens it, the word
+// dictionary, which was always folded at first, and the plugins' order, whose one line says what matters.
+export const DEFAULT_FOLDS: Folds = { limits: false, switch: false, order: true, gears: false, review: false, plan: false, lead: false, agents: false, gallery: false, words: true, more: true }
 
 // The folds the store kept for a project, read back: a card the value does not name keeps its default. With no
 // value kept, 'more' takes over what the older key said of it (isMoreOpen: true · false, or undefined: never set).
@@ -6471,8 +6498,11 @@ export type FoldFacts = {
   limits?: readonly UsageLimit[]
   // whether the status card's title line fits the pane with these words; not given, the fullest line is taken
   fits?: (line: string) => boolean
+  // SCV is turned off in this project: the settings card's title line says that alone
+  isScvOff?: boolean
   isAskAll?: boolean | null
   review?: string | null
+  orderLine?: string
   gears?: number | null
   reviewLine?: string | null
   planTitle?: string | null
@@ -6517,7 +6547,9 @@ export const foldSummary = (id: FoldId, facts: FoldFacts): string => {
 
     return lines.find(line => facts.fits?.(line) ?? true) ?? lines[lines.length - 1] ?? ''
   }
+  if (id === 'switch' && facts.isScvOff) return 'SCV 끔'
   if (id === 'switch') return joined([facts.isAskAll === true ? '결정마다 물음' : facts.isAskAll === false ? '끝에서만 물음' : null, facts.review && `검토: ${facts.review}`])
+  if (id === 'order') return facts.orderLine ?? ''
   if (id === 'gears') return count(facts.gears)
   if (id === 'review') return facts.reviewLine ?? ''
   if (id === 'plan') {
