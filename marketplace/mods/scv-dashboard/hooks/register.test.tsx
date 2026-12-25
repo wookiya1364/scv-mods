@@ -15196,6 +15196,7 @@ import {
   FOLD_IDS,
   REVIEW_PLAY_MS,
   REVIEW_SVG_LIMIT,
+  foldFits,
   foldOf,
   foldSummary,
   foldToggled,
@@ -15790,7 +15791,7 @@ test('fold F2 창 — 칸마다 제목 줄이 단추다: 누르면 접히고 요
   await again.unmount()
 })
 
-test('fold F2b 창 — 접은 상태 · 에이전트 · 갤러리 칸의 줄: 창의 버전과 컨텍스트 채움, 일하는 에이전트 수, 모은 것의 수', async ($, on) => {
+test('fold F2b 창 — 접은 상태 · 에이전트 · 갤러리 칸의 줄: 창의 버전과 컨텍스트 채움 · 사용 한도, 일하는 에이전트 수, 모은 것의 수', async ($, on) => {
   const kit = versionKit(on)
   agentEngine(on)
   on('session.usage', () => ({ value: { rateLimits: LIMITS, context: { percent: 41.2 } } }) as never)
@@ -15802,7 +15803,7 @@ test('fold F2b 창 — 접은 상태 · 에이전트 · 갤러리 칸의 줄: �
   for (const shown of ['"폴더"', '[Explore] [haiku] [뒤에서]', '가득 참']) expect(open).toContain(shown)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   for (const key of ['fold-limits', 'fold-agents', 'fold-gallery']) await ui.press({ key })
-  expect([await foldLine($, 'fold-limits'), await foldLine($, 'fold-agents'), await foldLine($, 'fold-gallery')]).toEqual(['[▸ 상태 버전 0.12.0 · 컨텍스트 41%]', '[▸ 에이전트 1 일하는 중]', '[▸ 갤러리 5]'])
+  expect([await foldLine($, 'fold-limits'), await foldLine($, 'fold-agents'), await foldLine($, 'fold-gallery')]).toEqual(['[▸ 상태 버전 0.12.0 · 컨텍스트 41% · 사용 한도 5시간 72% · 7일 31%]', '[▸ 에이전트 1 일하는 중]', '[▸ 갤러리 5]'])
   const folded = await drawnText($)
   for (const gone of ['"폴더"', '[Explore] [haiku] [뒤에서]', '가득 참']) expect(folded).not.toContain(gone)
   await ui.unmount()
@@ -15873,6 +15874,130 @@ test('fold F5 영어 · 일본어를 고르면 제목 줄 · 접은 줄 · 검�
   await ui.unmount()
   const ja = toLang(PACKS.japanese ?? null)
   expect(['상태', '검토', '에이전트', '만들기 전 — 흐름 그림', '6 / 10 단계 · 칸 11개 중 7개 지남', '1 일하는 중', '큰 화면으로 보기'].map(ja)).toEqual(['状態', 'レビュー', 'エージェント', '作る前 — フロー図', 'ステップ 6 / 10 · 11 個中 7 個通過', '1 作業中', '大きな画面で見る'])
+})
+
+// ── the folded status line's usage limits ──
+
+// the folded status line on a surface, in a pane this many cells wide
+const statusLineOn = async ($: Engine, surface = 'desktop', bodyColumns = 60) =>
+  rowText(keyed(flatNodes(JSON.parse(JSON.stringify(await $.ui.render({ ...PANE, surface, props: { ...PANE.props, bodyColumns } } as never)))), 'Button', 'fold-limits')[0])
+
+test('fold F6 순수함수 — 접은 상태 줄은 컨텍스트 뒤에 5시간 · 7일 사용 한도를 쓴 비율로 보이고, 좁은 창에서는 뒤가 잘리지 않게 앞을 줄인다', () => {
+  const used = (five: number, week: number) => [{ kind: 'five_hour', percentUsed: five }, { kind: 'seven_day', percentUsed: week }]
+  const now = { version: '0.44.0', contextPercent: 38 }
+  // the 5-hour window first, in whatever order the engine has them, and the percent used as the open card says it
+  expect(foldSummary('limits', { ...now, limits: LIMITS })).toBe('버전 0.44.0 · 컨텍스트 38% · 사용 한도 5시간 72% · 7일 31%')
+  expect(usageLine(LIMITS, KST)).toBe('5시간 72% · 17:40 초기화 · 7일 31%')
+  expect(foldSummary('limits', { ...now, limits: used(12.4, 30.5) })).toBe('버전 0.44.0 · 컨텍스트 38% · 사용 한도 5시간 12% · 7일 31%')
+  expect(foldSummary('limits', { ...now, limits: used(0, 100) })).toBe('버전 0.44.0 · 컨텍스트 38% · 사용 한도 5시간 0% · 7일 100%')
+  // a window without a reading is left out, and one of another kind is the open card's alone; with neither (an API
+  // key, or no answer yet) the line is as it was
+  expect(foldSummary('limits', { ...now, limits: used(12, 31).slice(1) })).toBe('버전 0.44.0 · 컨텍스트 38% · 사용 한도 7일 31%')
+  expect(foldSummary('limits', { ...now, limits: [...used(12, 31).slice(0, 1), { kind: 'spend_limit', percentUsed: 5 }] })).toBe('버전 0.44.0 · 컨텍스트 38% · 사용 한도 5시간 12%')
+  expect(foldSummary('limits', { ...now, limits: [{ kind: 'spend_limit', percentUsed: 5 }] })).toBe('버전 0.44.0 · 컨텍스트 38%')
+  expect(foldSummary('limits', { ...now, limits: [] })).toBe('버전 0.44.0 · 컨텍스트 38%')
+  expect(foldSummary('limits', { limits: used(12, 31) })).toBe('사용 한도 5시간 12% · 7일 31%')
+
+  // a narrow pane gives up the words '사용 한도', then the version — never a number of the two windows
+  const at = (columns: number, five = 12, week = 31) => foldSummary('limits', { ...now, limits: used(five, week), fits: line => foldFits(`▸ 상태 ${line}`, columns) })
+  expect([82, 55, 54, 48, 47, 20].map(columns => at(columns))).toEqual([
+    '버전 0.44.0 · 컨텍스트 38% · 사용 한도 5시간 12% · 7일 31%',
+    '버전 0.44.0 · 컨텍스트 38% · 사용 한도 5시간 12% · 7일 31%',
+    '버전 0.44.0 · 컨텍스트 38% · 5시간 12% · 7일 31%',
+    '버전 0.44.0 · 컨텍스트 38% · 5시간 12% · 7일 31%',
+    '컨텍스트 38% · 5시간 12% · 7일 31%',
+    '컨텍스트 38% · 5시간 12% · 7일 31%',
+  ])
+  // … and which words are left is the pane's width alone: a number that grows a digit does not change them
+  const words = (line: string) => line.replace(/\d+%/g, '%')
+  for (let columns = 20; columns <= 90; columns += 1) expect(words(at(columns, 100, 100))).toBe(words(at(columns, 1, 9)))
+})
+
+test('fold F7 창 — 접은 상태 줄의 사용 한도는 데스크톱과 폰에서 같고, 좁은 창에서는 짧은 줄이 된다', async ($, on) => {
+  const kit = versionKit(on)
+  on('session.usage', () => ({ value: { rateLimits: LIMITS, context: { percent: 41.2 } } }) as never)
+  await start($)
+  await settle()
+  // open, the card says them in its own row: the title line alone is as it was
+  expect(await statusLineOn($)).toBe('[▾ 상태]')
+  expect(await drawnText($)).toMatch(/"5시간 72% · \d\d:40 초기화 · 7일 31%"/)
+  kit.store.set(FOLD_STORE, { limits: true })
+  await start($)
+  await settle()
+  const whole = '[▸ 상태 버전 0.12.0 · 컨텍스트 41% · 사용 한도 5시간 72% · 7일 31%]'
+  for (const surface of ['desktop', 'mobile', 'vscode', 'terminal']) expect(await statusLineOn($, surface)).toBe(whole)
+  for (const surface of ['desktop', 'mobile']) {
+    expect(await statusLineOn($, surface, 50)).toBe('[▸ 상태 버전 0.12.0 · 컨텍스트 41% · 5시간 72% · 7일 31%]')
+    expect(await statusLineOn($, surface, 40)).toBe('[▸ 상태 컨텍스트 41% · 5시간 72% · 7일 31%]')
+  }
+})
+
+test('fold F8 거울 창 — 접은 상태 줄의 사용 한도는 작업 세션이 보낸 값이다: 보는 세션 자신의 값이 아니다', async ($, on) => {
+  on('session.usage', () => ({ value: { rateLimits: [{ kind: 'five_hour', percentUsed: 99 }], context: { percent: 3 } } }) as never)
+  await startPresser($, on, { limits: LIMITS })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'fold-limits' })
+  for (const surface of ['desktop', 'mobile']) expect(await statusLineOn($, surface)).toBe('[▸ 상태 컨텍스트 40% · 사용 한도 5시간 72% · 7일 31%]')
+  // the working session used more: the next state it sends says so
+  await hostSends($, HOST_STATE({ limits: [{ kind: 'five_hour', percentUsed: 80 }, { kind: 'seven_day', percentUsed: 32 }] }))
+  expect(await statusLineOn($)).toBe('[▸ 상태 컨텍스트 40% · 사용 한도 5시간 80% · 7일 32%]')
+  // one that has no reading (or an older one that sends none): the line is as it was, never this session's own 99%
+  await hostSends($, HOST_STATE())
+  expect(await statusLineOn($)).toBe('[▸ 상태 컨텍스트 40%]')
+  await ui.unmount()
+})
+
+test('fold F8b 작업 세션은 사용 한도를 거울 창에 그대로 보낸다', async ($, on) => {
+  const kit = versionKit(on)
+  on('session.usage', () => ({ value: { rateLimits: LIMITS, context: { percent: 41.2 } } }) as never)
+  await start($)
+  await $.session.receive(hello())
+  expect([lastSent(kit).limits, lastSent(kit).contextFill]).toEqual([LIMITS, 41.2])
+})
+
+test('fold F9 사용 한도 숫자만 바뀌면 접은 상태 줄의 글만 바뀐다 — 창의 그림은 하나도 바뀌지 않아 앱이 다시 열지 않는다', async ($, on) => {
+  const kit = engine(on, LEAD_PLANS())
+  kit.extra[LEAD_AT] = `${LEAD_RUNNING.join('\n')}\n`
+  kit.store.set(FOLD_STORE, { limits: true })
+  let five = 72
+  on('session.usage', () => ({ value: { rateLimits: [{ kind: 'five_hour', percentUsed: five }, { kind: 'seven_day', percentUsed: 31 }], context: { percent: 41.2 } } }) as never)
+  // the whole pane as drawn, but for the number the engine gives each button anew at every drawing
+  const drawnAs = async (surface: string) => (await drawnText($, surface)).replace(/"handle":\d+/g, '"handle":0')
+  for (const surface of ['desktop', 'mobile']) {
+    five = 72
+    await start($)
+    const was = await drawnAs(surface)
+    five = 73
+    await start($)
+    const now = await drawnAs(surface)
+    const pictures = (drawn: string) => flatNodes(JSON.parse(drawn)).filter(node => node.type === 'Svg').map(node => node.props)
+    // the pictures that move are on the screen, the lead session's among them — and are the same to the letter
+    expect(pictures(was).some(one => one?.isInteractive === true && /id="lead(-motion)?"/.test(String(one.source)))).toBe(true)
+    expect(pictures(now)).toEqual(pictures(was))
+    // the one thing that differs in the whole pane is the line's number, and no picture has it
+    expect(now).not.toBe(was)
+    expect(now.replaceAll('사용 한도 5시간 73%', '사용 한도 5시간 72%')).toBe(was)
+    expect(JSON.stringify(pictures(now))).not.toContain('5시간')
+  }
+})
+
+test('fold F10 영어 · 일본어를 고르면 접은 상태 줄의 사용 한도에도 한글이 남지 않는다', async ($, on) => {
+  const [en, ja] = [toLang(PACKS.english ?? null), toLang(PACKS.japanese ?? null)]
+  const full = foldSummary('limits', { version: '0.44.0', contextPercent: 38, limits: LIMITS })
+  const short = foldSummary('limits', { version: '0.44.0', contextPercent: 38, limits: LIMITS, fits: () => false })
+  const week = foldSummary('limits', { contextPercent: 38, limits: LIMITS.slice(0, 1) })
+  expect([full, short, week].map(en)).toEqual(['version 0.44.0 · context 38% · usage limit 5h 72% · 7d 31%', 'context 38% · 5h 72% · 7d 31%', 'context 38% · usage limit 7d 31%'])
+  expect([full, short, week].map(ja)).toEqual(['バージョン 0.44.0 · コンテキスト 38% · 使用上限 5時間 72% · 7日 31%', 'コンテキスト 38% · 5時間 72% · 7日 31%', 'コンテキスト 38% · 使用上限 7日 31%'])
+
+  // the room is measured in the language that is drawn: the same pane has fewer words of a longer language
+  const kit = versionKit(on)
+  kit.extra['scv/scv_settings.json'] = EN
+  kit.store.set(FOLD_STORE, { limits: true })
+  on('session.usage', () => ({ value: { rateLimits: LIMITS, context: { percent: 41.2 } } }) as never)
+  await start($)
+  await settle()
+  expect(await statusLineOn($, 'desktop', 82)).toBe('[▸ Status version 0.12.0 · context 41% · usage limit 5h 72% · 7d 31%]')
+  expect(await statusLineOn($, 'desktop', 56)).toBe('[▸ Status version 0.12.0 · context 41% · 5h 72% · 7d 31%]')
 })
 
 // ── the wheel box: a long step flow and a tall review picture scroll inside a box of a fixed height ──

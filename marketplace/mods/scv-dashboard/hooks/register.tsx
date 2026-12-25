@@ -382,6 +382,7 @@ import {
   takeReviewWire,
   DEFAULT_FOLDS,
   FOLD_TITLE,
+  foldFits,
   foldOf,
   foldSummary,
   foldToggled,
@@ -4474,7 +4475,8 @@ export const register: Register = on => {
       )
     }
 
-    const usage = usageLine(await read($, limits), offsetAt(at))
+    const windowsNow = await read($, limits)
+    const usage = usageLine(windowsNow, offsetAt(at))
     // The language counts of tokens are written in: the project's own (a viewer draws its working session's).
     const paneLang = langFromSettings(shot.settingsText)
     const sizeNow = await read($, contextSize)
@@ -4507,7 +4509,9 @@ export const register: Register = on => {
     const canRemove = canActRuns && (shot.gearActs ?? []).includes('remove')
     const canSwitch = hasControls && Boolean(shot.core) && (!mirrored || canActSwitches) && (shot.gearActs ?? []).includes('set-confirm')
     const foldLine = gearFoldLine(listedGears.length, waitCount, gearFold.isFolded)
-    const flowRoom = Math.max(20, ((e.props as { bodyColumns?: number } | undefined)?.bodyColumns ?? 60) - 6)
+    // How many cells wide the pane is (60 where the surface does not say), and what of it a step flow has.
+    const paneColumns = (e.props as { bodyColumns?: number } | undefined)?.bodyColumns ?? 60
+    const flowRoom = Math.max(20, paneColumns - 6)
     // How many lines of the pane are in view (0: the surface does not say): a wheel box takes half of them.
     const paneRows = (e.props as { scroll?: { bodyRows?: number } } | undefined)?.scroll?.bodyRows ?? 0
 
@@ -5527,6 +5531,8 @@ export const register: Register = on => {
     const versNow = mirrored ? (hostVer?.versions ?? null) : await read($, versions)
     foldFacts.version = versNow?.panel.now ?? null
     foldFacts.contextPercent = fillNow
+    foldFacts.limits = windowsNow
+    foldFacts.fits = line => foldFits(`▸ ${say(FOLD_TITLE.limits)} ${say(line)}`, paneColumns)
     foldFacts.isAskAll = typeof shot.settingsText === 'string' ? parseAskMode(shot.settingsText) === 'all' : null
     foldFacts.review = shot.hasReview ? REVIEW_SHORT[reviewModeOf(shot.settingsText)] : null
     foldFacts.gears = gearView.total
