@@ -16140,6 +16140,15 @@ test('wheel T8b 상자보다 짧은 목록도 상자다 — 큰 창에서는 상
   expect(String(small[0]?.props?.source)).toContain('@keyframes roll{to{transform:translateY(min(0px,var(--w) - 528px))}}')
 })
 
+test('wheel T48 그림 글이 한도를 넘는 긴 계획(201단계)도 그려진다 — 상자 대신 줄마다 단추, 빠지는 단계 없음', async ($, on) => {
+  engine(on, { a: plan({ title: '긴 계획', status: 'in_progress', steps: [...Array.from({ length: 200 }, (_, i) => `[x] 일감 ${i + 1}.`), '[~] 남은 일'] }) })
+  await start($)
+  const nodes = await drawnNodes($)
+  expect(textsOf(nodes)).not.toContain('대시보드를 그리지 못함')
+  expect(wheelBoxes(nodes)).toEqual([])
+  expect(buttons(nodes, 'step-')).toHaveLength(201)
+})
+
 test('wheel T9 다시 그려도 상자의 그림 글이 글자까지 같다 — 시간이 흘러도 그대로, 단계의 상태가 바뀌면 달라진다', async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
   engine(on, longPlan(), undefined, {}, true)
@@ -17124,9 +17133,15 @@ test('lead T96 상자 안의 초록 줄이 진짜 단추다 — 누르면 끝난
 
 test('lead T95 끝난 일이 수백 줄이어도 펼친 창과 거울 창이 그려진다 — 그림은 나뉘고 줄은 모두 남는다', async ($, on) => {
   const COUNT = 200
-  const long = { six: plan({ title: '긴 계획', status: 'in_progress', steps: [...Array.from({ length: COUNT }, (_, i) => `[x] 일감 ${i + 1}.`), '[~] 남은 일'] }) }
+  // A short plan is the one on screen, so the long one is drawn in the lead picture alone. With the long one on screen its
+  // 201 steps were 201 rows more in each of the two dozen drawings here, and the test took 5.1–5.3 s on a slow Linux
+  // runner, over the kit's 5 s (2026-12-25). A long plan on screen is wheel T48's.
+  const files = {
+    top: plan({ title: '짧은 계획', status: 'in_progress', steps: ['[~] 하나'] }),
+    six: plan({ title: '긴 계획', status: 'in_progress', steps: [...Array.from({ length: COUNT }, (_, i) => `[x] 일감 ${i + 1}.`), '[~] 남은 일'] }),
+  }
   const row = (session: string) => leadLine('launch', 900, 'w-six', 'six', '-', '-', session).replace('1-3', '1-100,101-201')
-  const kit = engine(on, long)
+  const kit = engine(on, files)
   kit.extra[LEAD_AT] = `${row('local-id')}\n`
   await start($)
   const leadPictures = (nodes: readonly Drawn[]) => nodes.filter(node => node.type === 'Svg' && String(node.props?.source ?? '').includes('id="lead"'))
@@ -17134,6 +17149,7 @@ test('lead T95 끝난 일이 수백 줄이어도 펼친 창과 거울 창이 그
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
     await ui.press({ key: 'lead-done-w-six six' })
     const nodes = await drawnNodes($)
+    expect(keyed(nodes, 'Select', 'plan')[0]?.props?.value).toBe('top')
     expect(textsOf(nodes)).not.toContain('대시보드를 그리지 못함')
     const pictures = leadPictures(nodes)
     expect(pictures.length).toBeGreaterThan(1)
@@ -17147,7 +17163,7 @@ test('lead T95 끝난 일이 수백 줄이어도 펼친 창과 거울 창이 그
   await isWhole()
 
   await $.command.run({ command: 'scv-mirror', args: 'session_host' } as never)
-  await hostSends($, { snapshot: { plans: [{ slug: 'six', isArchived: false, ...long.six }], cwd: '/host', root: '/host' }, sessionsSeen: { own: ['host-id'], known: [] }, lead: row('host-id') })
+  await hostSends($, { snapshot: { plans: Object.entries(files).map(([slug, one]) => ({ slug, isArchived: false, ...one })), cwd: '/host', root: '/host' }, sessionsSeen: { own: ['host-id'], known: [] }, lead: row('host-id') })
   await isWhole()
 })
 

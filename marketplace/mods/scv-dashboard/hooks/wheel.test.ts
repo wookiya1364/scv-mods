@@ -17,6 +17,7 @@ import {
   stepBoxPlain,
   stepBoxRows,
   stepBoxSource,
+  stepBoxTries,
   stepCardLines,
   stepFrameOf,
   wheelBoxFit,
@@ -533,6 +534,25 @@ test('wheel T3c 그림 글이 한도를 넘을 때 쓰는 줄 — 없어도 되�
   expect(short[0]?.detail).toHaveLength(11)
   const sourceOf = (rows: typeof full) => stepBoxSource(rows, { startAt: null, room: 120, card: 80, isMoving: false }).length
   expect(sourceOf(short)).toBeLessThan(sourceOf(full))
+})
+
+test('wheel T3d 그림 글이 한도를 넘을 때 그려 보는 순서 — 전부, 사진 뺀 것, 없어도 되는 줄까지 뺀 것. 뺄 것이 없는 순서는 같은 글이라 다시 그리지 않는다', () => {
+  const plain: StepBoxStep = { name: '일감', shown: 'done', word: '끝', look: '', state: '끝', card: [line('하는 일')], cardAfter: [line('기록 없음', 'dim')], pictures: [] }
+  const drawn: StepBoxStep = { ...plain, pictures: [{ head: '', inner: '<rect/>', ratio: 1 }] }
+  const wordy: StepBoxStep = { ...plain, cardAfter: [{ text: '출력', look: 'dim', isExtra: true }] }
+  // hundreds of steps with nothing to leave out: one try, the steps themselves
+  const long = Array.from({ length: 200 }, () => plain)
+  expect(stepBoxTries(long)).toEqual([long])
+  expect(stepBoxTries(long)[0]).toBe(long)
+  expect(stepBoxTries([])).toEqual([[]])
+  expect(stepBoxTries([plain, drawn])).toEqual([[plain, drawn], [plain, drawn].map(stepBoxPlain)])
+  expect(stepBoxTries([plain, wordy])).toEqual([[plain, wordy], [plain, wordy].map(stepBoxLean)])
+  expect(stepBoxTries([drawn, wordy])).toEqual([[drawn, wordy], [drawn, wordy].map(stepBoxPlain), [drawn, wordy].map(stepBoxLean)])
+  // a try that is left out would have been the one before it, letter for letter
+  const sourceOf = (steps: readonly StepBoxStep[]) => stepBoxSource(stepBoxRows(steps, 40), { startAt: null, room: 120, card: 80, isMoving: false })
+  expect(sourceOf(long.map(stepBoxLean))).toBe(sourceOf(long))
+  expect(sourceOf([plain, wordy].map(stepBoxPlain))).toBe(sourceOf([plain, wordy]))
+  expect(sourceOf([plain, drawn].map(stepBoxLean))).toBe(sourceOf([plain, drawn].map(stepBoxPlain)))
 })
 
 // A chart as a tool writes it: a declaration and a note in front, its own class, style rules, names (id) and uses of them.

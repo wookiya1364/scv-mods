@@ -464,8 +464,7 @@ import {
   reviewBoxSource,
   reviewHeightOf,
   reviewNodeTop,
-  stepBoxLean,
-  stepBoxPlain,
+  stepBoxTries,
   stepCardLines,
   stepFrameOf,
   isBoxPicture,
@@ -6356,7 +6355,6 @@ export const register: Register = on => {
     // The picture's sizes: one height for the list's window and one for the card's room under it, whichever step's
     // card shows. A short list is a picture too: its window is as tall as the list, so the box has no blank room.
     const boxFrameOf = (rows: ReturnType<typeof stepBoxRows>) => stepFrameOf(paneRows, rows)
-    const fullRows = boxRowsOf(boxSteps)
     // The step the list shows first, and whose card stands under it until a person presses another row: the step
     // work stands at, else the first step not done yet.
     const boxStart = proofStepOf(here >= 0 ? here : null, stages)
@@ -6367,13 +6365,16 @@ export const register: Register = on => {
         ? stepBoxSource(rows, { startAt: boxStart === null ? null : boxStart + 1, room: frame.list, card: frame.card, isMoving })
         : ''
     }
-    const fullText = boxSourceOf(fullRows)
     // Over the app's limit: the picture stays. Its step card first drops the proof pictures, then the lines it can
     // do without.
-    const plainRows = fullText.length > WHEEL_SOURCE_LIMIT ? boxRowsOf(boxSteps.map(stepBoxPlain)) : fullRows
-    const plainText = plainRows === fullRows ? fullText : boxSourceOf(plainRows)
-    const boxRows = plainText.length > WHEEL_SOURCE_LIMIT ? boxRowsOf(boxSteps.map(stepBoxLean)) : plainRows
-    const boxText = boxRows === plainRows ? plainText : boxSourceOf(boxRows)
+    const [boxWhole, ...boxLess] = stepBoxTries(boxSteps)
+    let boxRows = boxRowsOf(boxWhole)
+    let boxText = boxSourceOf(boxRows)
+    for (const steps of boxLess) {
+      if (boxText.length <= WHEEL_SOURCE_LIMIT) break
+      boxRows = boxRowsOf(steps)
+      boxText = boxSourceOf(boxRows)
+    }
     const boxFrame = boxFrameOf(boxRows)
     const isBoxed = boxText !== '' && wheelPictureFit({ surface: e.surface, hasSvg: Boolean(Svg), sourceLength: boxText.length })
     // What the picture cannot hold stands under it. The finished steps' proof files — photos and the buttons that

@@ -6789,6 +6789,16 @@ export const stepBoxLean = (step: StepBoxStep): StepBoxStep => ({
 // A step without its proof pictures: what the box tries first when the picture text is over the limit.
 export const stepBoxPlain = (step: StepBoxStep): StepBoxStep => ({ ...step, pictures: [] })
 
+// The steps as the box tries them while its picture text is over the limit, the fullest first: whole, then without the
+// proof pictures, then without the lines a card can do without. A try that would leave nothing out is not in the list:
+// it says the same letter for letter, and a plan of hundreds of steps was drawn three times over for it.
+export const stepBoxTries = (steps: readonly StepBoxStep[]): [readonly StepBoxStep[], ...(readonly StepBoxStep[])[]] => {
+  const hasPictures = steps.some(step => (step.pictures ?? []).length > 0)
+  const hasExtra = steps.some(step => [...(step.card ?? []), ...(step.cardAfter ?? [])].some(line => line.isExtra === true))
+
+  return [steps, ...(hasPictures ? [steps.map(stepBoxPlain)] : []), ...(hasExtra ? [steps.map(stepBoxLean)] : [])]
+}
+
 // A proof picture the box holds: one SVG file no larger than this, and all of a box's pictures together no larger
 // than the room — the rest of the picture text's limit is for the rows.
 export const PROOF_PICTURE_BYTES = 24 * 1024
