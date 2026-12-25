@@ -227,6 +227,9 @@ test('order T9a 한 번 더 보는 것은 막는 검사 둘뿐 — 바뀐 것이
   const all = everyone([SCV_OWNER, RTK], [])
   const at = (tool: string) => checksOf(all, tool).map(one => /gate-\w+/.exec(one.command)?.[0])
   expect([at('Bash'), at('Edit'), at('Read')]).toEqual([['gate-bash'], ['gate-write'], []])
+  // it may take longer than the app gives the same hook (5 seconds): cut off, the changed command would run unseen
+  const limitAt = (timeoutMs: number) => checksOf([owner(SCV, [hook('PreToolUse', 'gate-bash', { timeoutMs })])], 'Bash').map(one => one.timeoutMs)
+  expect([limitAt(5000), limitAt(600_000)]).toEqual([[30_000], [600_000]])
   expect(needsCheck({ command: 'ls', timeout: 3 }, { timeout: 3, command: 'ls' })).toBe(false)
   expect(needsCheck({ command: 'ls' }, { command: 'rtk ls' })).toBe(true)
   expect(refusalOf(undefined, { command: 'b' }, { command: 'a' })).toBeUndefined()

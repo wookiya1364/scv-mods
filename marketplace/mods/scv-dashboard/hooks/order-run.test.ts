@@ -275,7 +275,7 @@ test('order T9b 함께 — 다른 훅이 바꾼 명령을 SCV 가 한 번 더 �
   expect([ranWith(one), one.seen.app.length, one.seen.tools[0]?.command]).toEqual([['pnpm test'], 1, 'pnpm test'])
   const check = one.seen.ran[0]
   expect(Object.keys(check?.input ?? {}).sort()).toEqual(['agent_id', 'agent_type', 'context_window', 'cwd', 'effort', 'hook_event_name', 'model', 'prompt_id', 'session_id', 'tool_input', 'tool_name', 'tool_use_id', 'transcript_path'])
-  expect([check?.input.agent_id, check?.input.agent_type, check?.input.tool_use_id, check?.timeoutMs, check?.cwd]).toEqual(['a1', 'general-purpose', 'toolu_1', 5000, '/work'])
+  expect([check?.input.agent_id, check?.input.agent_type, check?.input.tool_use_id, check?.timeoutMs, check?.cwd]).toEqual(['a1', 'general-purpose', 'toolu_1', 30_000, '/work'])
   expect([check?.command, check?.env.CLAUDE_PLUGIN_ROOT, check?.env.CLAUDE_PLUGIN_DATA, check?.env.CLAUDE_EFFORT]).toEqual(['SCV_GUARD_MODE=gate-bash sh "/p/scv/relay.sh" hook', '/p/scv', '/d/scv-shop', 'low'])
 
   one.how.app = () => ({ updatedInput: { command: 'rtk git push origin main' } })

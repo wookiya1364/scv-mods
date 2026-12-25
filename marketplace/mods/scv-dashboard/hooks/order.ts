@@ -229,11 +229,14 @@ export const canCover = (all: readonly HookOwner[], tool: string): boolean =>
     .flatMap(one => hooksAt(one, 'PreToolUse', tool))
     .filter(hook => !hook.isTaken).length >= 2
 
+// How long SCV's own look at a changed command may take, where its hook asks for less. The app ends a hook at the
+// hook's limit and lets the command run: a busy machine passes SCV's 5 seconds, and nobody else sees this command.
+const LOOK_MS = 30_000
 // SCV's hooks that refuse a command or a write. Run once more on what a call became, never those that count each call.
 export const checksOf = (all: readonly HookOwner[], tool: string): Runner[] =>
   all
     .filter(one => one.name === SCV)
-    .flatMap(one => hooksAt(one, 'PreToolUse', tool).map(hook => ({ ...hook, who: one.name, id: one.id, root: one.root })))
+    .flatMap(one => hooksAt(one, 'PreToolUse', tool).map(hook => ({ ...hook, timeoutMs: Math.max(hook.timeoutMs, LOOK_MS), who: one.name, id: one.id, root: one.root })))
     .filter(hook => /\bgate-(bash|write)\b/.test(hook.command))
 
 // Whether what will run is another command than the one SCV has seen.
