@@ -21,7 +21,9 @@ The project is the nearest folder at or above the session's folder that holds `s
 - the versions of SCV and of the pane, with an [Update] button that lights up when a newer version is out, and a reload button
 - the folder and the branch — press the branch name to switch branch (git refuses a switch that would lose uncommitted work; no switch while Claude is working)
 - context used and the usage limits (5-hour and 7-day windows, and when the 5-hour one resets)
-- one card with two switches: ask at every decision (on, or only at the start and the end), and build several drafts to pick from (off by default; when on, the line says how many drafts and about how many times the tokens, e.g. 3 drafts, about 3×)
+- SCV itself, on or off in this project (on unless you turn it off; SCV 0.138.0 or later) — while it is off the pane keeps three cards: the status, this switch, and the plugins' order
+- in the same card two more switches: ask at every decision (on, or only at the start and the end), and build several drafts to pick from (off by default; when on, the line says how many drafts and about how many times the tokens, e.g. 3 drafts, about 3×)
+- the plugins' order, folded at first: whose hooks run beside SCV's at each moment, a command that one plugin overwrote for another, and how they run — together or one after another
 - context reset: on or off, and the threshold (%) on a slider
 - context compaction: where Claude Code's own auto-compact stands (in tokens) and who set it, on or off, and ◀ ▶ to move it
 - the language of the pane: 한국어, English, 日本語, or type another language's name
@@ -71,7 +73,10 @@ Sections you do not need now fold under "more"; a blocked card never folds.
 | [Run] on a gear that reaches outside | it shows the step and waits for [Run] · [Cancel] |
 | [Run] on a gear whose file says `confirm: none` | it runs with no question — its line says 확인 없이 |
 | [Stop] | the running gear stops |
-| a switch in the switches card | it takes effect from the next message; the note under the two switches says so |
+| the SCV switch | from the next message SCV adds nothing, checks nothing and records nothing in this project, and the pane does nothing by itself; pressed again, all of it is back |
+| another switch in that card | it takes effect from the next message; the note under the switches says so |
+| Together · In order in the plugin order card | all hooks at once, as Claude Code does it — or each one gets what the one before it left |
+| ▲ ▼ on a plugin in that card | it moves one place, from the next tool call on, in every project of this computer |
 | the context reset switch · slider | saved in the project's settings |
 | the context compaction switch | Claude Code's auto-compact goes on or off |
 | ◀ ▶ under context compaction | its window moves by 100,000 tokens — saved in the project's settings, applied at once |
@@ -87,6 +92,10 @@ Sections you do not need now fold under "more"; a blocked card never folds.
 **Context reset.** When a turn ends with the context past the threshold, the pane clears the conversation instead of summarizing it; the new conversation starts from the end of the SCV record. Right after, it shows the last three exchanges again (`/scv-last-talk`) and has Claude bring the task list and the two newest pictures back. The settings are `SCV_CLEAR_AUTO` and `SCV_CLEAR_PERCENT` in `scv/scv_settings.json` (default: on, 50%). A project with no SCV record is summarized as before.
 
 **Context compaction.** The row under the context reset shows the token count at which Claude Code compacts the conversation by itself, and who set it (Claude Code, the pane, an environment variable, or Claude Code's settings). ◀ ▶ move that window by 100,000 tokens: the pane keeps it as `SCV_COMPACT_WINDOW` in `scv/scv_settings.json`, applies it to the running session, and applies it again when a session starts. A window you set yourself with an environment variable is shown and left alone. When compaction would come before the context reset does, one line says so.
+
+**SCV on or off.** The switch belongs to one project on this computer: it is kept inside the repository's `.git`, so it is never committed, and the repository's other worktrees share it. A turn that is running goes on the way it began, but once SCV is off it no longer holds that turn at its end. In a conversation that is already open, what SCV told Claude before cannot be taken back, so the first message after switching off carries one line that says it no longer holds (one more comes if the conversation is compacted while SCV is off). The plugins' order goes on working while SCV is off, for the other plugins.
+
+**Plugin order.** Claude Code starts all hooks of a moment at once; when two of them change the same command, the last to finish wins and the other's change is lost without a word. The card says when that happened. In order, the pane runs the plugins' hooks one after another in the order you set, each with the result of the one before it. When you send a message and when an answer ends there is no result to hand on: they run together, and what they tell Claude stands in your order. SCV looks at a dangerous command twice: as it was written, and once more when a plugin changed it. A hook that is not a shell command, that has a condition of its own, or that runs in the background cannot be put in order: it runs as always, and the card names it. Hooks you put in your own Claude Code settings run together with SCV's when you send a message and when an answer ends.
 
 **Language.** The choice is `SCV_LANG` in `scv/scv_settings.json`, the same setting that decides the language Claude answers in. For a language other than the three built in, Claude translates the pane's text once and saves it under `scv/dashboard-lang/`.
 

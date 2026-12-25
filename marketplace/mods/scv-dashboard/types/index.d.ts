@@ -281,12 +281,77 @@ export type GearsView = { isFolded: boolean; asking: string | null; refusal: str
 
 // A viewer session's own line after a press that went to the working session: the card it was pressed in, and
 // what came of the send. Gone when the next state arrives.
-export type ActNote = { where: 'limits' | 'askMode' | 'gears' | 'words'; text: string }
+export type ActNote = { where: 'limits' | 'askMode' | 'order' | 'gears' | 'words'; text: string }
 
 // A viewer session: the values picked here for a gear's block, by gear then by argument (they travel to the working
 // session when the block is submitted). Its other values: hostActs — the acts its working session says it takes
 // (0: none said); hostLive — the gear runs under way there. A working session: fromMirror — what a mirror last had it do.
 export type ViewPicks = Record<string, Record<string, string>>
+
+// ── the plugins' order: who runs at which moment, and the order the person set ──
+
+// The moments the pane shows, by the name the app raises them under.
+export type OrderEvent = 'SessionStart' | 'UserPromptSubmit' | 'PreToolUse' | 'PostToolUse' | 'Stop'
+
+// One hook on one of the moments. isAble: the pane can run it as the app would. isTaken: the app left it to the pane
+// when the plugin was loaded.
+export type OrderHook = { event: OrderEvent; matcher: string; command: string; timeoutMs: number; isAble: boolean; isTaken: boolean }
+
+// One plugin the app announced (id: `<name>@<marketplace>`), with its hooks on those moments.
+export type HookOwner = { id: string; name: string; root: string; hooks: readonly OrderHook[] }
+
+// together: the app starts them all at once, as it does by itself. line: one after another, in the order of the names.
+export type OrderMode = 'together' | 'line'
+export type StoredOrder = { mode: OrderMode; names: readonly string[] }
+
+// What the pane keeps of the calls so far: the last command that was covered (what was lost, what ran) and how many
+// were, the last one passed on in order (who changed it into what), and the last hook that did not end well.
+export type OrderNote = {
+  covered: { lost: string; ran: string; count: number } | null
+  passed: { first: string; steps: readonly { who: string; text: string }[] } | null
+  failed: { who: string; event: OrderEvent; why: 'fail' | 'timeout' } | null
+}
+
+// A line of names: its parts run one after another, the names inside one part at once.
+export type NameLine = readonly (readonly string[])[]
+
+// The order's card as plain data: a viewer session draws the same one from it. isUnheard: the app has announced no
+// plugin to this pane yet. isDue: the order holds from the next load. order: empty where nothing can be put in order
+// (then no button is drawn). unordered: who has a hook only the app can run.
+export type OrderCard = {
+  isUnheard: boolean
+  mode: OrderMode
+  rows: readonly { label: string; value: NameLine }[]
+  fold: NameLine
+  covered: { count: number; label: string; rows: readonly { label: string; value: string }[] } | null
+  passed: { label: string; rows: readonly { label: string; value: string }[] } | null
+  failed: { who: string; label: string; why: 'fail' | 'timeout' } | null
+  unordered: readonly string[]
+  isDue: boolean
+  order: readonly { id: string; name: string }[]
+}
+
+// SCV's own switch for this project, as SCV said it. file: where SCV keeps it — the file is there while SCV is off.
+export type PowerWord = 'on' | 'off'
+export type Power = { isOn: boolean; file: string }
+// What a conversation has missed of SCV — null: nothing, every message went out with SCV on; 'off': the last one did
+// not; 'back': some did not, and SCV is on again.
+export type PowerGap = null | 'off' | 'back'
+
+// The fields every hook of a call gets beside the call itself, as the app gives them. A subagent's call carries its
+// id: SCV holds what cannot be undone by it.
+export type HookBase = {
+  session_id: string
+  transcript_path: string
+  cwd: string
+  prompt_id?: string
+  permission_mode?: string
+  agent_id?: string
+  agent_type?: string
+  effort?: { level: string }
+  model?: string
+  context_window?: { context_window_size: number }
+}
 
 declare module 'claude-code' {
   interface PluginState {
@@ -343,7 +408,7 @@ declare module 'claude-code' {
       reviewNone: string | null
       hostReviewNone: string | null
       hostReview: { mark: string; svg: string; steps: { label: string; ok: boolean; cmd: string; nodes: string[]; out: string }[]; labels: Record<string, string> } | null
-      folds: { limits: boolean; switch: boolean; gears: boolean; review: boolean; plan: boolean; lead: boolean; agents: boolean; gallery: boolean; words: boolean; more: boolean }
+      folds: { limits: boolean; switch: boolean; order: boolean; gears: boolean; review: boolean; plan: boolean; lead: boolean; agents: boolean; gallery: boolean; words: boolean; more: boolean }
       galleryFail: string | null
       galleryOpenFail: string | null
       galleryOpenTool: boolean
@@ -402,6 +467,23 @@ declare module 'claude-code' {
       viewPicks: ViewPicks
       actNote: ActNote | null
       fromMirror: string | null
+      // the plugins' order: every plugin with hooks as the app announced it (null: none announced to this pane yet),
+      // the person's own hooks, the stored order as last read, what was noted of the calls so far, which subagent made
+      // a call (by the call's id), what the app last gave a hook beside the call, and the card a working session sent
+      orderOwners: HookOwner[] | null
+      orderOwn: OrderHook[]
+      orderStored: StoredOrder
+      orderNote: OrderNote
+      orderCallers: Record<string, string>
+      orderLasting: Partial<HookBase>
+      hostOrder: OrderCard | null
+      // SCV's switch: as last seen here (null: the SCV installed has none), what this session's turn goes by (null: no
+      // message yet), what this conversation has missed of SCV (kept with it), and — in a viewer — whether SCV is on in
+      // its working session (null: that one has no switch)
+      power: Power | null
+      powerTurn: boolean | null
+      powerGap: PowerGap
+      hostPower: boolean | null
     }
   }
 }

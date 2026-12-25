@@ -15704,9 +15704,9 @@ test('pane-review R13 영어 · 일본어를 고르면 그 줄에 한글이 남�
 })
 
 test('fold F1 순수함수 — 접은 칸의 기억을 읽고(옛 더 보기 값을 이어받음), 뒤집고, 접은 줄의 요약을 만든다', () => {
-  // as the pane was before cards folded: all open — but 더 보기 and the word dictionary, folded at first
+  // as the pane was before cards folded: all open — but the plugins' order, the word dictionary and 더 보기, folded at first
   expect(foldOf(undefined)).toEqual(DEFAULT_FOLDS)
-  expect(FOLD_IDS.filter(id => DEFAULT_FOLDS[id])).toEqual(['words', 'more'])
+  expect(FOLD_IDS.filter(id => DEFAULT_FOLDS[id])).toEqual(['order', 'words', 'more'])
   // nothing kept yet: 더 보기 takes over what the older key said of it
   expect(foldOf(undefined, true).more).toBe(false)
   expect(foldOf(undefined, false).more).toBe(true)

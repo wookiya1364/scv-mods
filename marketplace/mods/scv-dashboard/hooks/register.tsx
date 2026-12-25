@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderChildren } from 'claude-code'
 
-import type { ActNote, AgentState, BigProof, CardExtra, DoneEntry, Evidence, Expanded, GearAsks, GearForm, GearRun, GearRunFile, GearWait, GearsView, JobBoard, Live, Mirror, Permit, Plan, PlanFile, Since, Snapshot, StageState, StepFunctions, StepSignal, Stopped, TestRun, UsageLimit, ViewPicks, Viewers, WordsView, WorkEntry, OpenQuestion } from '../types'
+import type { ActNote, AgentState, BigProof, CardExtra, DoneEntry, Evidence, Expanded, GearAsks, GearForm, GearRun, GearRunFile, GearWait, GearsView, JobBoard, Live, Mirror, OrderCard, OrderMode, Permit, Plan, PlanFile, PowerWord, Since, Snapshot, StageState, StepFunctions, StepSignal, Stopped, TestRun, UsageLimit, ViewPicks, Viewers, WordsView, WorkEntry, OpenQuestion } from '../types'
 import type { FileFact, KnownSession, MirrorAct, StepRef, UpdateRun, Versions } from './model'
 import { LANG_OPTIONS, cleanLang, langChoice, langFromSettings, langSaveArgv, packFile, packFor, packRequest, parsePack, sayElements, toLang } from './lang'
 import {
@@ -433,6 +433,7 @@ import {
   MIRROR_ACTS_COMPACT,
   MIRROR_ACTS_LANG,
   MIRROR_ACTS_MIN,
+  MIRROR_ACTS_ORDER,
   COMPACT_ROW,
   COMPACT_STEP,
   actLabel,
@@ -484,6 +485,10 @@ import type { LiveState } from './model'
 import { drawOutcome, failureLine, isPassDue, openAnswer, planStamp, sameValue } from './model'
 import type { PaneDraws } from './model'
 import { LEAD_COLOR, leadAllLine, leadAllPressed, leadBoxPressed, leadFoldLabel, leadFoldRows, leadLedgerEnd, leadMoves, leadPieces, leadRows, leadSeenKept, leadSettle, leadView, leadWire, leadWorkers, linesOfPx, svgPx } from './model'
+import { lineWords, moveName, orderFoldLine, parseOrderCard } from './order'
+import { forgetOrderNote, keepCaller, orderNow, refreshOrder, registerOrder, setOrderMode, setOrderNames, stopInOrder, submitInOrder } from './order-run'
+import { SCV_OFF_ANSWER, isScvOn, powerWire, scvSwitchSaid, scvSwitchView, takePower } from './power'
+import { beginTurn, forgetOffTurns, hasOffTurns, holdPower, isHeldAs, isMessageOut, isScvQuiet, isTurnOff, messageIn, offerTools, powerNow, readPower, setPower } from './power-run'
 import type { AskMode, BranchNow, ClearKept, CompactState, Talk, Visual, Gallery, GalleryItem, GalleryOpened, GalleryPublished, GalleryRow, GalleryShelf, GalleryWire, ReviewMode, ReviewData, ReviewWire, FoldFacts, FoldId, Folds, VersionWire, ConfirmStop, Flight, FlowEnd, FlowScene, GearRunRow, IconName, JobEnd, JumpTarget, LaneFocus, LightSettings, PaneSection, Place, RunPlan, StepFunctionView, TabSeen, TagTone, WordDraft } from './model'
 
 const PANE = 'scv-dashboard'
@@ -680,8 +685,10 @@ const clearKey = (cwd: string) => `scv-dashboard:clear:${cwd}`
 const LIGHT_INSTRUCTIONS =
   '진행 중인 SCV 계획과 그 단계, 사용자가 정한 것, 아직 남은 일, 바꾼 파일과 돌린 명령의 결과, 기록 파일(scv/conversations)의 자리를 남겨라. 사용자의 요청 문장은 그대로 남겨라.'
 
-// The newest conversation record of the project (SCV writes one per conversation, a turn at a time), or null.
+// The newest conversation record of the project (SCV writes one per conversation, a turn at a time), or null. Null too
+// where SCV was off for a part of this conversation: what was said then is in no record, so none can stand in for it.
 const newestRecord = async ($: Api, cwd: string) => {
+  if (await hasOffTurns($)) return null
   const dir = `${cwd ? `${cwd}/` : ''}scv/conversations`
   const files = (await $.fs.list(dir).catch(() => []))
     .filter(one => one.kind === 'file' && one.name.endsWith('.md'))
@@ -823,9 +830,9 @@ const rememberGallery = async ($: Api, items: readonly GalleryItem[], at: number
 }
 
 // What a tool call made is gathered, and — where a page is up already — goes up by itself a moment later, so
-// things made right after each other go up together. Not in a session that only mirrors another.
+// things made right after each other go up together. Not in a session that only mirrors another, nor with SCV off.
 const gatherGallery = async ($: Api, items: readonly GalleryItem[], at: number) => {
-  if (items.length === 0) return
+  if (items.length === 0 || (await isScvQuiet($))) return
   await rememberGallery($, items, at).catch(() => undefined)
   if ((await read($, gallery)).rows.some(row => row.url !== null) && !(await read($, mirror)))
     void Promise.resolve($.clock.after(GALLERY_SETTLE_MS, () => void refreshGallery($, false).catch(() => undefined))).catch(() => undefined)
@@ -1028,9 +1035,9 @@ const openGallery = async ($: Api): Promise<string> => {
 
 // A gallery's page goes up by itself: a moment after something was gathered — only a page that is up already — and
 // when a turn ends, where a first publish goes up too (a page starts private to its owner) and a publish that
-// failed is tried once more. Nothing in a session that has no artifacts server.
+// failed is tried once more. Nothing in a session that has no artifacts server, nor with SCV off.
 const refreshGallery = async ($: Api, isTurnEnd: boolean) => {
-  if (!galleryRoute.canPublish) return
+  if (!galleryRoute.canPublish || (await isScvQuiet($))) return
   // Claude is asked only when a turn ends: while one runs, a session that cannot publish itself waits for its end
   if (!isTurnEnd && !galleryRoute.isDirect) return
   if (shelfDue(await syncGallery($), isTurnEnd).length > 0) await runGallery($, isTurnEnd)
@@ -1137,9 +1144,9 @@ const clearNow = async ($: Api, before: number | null, at: number, recordPath: s
 // it is cleared (the new conversation starts from the record's end, which SCV's own session-start hook carries).
 // When the clear does not happen, or there is no record, the mod runs the compact command as the person would (a
 // compaction this mod raised itself would skip its own hook), and the session.compact hook below answers it from
-// SCV's own record — no model; with no record the engine's summary runs. Never while a turn runs.
+// SCV's own record — no model; with no record the engine's summary runs. Never while a turn runs, nor with SCV off.
 const maybeLighten = async ($: Api) => {
-  if (lightRun.pending || (await read($, mirror))) return
+  if (lightRun.pending || (await read($, mirror)) || (await isScvQuiet($))) return
   const before = await percentNow($)
   const at = await $.clock.now()
   const isDue = lightDue(await read($, light), before, (await read($, live)).isWorking, lightRun.lastAt, at)
@@ -1172,7 +1179,7 @@ const noteGearUse = async ($: Api, name: string) => {
 
 // The gear that fits the prompt box's text as it stands, if one does. An emptied box forgets a turned-down gear.
 const fitGear = async ($: Api, text: string) => {
-  if (await read($, mirror)) return
+  if ((await read($, mirror)) || !isScvOn(await powerNow($))) return
   const fit = gearMatch(text, parseGears((await read($, snapshot)).gearsText))
   if (text.trim() === '' && (await read($, gearDismissed)) !== null) await update($, gearDismissed, () => null)
   const name = fit?.gear.name ?? null
@@ -1242,6 +1249,9 @@ const hostActs = atom({ plugin: 'scv-dashboard', key: 'hostActs' } as const, 0)
 const hostLive = atom({ plugin: 'scv-dashboard', key: 'hostLive' } as const, [] as string[])
 const viewPicks = atom({ plugin: 'scv-dashboard', key: 'viewPicks' } as const, {} as ViewPicks)
 const actNote = atom({ plugin: 'scv-dashboard', key: 'actNote' } as const, null as ActNote | null)
+// … and the plugins' order and SCV's switch as they stand there (null: an older one, which sends none).
+const hostOrder = atom({ plugin: 'scv-dashboard', key: 'hostOrder' } as const, null as OrderCard | null)
+const hostPower = atom({ plugin: 'scv-dashboard', key: 'hostPower' } as const, null as boolean | null)
 // The gear line the working session had open in the state taken last: its line opens here only when that changes,
 // so a line the viewer opened or folded stays as the viewer left it.
 const hostGear = { open: undefined as string | null | undefined }
@@ -1448,7 +1458,7 @@ const drawnRuns = (shot: Snapshot, kept: Readonly<Record<string, GearRun>>, isHe
 // and its folder names no step yet — the folders are read on each beat, and nothing is drawn anew. none: no beat.
 const flowBeatOf = async ($: Api): Promise<'move' | 'watch' | 'none'> => {
   const name = await read($, gearOpen)
-  if (!name || !(await read($, motion)) || (await read($, gearsView)).isFolded) return 'none'
+  if (!name || !(await read($, motion)) || (await read($, gearsView)).isFolded || !(await isShownOn($))) return 'none'
   const at = await $.clock.now()
   // a viewer draws what it was sent: its row moves only while a state came lately
   const mirrored = await read($, mirror)
@@ -1680,6 +1690,23 @@ const behindEndTextOf = async ($: Api, plans: readonly Plan[]) => {
   return behindEndNoticeText(endedBehindSteps(await read($, behindMemory), await ownersNow($, reported), reported))
 }
 
+// Everything the pane tells the model while a plan is open: how a step is reported, which steps wait for a word, and
+// the card beside a question.
+const paneTexts = async ($: Api): Promise<{ id: string; text: string }[]> => {
+  const shot = await read($, snapshot)
+  const open = parsePlans(shot.plans)
+  const signal = buildStepPrompt(open)
+  const texts: [string, string | null][] = [
+    ['step-signal', signal],
+    ['steps-to-confirm', signal ? await staleTextOf($, shot, open) : null],
+    ['steps-in-review', signal ? await reviewTextOf($, open) : null],
+    ['behind-ended', signal ? await behindEndTextOf($, open) : null],
+    ['turn-card', buildCardPrompt(open)],
+  ]
+
+  return texts.flatMap(([id, text]) => (text ? [{ id: `scv-dashboard:${id}`, text }] : []))
+}
+
 // ── version row · update · reload ────────────────────────────────────────────
 
 // The module's own: an update running (a second press starts none), and the engine's refusal of the reload command
@@ -1718,6 +1745,8 @@ const checkLatest = async ($: Api) => {
   const panelLatest = panelRan?.exitCode === 0 ? latestTagVersion(panelRan.stdout) : null
   const at = await $.clock.now()
   const next = await update($, versions, one => versionsOf({ now: one.scv.now, latest: scvLatest ?? one.scv.latest }, { now: one.panel.now, latest: panelLatest ?? one.panel.latest }, at))
+  // with SCV off nothing is announced: the version row still says it, and the notice waits for SCV to be on again
+  if (await isScvQuiet($)) return next
   const kept = await $.store.get(NOTICE_KEY).catch(() => undefined)
   const notice = newVersionNotice(next, typeof kept === 'string' ? kept : null)
   if (notice) {
@@ -1863,9 +1892,9 @@ type ToastLane = { saidAts: number[]; held: number; cancel: (() => void) | null 
 const agentToasts: Record<'start' | 'end', ToastLane> = { start: { saidAts: [], held: 0, cancel: null }, end: { saidAts: [], held: 0, cancel: null } }
 
 // Says a subagent's start or end: the first few inside a window one by one, the rest of that window as one line
-// when it closes. A viewer session says none.
+// when it closes. A viewer session says none, nor does one with SCV off.
 const sayAgent = async ($: Api, kind: 'start' | 'end', line: string, at: number) => {
-  if (await read($, mirror)) return
+  if ((await read($, mirror)) || (await isScvQuiet($))) return
   const lane = agentToasts[kind]
   lane.saidAts = lane.saidAts.filter(one => at - one < AGENT_TOAST_WINDOW_MS)
   if (toastGate(lane.saidAts, at) === 'single') {
@@ -1904,8 +1933,13 @@ const agentStatus = async ($: Api, id: string): Promise<string | undefined> => {
   }
 }
 
+// Whether SCV is on in the project this pane shows: its own, or — mirroring — the working session's.
+const isShownOn = async ($: Api) => ((await read($, mirror)) ? ((await read($, hostPower)) ?? true) : isScvOn(await powerNow($)))
+
 // The pane's state as text: what the text-state command answers, and what a prompt that is only that command gets.
+// With SCV off it says so, and leaves out what SCV then does not do (the plan, the clear at the mark).
 const nowAnswer = async ($: Api) => {
+  const isOn = await isShownOn($)
   const shot = await read($, snapshot)
   const where = await read($, place)
   const size = await read($, contextSize)
@@ -1913,10 +1947,11 @@ const nowAnswer = async ($: Api) => {
   const compactNow = await read($, compact)
 
   return nowText({
+    isScvOff: !isOn,
     version: versionText(await read($, versions)),
     plan: await viewNow($).then(view => nowPlanOf(view.plans, view.plan?.slug ?? null, ownSignals(view.reported, view.seen.own))),
     context,
-    light: context ? lightLabel(await read($, light)) : null,
+    light: context && isOn ? lightLabel(await read($, light)) : null,
     compact: compactNow ? compactRowOf(compactNow, await read($, light), null, { hasControls: false, hasSettings: false, language: null }).label : null,
     folder: shot.root ? shortPath(shot.root, where.home) : null,
     branch: where.branch?.name ?? null,
@@ -2022,6 +2057,12 @@ const loadLeadSeen = async ($: Api) => {
   await setLeadSeen($, leadSeenKept(await read($, leadSeenNow), Array.isArray(agents) ? { agents: agents.map(seen), sessions } : null, await $.clock.now()))
 }
 
+// The session's turns go by SCV's switch as it was last seen, and the pane's own tools stand in the session's list
+// only while it is on. isAnew: a session starts, and none stand there yet.
+const followPower = async ($: Api, isAnew = false) => offerTools($, await holdPower($), [STEP_TOOL_SPEC, CARD_TOOL_SPEC], isAnew)
+// Whether a turn runs or is about to: it ends as it began, so a press on the switch waits for the next message.
+const isTurnGoing = async ($: Api) => isMessageOut() || (await read($, live)).isWorking
+
 // The refresh the timer started and that has not ended: the timer starts no other beside it (isPassDue). A refresh
 // after a person's press is not held back by it.
 const timedPass = { running: null as { startedAt: number } | null }
@@ -2071,7 +2112,12 @@ const refresh = async ($: Api) => {
   const next = { ...(await readSources($, project, at)), root, core, gearActs: await readGearActs($, core), hasVariants: await hasVariantsScript($, core), hasReview: await hasReviewScript($, core) }
   // told from what this refresh began with: the value holds every plan's text, and each read of it copies them all
   await put(current, () => next, change => update($, snapshot, change))
-  await readReview($, project, next).catch(() => undefined)
+  // with SCV off only the state, the settings and the plugins' order are drawn: what the other cards show is not read
+  const isOn = isScvOn(await readPower($, core, project, at).catch(() => powerNow($)))
+  // a turn that runs goes on as it began; at rest the switch counts at once, for the next message
+  if (!(await isHeldAs($, isOn)) && !(await isTurnGoing($))) await followPower($).catch(() => undefined)
+  await refreshOrder($).catch(() => undefined)
+  if (isOn) await readReview($, project, next).catch(() => undefined)
   // SCV moved to another folder under this session (an update): the row reads that folder's version now.
   if (current.core && core && core !== current.core && project === current.cwd) {
     await readVersionsNow($).catch(() => undefined)
@@ -2081,12 +2127,14 @@ const refresh = async ($: Api) => {
   await syncLangPack($, next)
   await syncLight($, current, next, gen)
   await update($, now, () => at)
-  await loadSignals($, next.cwd)
-  await loadLead($, next.cwd)
-  await loadLeadSeen($)
+  if (isOn) {
+    await loadSignals($, next.cwd)
+    await loadLead($, next.cwd)
+    await loadLeadSeen($)
+  }
   await readPlace($, root)
   await checkUsage($, at)
-  const plan = await planInView($, undefined, next)
+  const plan = isOn ? await planInView($, undefined, next) : null
   if (plan) {
     const done = countStages(deriveStages(plan).stages).done
     await put(await read($, history), list => recordStepTimes(list, plan.slug, done, at), change => update($, history, change))
@@ -2107,7 +2155,7 @@ const checkUsage = async ($: Api, at: number) => {
   await put(await read($, contextFill), () => (typeof usage?.context?.percent === 'number' ? usage.context.percent : null), change => update($, contextFill, change))
   const size = typeof usage?.context?.tokens === 'number' && typeof usage.context.window === 'number' ? { tokens: usage.context.tokens, window: usage.context.window } : null
   await put(await read($, contextSize), was => (was?.tokens === size?.tokens && was?.window === size?.window ? was : size), change => update($, contextSize, change))
-  if (!windows.some(limit => limit.percentUsed >= 90)) return
+  if (!windows.some(limit => limit.percentUsed >= 90) || (await isScvQuiet($))) return
   const kept = await $.store.get('usageAlerted').catch(() => undefined)
   const due = usageAlerts(windows, Array.isArray(kept) ? (kept as string[]) : [], offsetAt(at))
   if (due.texts.length === 0) return
@@ -2217,6 +2265,18 @@ const switchAskMode = async ($: Api, next: AskMode) => {
   const command = `/scv:ask-mode ${next}`
   const filled = await fillPrompt($, command)
   await update($, toggleNote, () => (filled ? `바로 바꾸지 못해 입력창에 넣음: ${command}` : `바꾸지 못함 — 입력창에 ${command} 를 넣어 보내 주세요`))
+}
+
+// A press on SCV's own switch: SCV's script changes the value, and the project is read again — the row draws what the
+// script said, never the value that was pressed. A turn that runs ends as it began, so the card then says from when.
+const switchPower = async ($: Api, to: PowerWord) => {
+  const shot = await read($, snapshot)
+  const why = await setPower($, shot.core, shot.cwd, to)
+  if (why !== null) return void (await update($, toggleNote, () => (why ? `SCV 를 바꾸지 못함 — ${why}` : '설정을 바꾸지 못함')))
+  if (to === 'off') await update($, gearHint, () => null)
+  const isGoing = await isTurnGoing($)
+  await update($, toggleNote, () => (isGoing ? scvSwitchSaid(to) : null))
+  await refresh($)
 }
 
 // A press on the variants card runs SCV's own `variants.sh` (on | off | count N) and then reads the settings file
@@ -2500,8 +2560,9 @@ const STEP_TOOL_SPEC = {
 
 // One alert per event: the host's notification, else the system's own (the desktop app has no terminal to ring),
 // then Claude's own notification tool, which reaches the phone while Remote Control is connected and skips itself
-// when the person is at the screen, and a toast. A way that fails leaves the others to go.
+// when the person is at the screen, and a toast. A way that fails leaves the others to go. None with SCV off.
 const alert = async ($: Api, text: string) => {
+  if (await isScvQuiet($)) return
   const line = buildAlertText([(await sayOf($))(text)])
   const sent = await $.ui.notify(line, { title: 'SCV' }).catch(() => undefined)
   if (!sent?.isSent) {
@@ -2730,6 +2791,10 @@ const mirrorState = async ($: Api) => ({
   leadArchived: leadArchived(leadWire(await read($, leadLedger), (await read($, sessionsSeen)).own), await read($, leadArchivedPlans)),
   // After 0.36.0: what the app here says is at work — the viewer marks the same boxes as at work, and no other.
   leadSeen: await read($, leadSeenNow),
+  // After 0.44.0: the plugins' order as its card stands here, and SCV's switch (null: none to press) — a viewer draws
+  // them and their buttons act on this session.
+  order: await orderNow($, isScvOn(await powerNow($))),
+  power: powerWire(await powerNow($)),
   // After 0.7.2: the question open here with what was sent for its card — a viewer shows the card, with no button.
   ...((await read($, openQuestion)) ? { question: await read($, openQuestion), cardExtra: await read($, cardExtra) } : {}),
 })
@@ -2751,6 +2816,8 @@ const takeControls = async ($: Api, state: Partial<MirrorState>) => {
   await update($, hostReview, held => takeReviewWire(state.review, held))
   await update($, hostReviewNone, () => textOrNull(state.reviewNone))
   await update($, hostVersion, () => (acts >= MIRROR_ACTS_SWITCHES ? takeVersionWire(state.version) : null))
+  await update($, hostOrder, () => (acts >= MIRROR_ACTS_ORDER ? parseOrderCard(state.order) : null))
+  await update($, hostPower, () => (acts >= MIRROR_ACTS_ORDER ? takePower(state.power) : null))
   if (acts < MIRROR_ACTS_MIN) return
   await update($, light, () => parseLight(state.light))
   await update($, lightSaid, () => textOrNull(state.lightSaid))
@@ -2784,6 +2851,8 @@ const dropControls = async ($: Api, isOwnAgain: boolean) => {
   await update($, hostReview, () => null)
   await update($, hostReviewNone, () => null)
   await update($, hostVersion, () => null)
+  await update($, hostOrder, () => null)
+  await update($, hostPower, () => null)
   await update($, hostLive, () => [])
   await update($, viewPicks, () => ({}))
   await update($, actNote, () => null)
@@ -2969,6 +3038,18 @@ const doAct = async ($: Api, act: Exclude<MirrorAct, { do: 'fill' }>, address: s
       return void (await runGallery($, true, true))
     case 'reviewMode':
       return shot.hasReview && reviewModeOf(shot.settingsText) !== act.to ? switchReview($, act.to) : undefined
+    case 'orderMode':
+      return setOrderMode($, act.to)
+    case 'orderNames': {
+      const shown = ((await orderNow($))?.order ?? []).map(one => one.id)
+
+      return setOrderNames(
+        $,
+        act.names.filter(name => shown.includes(name)),
+      )
+    }
+    case 'power':
+      return isScvOn(await powerNow($)) === (act.to === 'on') ? undefined : switchPower($, act.to)
     case 'variants':
       return shot.hasVariants ? switchVariants($, variantsArgs(act.to)) : undefined
     case 'gearAsk':
@@ -3550,6 +3631,8 @@ const pasteResult = async ($: Api, name: string) => {
 }
 
 export const register: Register = on => {
+  registerOrder(on)
+
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     const root = await sessionRoot($, e.cwd)
@@ -3570,8 +3653,9 @@ export const register: Register = on => {
     await $.command.register({ name: TALK_COMMAND, description: 'Show the last exchanges from before the conversation was cleared' })
     await $.command.register({ name: 'scv-mirror', description: "Draw another session's SCV pane here: /scv-mirror <address>, or /scv-mirror stop", argumentHint: '<address> | stop' })
     await $.command.register({ name: 'scv-now', description: "Answer the SCV pane's state as text: versions, plan, context, folder", immediate: true })
-    await $.tool.register(STEP_TOOL_SPEC).catch(() => undefined)
-    await $.tool.register(CARD_TOOL_SPEC).catch(() => undefined)
+    // SCV's switch of this project first: the pane's own tools are offered only while SCV is on
+    await readPower($, installed ?? (await read($, snapshot)).core, project, await $.clock.now()).catch(() => undefined)
+    await followPower($, true).catch(() => undefined)
     // Which cards are folded, as the person left them in this project. With nothing kept yet, 'more' takes over what
     // the older key said of it. The gears card and the word dictionary keep their own fold, set from the same value.
     const more = await $.store.get(MORE_KEY).catch(() => undefined)
@@ -3600,7 +3684,7 @@ export const register: Register = on => {
     await refresh($)
     // A gear index written before core 0.102.0 has no mark on its gear lines ('-'): have SCV write it again, once.
     const first = await read($, snapshot)
-    if (first.core && parseGears(first.gearsText).some(gear => gear.mark === '-')) {
+    if (first.core && isScvOn(await powerNow($)) && parseGears(first.gearsText).some(gear => gear.mark === '-')) {
       await $.process.run(['bash', `${first.core}/scripts/gear.sh`, 'index'], { ...(first.cwd ? { cwd: first.cwd } : {}), timeoutMs: 15_000 }).catch(() => undefined)
       await refresh($)
     }
@@ -3656,8 +3740,10 @@ export const register: Register = on => {
   // running is handed to the model as context beside what SCV's own hook carries (the record's end) — as context, so
   // no turn starts by itself. A clear the person typed kept nothing in the store, and nothing is added to it.
   on('classic.SessionStart', async ($, e, next) => {
+    await forgetOrderNote($, e.source).catch(() => undefined)
+    await forgetOffTurns($, e.source).catch(() => undefined)
     const started = await next(e)
-    const brief = e.source === 'clear' ? await afterClear($).catch(() => null) : null
+    const brief = e.source === 'clear' && !(await isScvQuiet($)) ? await afterClear($).catch(() => null) : null
 
     return brief ? { ...started, additionalContext: [...(started.additionalContext ?? []), brief] } : started
   })
@@ -3673,10 +3759,14 @@ export const register: Register = on => {
     // The text-state command typed over a running turn: the app hands it on as a plain prompt (the engine ran no
     // command), so it is stopped here and its answer shown as the reason — the working Claude never reads it.
     if (!mirrored && !e.command && !e.isMeta && (kind === 'composer' || kind === 'bridge') && isNowAsk(e.text)) return { drop: await nowAnswer($) }
+    // SCV's switch as it stands now is what the turn goes by from here on, as in SCV's own hooks: a file is looked at,
+    // no command runs. (A message into a running turn is one of those too.)
+    const { isOn, isBack } = await beginTurn($).catch(() => ({ isOn: true, isBack: false }))
+    await followPower($).catch(() => undefined)
     // A gear that fits what the person typed, and whose line was drawn above the prompt box and not turned down:
     // the text goes on with one line at its end naming that gear. Anything else goes on as it is.
     let sending = e
-    if (!mirrored && !e.command && !e.isMeta && kind === 'composer') {
+    if (isOn && !mirrored && !e.command && !e.isMeta && kind === 'composer') {
       const fit = gearMatch(e.text, parseGears((await read($, snapshot)).gearsText))
       const refused = await read($, gearDismissed)
       if (fit && drawnHint.name === fit.gear.name && refused !== fit.gear.name) {
@@ -3687,7 +3777,12 @@ export const register: Register = on => {
       await update($, gearHint, () => null)
       await update($, gearDismissed, () => null)
     }
-    const submitted = await next(sending)
+    // With SCV on again in a conversation that went on without it, what the pane tells the model stands behind this
+    // message once more: the system prompt is read as it was first written.
+    const told = isBack && !mirrored ? (await paneTexts($).catch(() => [])).map(one => one.text) : []
+    if (told.length > 0) sending = { ...sending, context: [...(sending.context ?? []), ...told] }
+    // the texts of the hooks the plugins' order puts before SCV go with the prompt
+    const submitted = await submitInOrder($, sending, next).finally(messageIn)
     // A background task's notice delivered into a running turn starts no turn of its own, so its end is taken here;
     // one that wakes an idle session is taken where its turn starts.
     if (kind === 'task-notification' && (e as { turnId?: string }).turnId) await endJob($, jobEndOf({ text: e.text }))
@@ -3816,6 +3911,7 @@ export const register: Register = on => {
     // A new turn is work again. The wake-up it may have set for itself is spent; the jobs it left stay on the board
     // until their own end is heard — the person speaking does not end them.
     await update($, live, value => ({ ...value, isWorking: true, turnStartedAt: at, background: false }))
+    messageIn()
     talkRun.typed = typedBy(e.text)
     await update($, turnVisuals, () => [])
     await endJob($, jobEndOf({ text: e.text }))
@@ -3854,7 +3950,9 @@ export const register: Register = on => {
       await update($, stopped, () => ({ why: end.why, at }))
       await alert($, buildAlertText([end.why === 'error' ? '오류로 멈춤' : '거절로 멈춤', formatDuration(e.durationMs)]))
     }
-    if (e.reason === 'answer') {
+    // the turn SCV's switch was pressed in is over: what the card said of it has come true
+    await put(await read($, toggleNote), was => (was === scvSwitchSaid('on') || was === scvSwitchSaid('off') ? null : was), change => update($, toggleNote, change))
+    if (e.reason === 'answer' && !(await isScvQuiet($))) {
       const action = await actionInView($)
       const command = action ? suggestNext(action) : null
       if (command) await $.prompt.suggest({ text: command }).catch(() => undefined)
@@ -3907,7 +4005,8 @@ export const register: Register = on => {
       if (team.ended.length > 0) await update($, agents, was => [...agentsEndedByFlight(was, e.background_tasks, listed, at).agents])
     }
 
-    return next(e)
+    // the other plugins' hooks this pane runs at an answer's end stand beside the app's own (the plugins' order)
+    return stopInOrder($, e, next)
   })
 
   // The pass this mod asked for, on the main conversation: SCV's own record stands in for the older part — the
@@ -4027,7 +4126,7 @@ export const register: Register = on => {
 
   // The line above the prompt box: the fitting gear's role in plain words, and a way to turn it down.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const name = await read($, gearHint)
+    const name = isScvOn(await powerNow($)) ? await read($, gearHint) : null
     const gear = name ? parseGears((await read($, snapshot)).gearsText).find(one => one.name === name) : undefined
     if (!gear || (await read($, gearDismissed)) === gear.name) {
       drawnHint.name = null
@@ -4073,25 +4172,10 @@ export const register: Register = on => {
 
   on('prompt.compose', async ($, e, next) => {
     const composed = await next(e)
-    const shot = await read($, snapshot)
-    const open = parsePlans(shot.plans)
-    const text = buildStepPrompt(open)
-    const cardText = buildCardPrompt(open)
-    const staleText = text ? await staleTextOf($, shot, open) : null
-    const reviewText = text ? await reviewTextOf($, open) : null
-    const behindText = text ? await behindEndTextOf($, open) : null
-    if (!text && !cardText) return composed
+    if (await isTurnOff($)) return composed
+    const texts = await paneTexts($)
 
-    return {
-      sections: [
-        ...composed.sections,
-        ...(text ? [{ id: 'scv-dashboard:step-signal', text, scope: 'session' as const }] : []),
-        ...(staleText ? [{ id: 'scv-dashboard:steps-to-confirm', text: staleText, scope: 'session' as const }] : []),
-        ...(reviewText ? [{ id: 'scv-dashboard:steps-in-review', text: reviewText, scope: 'session' as const }] : []),
-        ...(behindText ? [{ id: 'scv-dashboard:behind-ended', text: behindText, scope: 'session' as const }] : []),
-        ...(cardText ? [{ id: 'scv-dashboard:turn-card', text: cardText, scope: 'session' as const }] : []),
-      ],
-    }
+    return texts.length > 0 ? { sections: [...composed.sections, ...texts.map(one => ({ ...one, scope: 'session' as const }))] } : composed
   })
 
   // The mod's own tool asks no permission; every other tool's verdict is left as it is.
@@ -4100,6 +4184,7 @@ export const register: Register = on => {
 
   // What Claude sends for the next question's card: kept until that question closes.
   on('tool.call', { tool: CARD_TOOL_NAME }, async ($, e) => {
+    if (await isTurnOff($)) return { result: SCV_OFF_ANSWER }
     const input = e as unknown as Record<string, unknown>
     const shot = await read($, snapshot)
     const paths = Array.isArray(input.evidence) ? input.evidence.filter((one): one is string => typeof one === 'string' && one.trim() !== '') : []
@@ -4123,6 +4208,7 @@ export const register: Register = on => {
   }
 
   on('tool.call', { tool: STEP_TOOL_NAME }, ($, e) => oneAtATime(async () => {
+    if (await isTurnOff($)) return { result: SCV_OFF_ANSWER }
     const input = e as unknown as Record<string, unknown>
     const asked = {
       plan: typeof input.plan === 'string' ? input.plan : '',
@@ -4189,6 +4275,8 @@ export const register: Register = on => {
 
   on('tool.call', async ($, e, next) => {
     if (OWN_TOOLS.has(e.tool) || ((e.tool as string) === TABS_TOOL && isOwnCall(next.origin))) return next(e)
+    // which subagent makes the call is kept while it goes on: the event before a tool, in it, does not say (the plugins' order)
+    const goOn = () => keepCaller($, e, () => next(e))
     const input = e as unknown as Record<string, unknown>
     const at = await $.clock.now()
     // The main conversation's tool is the 'now' line; a subagent's goes on that agent's own line.
@@ -4207,8 +4295,11 @@ export const register: Register = on => {
     } else {
       await update($, agents, list => applyAgentEvent(list, { kind: 'tool', id: e.agentId ?? '', tool: e.tool, target: describeTool(e.tool, input), at }))
     }
+    // With SCV off nothing is put down for a plan, shown as its card or kept as a test's result; what runs in this
+    // session is still followed, so the pane is right again when SCV is.
+    const isQuiet = await isScvQuiet($)
     // Only work after this session said it started a step is that step's; a plan's leftover mark takes nothing.
-    const started = await read($, startedSteps)
+    const started = isQuiet ? [] : await read($, startedSteps)
     const working = started[started.length - 1]
     if (working) {
       const entry = { tool: e.tool, target: describeTool(e.tool, input), at }
@@ -4219,12 +4310,12 @@ export const register: Register = on => {
     if (e.tool === 'AskUserQuestion') {
       const question = describeTool(e.tool, input) || '질문'
       await update($, waiting, () => question)
-      await update($, openQuestion, () => openQuestionOf(input, at))
+      if (!isQuiet) await update($, openQuestion, () => openQuestionOf(input, at))
       await alert($, `답을 기다리는 중 — ${question}`)
     }
 
     try {
-      const ran = await (e.tool === 'AskUserQuestion' ? askedOrCard($, input, next(e)) : next(e))
+      const ran = await (e.tool === 'AskUserQuestion' && !isQuiet ? askedOrCard($, input, next(e)) : goOn())
       if (isMain && !ran.deny && !ran.isError) {
         // A picture the drawing tool drew is kept with its input, to be drawn again after a clear.
         const drawn = visualOf(e.tool, input, at)
@@ -4242,7 +4333,7 @@ export const register: Register = on => {
         }
         await endJob($, jobEndOf({ tool: e.tool, input }))
       }
-      if (e.tool === 'Bash' && typeof input.command === 'string') {
+      if (e.tool === 'Bash' && typeof input.command === 'string' && !isQuiet) {
         const plans = parsePlans((await read($, snapshot)).plans)
         const howTo = plans.flatMap(plan => plan.howToRun)
         if (isTestCommand(input.command, howTo)) {
@@ -4320,6 +4411,9 @@ export const register: Register = on => {
     const sentLine = await read($, actNote)
     const picksHere = await read($, viewPicks)
     const cameFrom = await read($, fromMirror)
+    // SCV's switch in the project this pane shows — its own, or the working session's. null: none to press there.
+    const powerHere = mirrored ? await read($, hostPower) : takePower(powerWire(await powerNow($)))
+    const isOnHere = powerHere ?? true
     const mirrorLine = mirrored ? (
       <Box flexDirection="column">
         <Box flexDirection="row" justifyContent="space-between" alignItems="center">
@@ -4894,7 +4988,7 @@ export const register: Register = on => {
 
     const lightState = await read($, light)
     const lightLine = await read($, lightSaid)
-    const said = lightLine ? lightSaidParts(lightLine) : null
+    const said = lightLine && isOnHere ? lightSaidParts(lightLine) : null
     const fillNow = await read($, contextFill)
     // Mirroring, each of these goes to the working session, with the value to end at; a press that would change
     // nothing there (the mark at the end of its bar, the branch already checked out) sends nothing.
@@ -4910,9 +5004,11 @@ export const register: Register = on => {
     const compactNow = await read($, compact)
     const compactLine = await read($, compactNote)
     const canActCompact = hasControls && (!mirrored || (await read($, hostActs)) >= MIRROR_ACTS_COMPACT)
-    const compactRow = compactRowOf(compactNow, lightState, compactWish(shot), { hasControls: canActCompact, hasSettings: lightInFile(shot) !== null, language: paneLang })
+    // with SCV off no clear comes at the mark, whatever its own switch says
+    const lightAtWork = isOnHere ? lightState : { ...lightState, isOn: false }
+    const compactRow = compactRowOf(compactNow, lightAtWork, compactWish(shot), { hasControls: canActCompact, hasSettings: lightInFile(shot) !== null, language: paneLang })
     // the notice stands out (the pane's yellow) while compaction comes before the reset does
-    const compactWarns = compactBeforeClear(compactNow, lightState, paneLang) !== null
+    const compactWarns = compactBeforeClear(compactNow, lightAtWork, paneLang) !== null
     const pressCompact = async () => {
       if (!compactNow) return
       if (!mirrored) return switchCompact($, !compactNow.isOn)
@@ -5151,7 +5247,7 @@ export const register: Register = on => {
                   <Text dimColor>{usage}</Text>
                 </Box>
               ) : null}
-              {context ? (
+              {context && isOnHere ? (
                 <Box flexDirection="row" justifyContent="space-between" alignItems="center">
                   <Box flexDirection="row" gap={1}>
                     <Text bold>컨텍스트 초기화</Text>
@@ -5162,7 +5258,7 @@ export const register: Register = on => {
                   </Box>
                 </Box>
               ) : null}
-              {context && lightState.isOn && hasControls ? (
+              {context && lightAtWork.isOn && hasControls ? (
                 <Box flexDirection="row" gap={1} alignItems="center">
                   <Button key="light-down" label="◀" onPress={() => void stepLight(-LIGHT_STEP).catch(() => undefined)} />
                   {Svg ? <Svg source={lightBarSvg(lightState.percent, fillNow)} alt={`초기화 기준 ${lightState.percent}% · 지금 ${contextLine(fillNow ?? null)}`} /> : null}
@@ -5232,7 +5328,8 @@ export const register: Register = on => {
     const reviewRows = () =>
       review
         ? [
-            <Box key="review-row" flexDirection="row" justifyContent="space-between" alignItems="center">
+            // in English the three buttons are wider than what the title leaves of a narrow pane: they go under it
+            <Box key="review-row" flexDirection="row" flexWrap="wrap" justifyContent="space-between" alignItems="center">
               <Text>{review.title}</Text>
               <Box flexDirection="row" gap={1}>
                 {canPickReview
@@ -5246,31 +5343,132 @@ export const register: Register = on => {
           ]
         : []
 
-    // One card for the switches, a line each, and under them what the last press said. The gears card below has
-    // its own note: a switch never speaks there.
+    // SCV's own switch, for this project alone: the first row, only where the installed SCV has one. A viewer's press
+    // goes to the working session.
+    const power = scvSwitchView(isOnHere)
+    const pressPower = async () => (mirrored ? void (await pressAct('askMode', { do: 'power', to: power.next })) : switchPower($, power.next))
+    const powerRows = () =>
+      powerHere === null
+        ? []
+        : [
+            <Box key="scv-switch-row" flexDirection="row" justifyContent="space-between" alignItems="center">
+              <Text>{power.line}</Text>
+              <Box flexDirection="row">
+                {hasControls ? [<Button key="scv-switch" label={power.label} onPress={() => void pressPower().catch(() => undefined)} />] : []}
+              </Box>
+            </Box>,
+            ...(power.note ? [<Text key="scv-switch-note" dimColor>{power.note}</Text>] : []),
+          ]
+    const askRows = () => [
+      <Box key="ask-mode-row" flexDirection="row" justifyContent="space-between" alignItems="center">
+        <Text>{askSwitch.line}</Text>
+        <Box flexDirection="row">
+          {hasControls ? [<Button key="ask-mode-switch" label={askSwitch.label} onPress={() => void pressAskMode().catch(() => undefined)} />] : []}
+        </Box>
+      </Box>,
+      <Box key="variants-row" flexDirection="row" justifyContent="space-between" alignItems="center">
+        <Text>{variantsNow.line}</Text>
+        <Box flexDirection="row" gap={1}>
+          {variantsNow.buttons.map(one => (
+            <Button key={one.key} label={one.label} {...(one.isDisabled ? { dimColor: true } : {})} onPress={() => void (one.isDisabled ? Promise.resolve() : pressVariants(one.args)).catch(() => undefined)} />
+          ))}
+        </Box>
+      </Box>,
+    ]
+
+    // One card for the switches, a line each, and under them what the last press said: SCV's own first, and — while
+    // it is off — no other. The gears card below has its own note: a switch never speaks there.
     const switchCard = () =>
       foldCard(
         'switch',
         <Box flexDirection="column">
-          <Box flexDirection="row" justifyContent="space-between" alignItems="center">
-            <Text>{askSwitch.line}</Text>
-            <Box flexDirection="row">
-              {hasControls ? [<Button key="ask-mode-switch" label={askSwitch.label} onPress={() => void pressAskMode().catch(() => undefined)} />] : []}
-            </Box>
-          </Box>
-          <Box flexDirection="row" justifyContent="space-between" alignItems="center">
-            <Text>{variantsNow.line}</Text>
-            <Box flexDirection="row" gap={1}>
-              {variantsNow.buttons.map(one => (
-                <Button key={one.key} label={one.label} {...(one.isDisabled ? { dimColor: true } : {})} onPress={() => void (one.isDisabled ? Promise.resolve() : pressVariants(one.args)).catch(() => undefined)} />
-              ))}
-            </Box>
-          </Box>
-          {reviewRows()}
+          {powerRows()}
+          {isOnHere ? askRows() : []}
+          {isOnHere ? reviewRows() : []}
           {switchMessage ? <Text dimColor>{switchMessage}</Text> : null}
           {sentNote('askMode')}
         </Box>,
       )
+
+    // The plugins' order, folded by itself: who runs at which moment, the last command one hook lost to another — or,
+    // run in order, what each made of it — how they run, and the order itself, one for every project. A viewer draws
+    // the working session's, and a press there goes to it.
+    const orderFacts = mirrored ? await read($, hostOrder) : await orderNow($, isOnHere)
+    foldFacts.orderLine = orderFacts ? orderFoldLine(orderFacts, say, isOnHere) : ''
+    const orderIds = (orderFacts?.order ?? []).map(one => one.id)
+    const pressOrderMode = async (to: OrderMode) => {
+      if (to === orderFacts?.mode) return
+      await (mirrored ? pressAct('order', { do: 'orderMode', to }) : setOrderMode($, to))
+    }
+    const pressOrderMove = async (id: string, by: -1 | 1) => {
+      const names = moveName(orderIds, id, by)
+      if (names.join('\n') === orderIds.join('\n')) return
+      await (mirrored ? pressAct('order', { do: 'orderNames', names }) : setOrderNames($, names))
+    }
+    const orderRow = (key: string, label: string, value: string, isWarning = false) => (
+      <Box key={key} flexDirection="row" gap={1} alignItems="flex-start">
+        <Box width={10} flexShrink={0}>
+          <Text {...(isWarning ? { color: STATE_COLOR.doing } : { bold: true })}>{label}</Text>
+        </Box>
+        <Box flexShrink={1}>
+          <Text {...(isWarning ? { color: STATE_COLOR.doing } : { dimColor: true })}>{value}</Text>
+        </Box>
+      </Box>
+    )
+    // What became of the last command: a title line, and what it was at each place.
+    const orderBlock = (key: string, title: string, rows: readonly { label: string; value: string }[], isWarning: boolean) => (
+      <Box key={key} flexDirection="column">
+        <Text {...(isWarning ? { color: STATE_COLOR.doing } : { bold: true })}>{title}</Text>
+        {rows.map((row, i) => orderRow(`${key}-${i}`, row.label, row.value, isWarning))}
+      </Box>
+    )
+    const orderList = () => (
+      <Box key="order-list" flexDirection="column" gap={0.4}>
+        {(orderFacts?.order ?? []).map((one, i, all) => (
+          <Box key={`order-${one.id}`} flexDirection="row" justifyContent="space-between" alignItems="center">
+            <Box flexDirection="row" gap={1}>
+              <Box width={1} flexShrink={0}>
+                <Text dimColor>{String(i + 1)}</Text>
+              </Box>
+              <Text>{one.name}</Text>
+            </Box>
+            <Box flexDirection="row" gap={1}>
+              <Button key={`order-up-${one.id}`} label="▲" {...(i === 0 ? { dimColor: true } : {})} onPress={() => void pressOrderMove(one.id, -1).catch(() => undefined)} />
+              <Button key={`order-down-${one.id}`} label="▼" {...(i === all.length - 1 ? { dimColor: true } : {})} onPress={() => void pressOrderMove(one.id, 1).catch(() => undefined)} />
+            </Box>
+          </Box>
+        ))}
+      </Box>
+    )
+    const orderCard = () => {
+      if (!orderFacts) return null
+      if (orderFacts.isUnheard) return foldCard('order', <Text dimColor>새 세션이나 상태 칸의 ↻ 뒤에 보임</Text>)
+      if (orderFacts.fold.length === 0) return foldCard('order', <Text dimColor>SCV 말고 훅을 둔 플러그인이 없음</Text>)
+      const { covered, passed, failed } = orderFacts
+
+      return foldCard(
+        'order',
+        <Box flexDirection="column" gap={0.6}>
+          <Box flexDirection="column">{orderFacts.rows.filter(row => row.value.length > 0).map((row, i) => orderRow(`order-at-${i}`, row.label, lineWords(row.value, say)))}</Box>
+          {covered ? orderBlock('order-covered', `덮임 ${covered.count} · ${covered.label}`, covered.rows, true) : null}
+          {passed ? orderBlock('order-passed', `이어짐 · ${passed.label}`, passed.rows, false) : null}
+          {failed ? orderRow('order-failed', failed.who, `${failed.why === 'timeout' ? '시간 넘김' : '실패'} · ${failed.label}`, true) : null}
+          {orderFacts.unordered.length > 0 ? <Text dimColor>{`순서를 못 정함: ${orderFacts.unordered.join(', ')}`}</Text> : null}
+          {orderFacts.isDue ? <Text dimColor>새 세션이나 상태 칸의 ↻ 뒤부터 이 순서로 돎</Text> : null}
+          {hasControls && orderIds.length > 0 ? (
+            <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+              <Text>돌리는 방법</Text>
+              <Box flexDirection="row" gap={1}>
+                <Button key="order-together" label="함께" {...(orderFacts.mode === 'line' ? {} : { variant: 'primary' as const })} onPress={() => void pressOrderMode('together').catch(() => undefined)} />
+                <Button key="order-line" label="순서대로" {...(orderFacts.mode === 'line' ? { variant: 'primary' as const } : {})} onPress={() => void pressOrderMode('line').catch(() => undefined)} />
+              </Box>
+            </Box>
+          ) : null}
+          {hasControls && orderFacts.mode === 'line' ? orderList() : null}
+          {sentNote('order')}
+        </Box>,
+      )
+    }
 
     // One line per gear — what it does, in plain words — and a press opens that gear alone: its name, the values to
     // set, the words a request for it would use. More than five: the lately-used ones first, the rest on a press.
@@ -5537,6 +5735,23 @@ export const register: Register = on => {
     foldFacts.gears = gearView.total
     foldFacts.gallery = galleryCount
     foldFacts.words = wordList.length
+    foldFacts.isScvOff = !isOnHere
+
+    // SCV is off in this project: nothing is written any more, so what the plan, the lead session, the gears and the
+    // others would show is an old picture. What stays is the state, the switch that turns it on, and the order of
+    // the other plugins, which run on — and the gears while one the person started here still runs, to stop it.
+    if (!isOnHere) {
+      return (
+        <Box flexDirection="column">
+          {mirrorLine}
+          {!mirrored && cameFrom ? <Text dimColor>{cameFrom}</Text> : null}
+          {limitsCard()}
+          {switchCard()}
+          {orderCard()}
+          {(mirrored ? liveThere.length : liveRuns.size) > 0 ? gearsCard() : null}
+        </Box>
+      )
+    }
 
     // The review card, right over the plan: the plan's flow picture — the core's own svg, with only the colours of
     // the step in view put in — and, once something was run, the real log replayed on it a step at a time. From this
@@ -5815,6 +6030,7 @@ export const register: Register = on => {
         {!mirrored && cameFrom ? <Text dimColor>{cameFrom}</Text> : null}
         {sections.includes('limits') ? limitsCard() : null}
         {sections.includes('askMode') ? switchCard() : null}
+        {sections.includes('askMode') ? orderCard() : null}
         {sections.includes('gears') ? gearsCard() : null}
       </Box>
     )
