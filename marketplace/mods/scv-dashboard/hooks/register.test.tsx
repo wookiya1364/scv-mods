@@ -1700,7 +1700,10 @@ test('mirror-two-way T2 보낼지 판단 — 바뀌었고 간격이 지났을 �
   expect(isMirrorDue({ sent: '', at: 0 }, 'y', 5, 10_000)).toBe(true)
 })
 
-test('mirror-two-way T3 작업 세션은 바뀐 게 없으면 보내지 않고, 바뀌면 간격을 두고 보낸다', async ($, on) => {
+// The kit's clock runs every refresh it passes over: T3 passes over ten minutes with a viewer there, T5 over 71. They
+// took 4.0 s and 4.3 s on a Linux runner, too near the kit's 5 s limit, so these two tests carry their own.
+const LONG_CLOCK_TEST = { timeoutMs: 20_000 }
+test('mirror-two-way T3 작업 세션은 바뀐 게 없으면 보내지 않고, 바뀌면 간격을 두고 보낸다', LONG_CLOCK_TEST, async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
   const files = PLANNED()
   const env = engine(on, files, undefined, {}, true)
@@ -1739,7 +1742,7 @@ test('mirror-two-way T4 BYE 를 받은 시청자에게는 바뀌어도 보내지
 })
 
 // 0.2.27: 스스로 다시 묻지 않는다 — 묻는 글마다 작업 세션의 대화에 '메시지 받음' 줄이 하나씩 생기기 때문이다.
-test('mirror-two-way T5 보기 세션은 소식이 없어도 스스로 다시 요청하지 않는다', async ($, on) => {
+test('mirror-two-way T5 보기 세션은 소식이 없어도 스스로 다시 요청하지 않는다', LONG_CLOCK_TEST, async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
   const env = engine(on, {}, undefined, {}, true)
   env.proc.stdout = JSON.stringify({ sessionId: 'local-id', bridgeSessionId: 'session_viewer' })
