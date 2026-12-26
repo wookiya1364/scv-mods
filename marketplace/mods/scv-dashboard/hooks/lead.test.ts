@@ -608,6 +608,23 @@ test('lead T83 자동 계획 · 안 맞음 · 확인 못 함이 상자 줄에 �
   for (const key of ['자동 계획 만듦 · {0}', '확인 못 함 · 코드와 견주지 못함', '안 맞음 · 계획 기록과 코드가 다름', '안 맞음 (코드와 다름)', '확인 못 함']) expect(Object.keys(WORDS)).toContain(key)
 })
 
+test('lead T103 맞춰지면 안 맞음 · 확인 못 함이 내려가고, 맞춰지지 않았으면 남는다', () => {
+  const warnsOf = (more: string[]) => leadView(stateOf(2, more), facts(1797314060)).cards[0]?.rows.map(one => one.warn).filter(one => one !== undefined)
+  const red = row('unmatched', '1797314010', SESSION, SIX, SIX_PLAN, '2', '-', '-', 'x')
+  const yellow = row('unmatched', '1797314015', SESSION, SIX, SIX_PLAN, '-', 'unknown', '-', 'x')
+  const matched = row('matched', '1797314030', SESSION, SIX, SIX_PLAN, '-', '-', '-', '기록과 코드가 맞춰짐')
+  const woken = row('resume', '1797314020', SESSION, SIX, '-', '-', 'resumed', '-', '기록을 고쳐 줘')
+  const end = row('end', '1797314031', SESSION, SIX, SIX_PLAN, '-', 'auto', '-', '고쳤습니다')
+  expect(warnsOf([red, matched])).toEqual([])
+  expect(warnsOf([yellow, matched])).toEqual([])
+  expect(warnsOf([red, woken, matched, end])).toEqual([])
+  // woken and ended again with no matched row: still a mismatch — and a check that could not compare does not soften it
+  expect(warnsOf([red, woken, end])).toEqual(['bad'])
+  expect(warnsOf([red, yellow])).toEqual(['bad'])
+  // a new mismatch after it was mended is said again
+  expect(warnsOf([red, matched, row('unmatched', '1797314040', SESSION, SIX, SIX_PLAN, '2', '-', '-', 'x')])).toEqual(['bad'])
+})
+
 test('lead T51 에이전트가 만든 새 계획은 상자와 끝난 일에 이름이 나온다 — 맡은 범위는 그대로', () => {
   const NEW = '20261216-tester-empty-state'
   const titles = { ...TITLES, [NEW]: '빈 화면 — 글이 없을 때의 안내' } as Record<string, string>

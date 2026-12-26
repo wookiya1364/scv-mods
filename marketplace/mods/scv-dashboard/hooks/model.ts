@@ -7270,7 +7270,7 @@ export type LeadWorker = {
   plans?: string[]
   made?: string[]
   // the plan and the code did not match when the agent ended (the ledger's unmatched row): 'unmatched' — they differ
-  // after the turn-backs; 'unknown' — the check could not compare
+  // after the turn-backs; 'unknown' — the check could not compare. A later matched row takes either away
   mismatch?: 'unmatched' | 'unknown'
   endedAt?: number
   isTaken?: boolean | undefined
@@ -7500,7 +7500,14 @@ export const leadWorkers = (rows: readonly LeadRow[]): LeadState =>
         return open < 0 ? state : put({ ...worker, forwards: worker.forwards.map((one, i) => (i === open ? { ...one, doneAt: row.at } : one)) })
       }
       if (row.kind === 'made') return row.plan === '' || (worker.made ?? []).includes(row.plan) ? state : put({ ...worker, made: [...(worker.made ?? []), row.plan] })
-      if (row.kind === 'unmatched') return put({ ...worker, mismatch: row.what === 'unknown' ? 'unknown' : 'unmatched' })
+      // a check that could not compare says nothing about a mismatch found before it: that one stays until it is mended
+      if (row.kind === 'unmatched') return put({ ...worker, mismatch: row.what === 'unknown' && worker.mismatch !== 'unmatched' ? 'unknown' : 'unmatched' })
+      // the plan and the code agree again (core compares the files of the mismatch too before it writes this row)
+      if (row.kind === 'matched') {
+        const { mismatch: _mismatch, ...rest } = worker
+
+        return put(rest)
+      }
       if (row.kind === 'report') return put({ ...worker, status: 'reported' })
       if (row.kind === 'stop') return put({ ...worker, status: 'stopped' })
       if (row.kind === 'end' && worker.status === 'reported') return put({ ...worker, endedAt: row.at, forwards: passedBy })
