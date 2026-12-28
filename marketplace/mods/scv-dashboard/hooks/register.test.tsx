@@ -14411,6 +14411,7 @@ import {
   shelfNamed,
   shelfPublished,
   shelfStored,
+  shelfTrimmed,
   toolAnswerText,
 } from './model'
 
@@ -15133,8 +15134,61 @@ test('review T18d 갤러리 칸에 갤러리 이름이 줄로 보인다 — 닫�
   // something new, and the turn ends: only the current gallery goes up — a closed one never again
   await drawTurn($, 'a_chart')
   expect(tool.publishes().map(one => one.slug)).toEqual(['up-3'])
-  expect(shelfIn(kit).closed).toEqual(threeShelf().closed)
+  // the closed ones keep their name and page; the things the page holds have left the store
+  expect(shelfIn(kit).closed).toEqual(threeShelf().closed.map(one => ({ ...one, items: [], gone: 2 })))
   expect(shelfDue(shelfIn(kit), true)).toEqual([])
+})
+
+test('review T18g 저장 한도 — 페이지가 올라간 닫힌 갤러리의 것은 저장에서 나가고 이름 · 주소 · 개수는 남는다. 올라가지 않은 것은 새것부터 남는다', () => {
+  const shelf = threeShelf()
+  const trimmed = shelfTrimmed(shelf)
+  expect(trimmed.now).toBe(shelf.now)
+  expect(trimmed.closed).toEqual(shelf.closed.map(one => ({ ...one, items: [], gone: 2 })))
+  // what the pane draws is the same: the count, the rows, their addresses — also after the store gave it back
+  expect(galleryWire(trimmed)).toEqual(galleryWire(shelf))
+  expect(parseShelf(JSON.parse(JSON.stringify(shelfStored(trimmed))))).toEqual(trimmed)
+  expect(shelfDue(trimmed, true)).toEqual([])
+  // nothing more to let go: the very same shelf, so nothing is written
+  expect(shelfTrimmed(trimmed)).toBe(trimmed)
+  expect(shelfTrimmed(NO_SHELF)).toBe(NO_SHELF)
+
+  // a page that misses something, and galleries with no page: kept, the newest always, the older while they fit
+  const full = (name: string, more: Partial<Gallery> = {}): Gallery => ({ items: [galPicture(name, DEC6, 'x'.repeat(1_000))], name, closed: 'full', ...more })
+  const unsent: GalleryShelf = { now: NO_GALLERY, closed: [full('n1'), full('n2'), full('n3', { url: 'https://claude.ai/artifact/n-3', up: 'an-older-mark' })] }
+  expect(shelfTrimmed(unsent)).toBe(unsent)
+  expect(shelfTrimmed(unsent, 2_500).closed.map(one => one.items.length)).toEqual([0, 1, 1])
+  expect(shelfTrimmed(unsent, 10).closed.map(one => [one.name, one.items.length, one.gone])).toEqual([['n1', 0, undefined], ['n2', 0, undefined], ['n3', 1, undefined]])
+  expect(shelfTrimmed(shelfTrimmed(unsent, 10), 10).closed.map(one => one.items.length)).toEqual([0, 0, 1])
+  // a count of another shape is dropped
+  expect(parseGallery({ items: [], gone: -1 })).toEqual({ items: [] })
+  expect(parseGallery({ items: [], gone: '3' })).toEqual({ items: [] })
+})
+
+test('review T18h 저장 한도 — 새것이 없으면 갤러리를 저장에 쓰지 않고, 새것이 생길 때 한 번에 덜어낸다. 창의 줄과 개수는 그대로다', async ($, on) => {
+  const { kit, tool } = await publishKit($, on)
+  const key = 'scv-dashboard:gallery:/work'
+  const before = shelfStored(threeShelf())
+  kit.store.set(key, before)
+  for (const n of [1, 2, 3]) tool.pages[`up-${n}`] = { url: `https://claude.ai/artifact/up-${n}`, title: '', seq: 1 }
+  await start($)
+  await spoken($, '고마워')
+  await turnEnd($, 'answer', 1_000)
+  await settle()
+  // a turn that made nothing: the very value that was there
+  expect(kit.store.get(key)).toBe(before)
+  expect(textsOf(await drawnNodes($))).toContain('갤러리 · 5')
+
+  await drawTurn($, 'a_chart')
+  expect(shelfIn(kit).closed.map(one => [one.items.length, one.gone, one.url])).toEqual([[0, 2, 'https://claude.ai/artifact/up-1'], [0, 2, 'https://claude.ai/artifact/up-2']])
+  const texts = textsOf(await drawnNodes($))
+  expect(texts).toContain('갤러리 · 6')
+  expect(texts.filter(one => one === '가득 참')).toHaveLength(2)
+  // and then it rests
+  const after = kit.store.get(key)
+  await spoken($, '고마워')
+  await turnEnd($, 'answer', 2_000)
+  await settle()
+  expect(kit.store.get(key)).toBe(after)
 })
 
 test('review T18e 줄은 새것부터 다섯까지 보이고 나머지는 "외 N개"다 — 창에서 한도를 넘기면 새 갤러리가 열리고 둘 다 올라간다', async ($, on) => {
@@ -15154,7 +15208,8 @@ test('review T18e 줄은 새것부터 다섯까지 보이고 나머지는 "외 N
   await start($)
   await drawTurn($, 'one_more')
   const shelf = shelfIn(kit)
-  expect([shelf.closed.map(one => [one.name, one.items.length, one.closed]), [shelf.now.name, shelf.now.items.length]]).toEqual([[['SCV 갤러리-work-19700101-v1', GALLERY_ROOM, 'full']], ['SCV 갤러리-work-19700101-v2', 1]])
+  // (once its page holds everything, its things leave the store and their count stays)
+  expect([shelf.closed.map(one => [one.name, one.items.length, one.gone, one.closed]), [shelf.now.name, shelf.now.items.length]]).toEqual([[['SCV 갤러리-work-19700101-v1', 0, GALLERY_ROOM, 'full']], ['SCV 갤러리-work-19700101-v2', 1]])
   // the closed one's last things went up to its own page (its own page file), then the new one as a first publish
   const sent = tool.publishes()
   expect(sent.map(one => [one.slug ?? one.title, sentFiles(one)['index.html']])).toEqual([
