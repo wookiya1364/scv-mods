@@ -1229,10 +1229,9 @@ const agents = atom({ plugin: 'scv-dashboard', key: 'agents' } as const, [] as A
 const since = atom({ plugin: 'scv-dashboard', key: 'since' } as const, null as Since | null)
 const limits = atom({ plugin: 'scv-dashboard', key: 'limits' } as const, [] as UsageLimit[])
 // When the limits on screen were heard (at null: nobody knows; the whole null: nothing to say, as from a working
-// session of an older version), this session's own reading, and the one the sessions share as last looked up.
+// session of an older version), and this session's own reading.
 const limitsHeard = atom({ plugin: 'scv-dashboard', key: 'limitsHeard' } as const, null as { at: number | null } | null)
 const usageHeard = atom({ plugin: 'scv-dashboard', key: 'usageHeard' } as const, null as UsageHeard | null)
-const usageShared = atom({ plugin: 'scv-dashboard', key: 'usageShared' } as const, { readAt: null, value: null } as { readAt: number | null; value: SharedUsage | null })
 // How full the context window is, 0 to 100, from the same free usage read; null before the first reply.
 const contextFill = atom({ plugin: 'scv-dashboard', key: 'contextFill' } as const, null as number | null)
 // The tokens in the context window and the window's own size, from that same read; null while either is unknown.
@@ -2162,8 +2161,9 @@ const offsetAt = (at: number) => -new Date(at).getTimezoneOffset()
 // The reading the sessions of this computer share, and how often a session looks it up (the store is one large file).
 const USAGE_SHARED_KEY = 'usageShared'
 const USAGE_SHARED_MS = 15_000
-// The module's own: when this session last got an answer from the model (its main conversation or a subagent).
-const usageRun = { repliedAt: null as number | null }
+// The module's own: when this session last got an answer from the model (its main conversation or a subagent), and
+// the shared reading as last looked up. No atom holds these: a look that finds nothing new must not draw the pane again.
+const usageRun = { repliedAt: null as number | null, readAt: null as number | null, shared: null as SharedUsage | null }
 
 // Draws the newest reading there is — this session's, or a newer one another session wrote down — with when it was
 // heard, and writes this session's down for the others.
@@ -2171,16 +2171,15 @@ const showUsage = async ($: Api, windows: UsageLimit[], at: number, startedAt?: 
   const was = await read($, usageHeard)
   const heard = heardUsage(was, windows, { now: at, startedAt, repliedAt: usageRun.repliedAt })
   if (heard !== was) await update($, usageHeard, () => heard)
-  let kept = await read($, usageShared)
-  if (kept.readAt === null || Math.abs(at - kept.readAt) >= USAGE_SHARED_MS || isUsageToShare(windows, heard, kept.value)) {
+  if (usageRun.readAt === null || Math.abs(at - usageRun.readAt) >= USAGE_SHARED_MS || isUsageToShare(windows, heard, usageRun.shared)) {
     const value = sharedUsageOf(await $.store.get(USAGE_SHARED_KEY).catch(() => undefined))
     const isMine = isUsageToShare(windows, heard, value) && heard.at !== null
     const next = isMine ? { at: heard.at as number, limits: windows } : value
     if (isMine) await $.store.set(USAGE_SHARED_KEY, next).catch(() => undefined)
-    kept = { readAt: at, value: next }
-    await update($, usageShared, () => kept)
+    usageRun.readAt = at
+    usageRun.shared = next
   }
-  const shown = usageToShow(windows, heard, kept.value, at)
+  const shown = usageToShow(windows, heard, usageRun.shared, at)
   await put(await read($, limits), () => [...shown.limits], change => update($, limits, change))
   await put(await read($, limitsHeard), () => ({ at: shown.at }), change => update($, limitsHeard, change))
 }
