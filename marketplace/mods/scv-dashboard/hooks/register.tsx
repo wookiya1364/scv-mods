@@ -186,6 +186,13 @@ import {
   suggestNext,
   summarizeAway,
   usageAlerts,
+  heardUsage,
+  isUsageToShare,
+  sharedUsageOf,
+  usageAge,
+  usageToShow,
+  type SharedUsage,
+  type UsageHeard,
   usageLine,
   contextLine,
   estimateFromDurations,
@@ -1221,6 +1228,11 @@ const stopped = atom({ plugin: 'scv-dashboard', key: 'stopped' } as const, null 
 const agents = atom({ plugin: 'scv-dashboard', key: 'agents' } as const, [] as AgentState[])
 const since = atom({ plugin: 'scv-dashboard', key: 'since' } as const, null as Since | null)
 const limits = atom({ plugin: 'scv-dashboard', key: 'limits' } as const, [] as UsageLimit[])
+// When the limits on screen were heard (at null: nobody knows; the whole null: nothing to say, as from a working
+// session of an older version), this session's own reading, and the one the sessions share as last looked up.
+const limitsHeard = atom({ plugin: 'scv-dashboard', key: 'limitsHeard' } as const, null as { at: number | null } | null)
+const usageHeard = atom({ plugin: 'scv-dashboard', key: 'usageHeard' } as const, null as UsageHeard | null)
+const usageShared = atom({ plugin: 'scv-dashboard', key: 'usageShared' } as const, { readAt: null, value: null } as { readAt: number | null; value: SharedUsage | null })
 // How full the context window is, 0 to 100, from the same free usage read; null before the first reply.
 const contextFill = atom({ plugin: 'scv-dashboard', key: 'contextFill' } as const, null as number | null)
 // The tokens in the context window and the window's own size, from that same read; null while either is unknown.
@@ -2147,11 +2159,37 @@ const isActionNote = (message: string) => message.startsWith('복사') || messag
 // The person's minutes ahead of UTC, so a reset time reads in their own clock.
 const offsetAt = (at: number) => -new Date(at).getTimezoneOffset()
 
+// The reading the sessions of this computer share, and how often a session looks it up (the store is one large file).
+const USAGE_SHARED_KEY = 'usageShared'
+const USAGE_SHARED_MS = 15_000
+// The module's own: when this session last got an answer from the model (its main conversation or a subagent).
+const usageRun = { repliedAt: null as number | null }
+
+// Draws the newest reading there is — this session's, or a newer one another session wrote down — with when it was
+// heard, and writes this session's down for the others.
+const showUsage = async ($: Api, windows: UsageLimit[], at: number, startedAt?: number) => {
+  const was = await read($, usageHeard)
+  const heard = heardUsage(was, windows, { now: at, startedAt, repliedAt: usageRun.repliedAt })
+  if (heard !== was) await update($, usageHeard, () => heard)
+  let kept = await read($, usageShared)
+  if (kept.readAt === null || Math.abs(at - kept.readAt) >= USAGE_SHARED_MS || isUsageToShare(windows, heard, kept.value)) {
+    const value = sharedUsageOf(await $.store.get(USAGE_SHARED_KEY).catch(() => undefined))
+    const isMine = isUsageToShare(windows, heard, value) && heard.at !== null
+    const next = isMine ? { at: heard.at as number, limits: windows } : value
+    if (isMine) await $.store.set(USAGE_SHARED_KEY, next).catch(() => undefined)
+    kept = { readAt: at, value: next }
+    await update($, usageShared, () => kept)
+  }
+  const shown = usageToShow(windows, heard, kept.value, at)
+  await put(await read($, limits), () => [...shown.limits], change => update($, limits, change))
+  await put(await read($, limitsHeard), () => ({ at: shown.at }), change => update($, limitsHeard, change))
+}
+
 // The usage windows, read each refresh (free without a breakdown); a window past 90% is announced once.
 const checkUsage = async ($: Api, at: number) => {
   const usage = await $.session.usage().catch(() => undefined)
   const windows: UsageLimit[] = (usage?.rateLimits ?? []).map(limit => ({ kind: limit.kind, percentUsed: limit.percentUsed, ...(limit.resetsAt ? { resetsAt: limit.resetsAt } : {}) }))
-  await put(await read($, limits), () => windows, change => update($, limits, change))
+  await showUsage($, windows, at, usage?.startedAt)
   await put(await read($, contextFill), () => (typeof usage?.context?.percent === 'number' ? usage.context.percent : null), change => update($, contextFill, change))
   const size = typeof usage?.context?.tokens === 'number' && typeof usage.context.window === 'number' ? { tokens: usage.context.tokens, window: usage.context.window } : null
   await put(await read($, contextSize), was => (was?.tokens === size?.tokens && was?.window === size?.window ? was : size), change => update($, contextSize, change))
@@ -2748,6 +2786,8 @@ const mirrorState = async ($: Api) => ({
   agents: await read($, agents),
   since: await read($, since),
   limits: await read($, limits),
+  // After 0.46.0: when those limits were heard, so a viewer says an old number's age too.
+  limitsHeard: await read($, limitsHeard),
   contextFill: await read($, contextFill),
   // After 0.19.0: the tokens beside the fill, and Claude Code's compaction as read here with what the last press came to.
   contextSize: await read($, contextSize),
@@ -2916,6 +2956,8 @@ const takeMirror = async ($: Api, body: string) => {
   await update($, agents, () => state.agents ?? [])
   await update($, since, () => state.since ?? null)
   await update($, limits, () => state.limits ?? [])
+  const limitsAt = isRecord(state.limitsHeard) ? state.limitsHeard.at : undefined
+  await update($, limitsHeard, () => (typeof limitsAt === 'number' || limitsAt === null ? { at: limitsAt } : null))
   await update($, contextFill, () => (typeof state.contextFill === 'number' ? state.contextFill : null))
   const size = state.contextSize
   await update($, contextSize, () => (isRecord(size) && typeof size.tokens === 'number' && typeof size.window === 'number' ? { tokens: size.tokens, window: size.window } : null))
@@ -3923,6 +3965,12 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     const ended = await next(e)
+    // an answer brought the usage limits with it: they are new now, and the other sessions may have them
+    if (e.reason === 'answer') {
+      const at = await $.clock.now()
+      usageRun.repliedAt = at
+      if (!(await read($, mirror))) await checkUsage($, at).catch(() => undefined)
+    }
     // A subagent's turn ended: it stays in the agent card for a while with how it ended (as the engine lists it),
     // and its end is said — one that only waits between turns says nothing.
     if (!isMainLoop(e)) {
@@ -4279,6 +4327,8 @@ export const register: Register = on => {
     const goOn = () => keepCaller($, e, () => next(e))
     const input = e as unknown as Record<string, unknown>
     const at = await $.clock.now()
+    // a call the model makes comes right after an answer, which brought the usage limits with it
+    usageRun.repliedAt = at
     // The main conversation's tool is the 'now' line; a subagent's goes on that agent's own line.
     const isMain = isMainLoop(e)
     if (isMain) {
@@ -4569,7 +4619,10 @@ export const register: Register = on => {
     }
 
     const windowsNow = await read($, limits)
-    const usage = usageLine(windowsNow, offsetAt(at))
+    const windowsHeard = await read($, limitsHeard)
+    const windowsAge = windowsHeard ? usageAge(windowsHeard.at, at) : ''
+    const usedNow = usageLine(windowsNow, offsetAt(at))
+    const usage = usedNow && windowsAge ? `${usedNow} · ${windowsAge}` : usedNow
     // The language counts of tokens are written in: the project's own (a viewer draws its working session's).
     const paneLang = langFromSettings(shot.settingsText)
     const sizeNow = await read($, contextSize)
@@ -5729,6 +5782,7 @@ export const register: Register = on => {
     foldFacts.version = versNow?.panel.now ?? null
     foldFacts.contextPercent = fillNow
     foldFacts.limits = windowsNow
+    foldFacts.limitsAge = windowsAge
     foldFacts.fits = line => foldFits(`▸ ${say(FOLD_TITLE.limits)} ${say(line)}`, paneColumns)
     foldFacts.isAskAll = typeof shot.settingsText === 'string' ? parseAskMode(shot.settingsText) === 'all' : null
     foldFacts.review = shot.hasReview ? REVIEW_SHORT[reviewModeOf(shot.settingsText)] : null
