@@ -60,6 +60,10 @@ import {
   planPromptFill,
   suggestNext,
   usageAlerts,
+  heardUsage,
+  sharedUsageOf,
+  usageAge,
+  usageToShow,
   usageLine,
   contextLine,
   isMirrorDue,
@@ -1482,7 +1486,7 @@ test('prompt-usage T5 한도 줄을 한 줄로 보인다', async ($, on) => {
   expect(usageLine([{ kind: 'seven_day', percentUsed: 93.5, resetsAt: '2026-10-27T01:00:00Z' }], KST)).toBe('7일 93.5% · 10/27 10:00 초기화')
 
   engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: FIVE }) })
-  on('session.usage', () => ({ value: { startedAt: 0, context: {}, rateLimits: LIMITS } }) as never)
+  on('session.usage', () => ({ value: { startedAt: 1_000_000, context: {}, rateLimits: LIMITS } }) as never)
   await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await text(ui, /^5시간 /)).toMatch(/^5시간 72% · \d\d:40 초기화 · 7일 31%$/)
@@ -13088,7 +13092,7 @@ const QUIET_LIMITS = [
 ]
 // what the engine answers a plain usage read with, and one that asked for the window by category: the compaction
 // window, who settled it, and the buffer row among the categories (none: an engine that lists no such row)
-const PLAIN_USAGE = { startedAt: 0, rateLimits: QUIET_LIMITS, context: { window: MILLION, tokens: 310_000, percent: 31 } }
+const PLAIN_USAGE = { startedAt: 1_000_000, rateLimits: QUIET_LIMITS, context: { window: MILLION, tokens: 310_000, percent: 31 } }
 const brokenDown = (mark: number, source: string, buffer: number | null = BUFFER) => ({
   ...PLAIN_USAGE,
   context: {
@@ -16001,6 +16005,98 @@ test('fold F10 영어 · 일본어를 고르면 접은 상태 줄의 사용 한�
   await settle()
   expect(await statusLineOn($, 'desktop', 82)).toBe('[▸ Status version 0.12.0 · context 41% · usage limit 5h 72% · 7d 31%]')
   expect(await statusLineOn($, 'desktop', 56)).toBe('[▸ Status version 0.12.0 · context 41% · 5h 72% · 7d 31%]')
+})
+
+// ── how old the usage limits are: a session hears them with its own answers alone ──
+
+const WEEK_RESET = '2027-01-02T03:00:00Z'
+const week = (percentUsed: number, resetsAt = WEEK_RESET) => [{ kind: 'seven_day', percentUsed, resetsAt }]
+const NOON = Date.parse('2026-12-28T10:00:00Z')
+const MIN = 60_000
+
+test('usage-age T1 순수함수 — 값이 바뀌거나 답을 받으면 새 값이고, 쉬는 동안은 들은 때가 그대로다', () => {
+  const first = heardUsage(null, week(48), { now: NOON, startedAt: NOON - MIN })
+  expect(first.at).toBe(NOON)
+  expect(heardUsage(first, week(48), { now: NOON + 120 * MIN, repliedAt: NOON })).toBe(first)
+  expect(heardUsage(first, week(48), { now: NOON + 120 * MIN, repliedAt: NOON + 119 * MIN }).at).toBe(NOON + 119 * MIN)
+  expect(heardUsage(first, week(49), { now: NOON + 30 * MIN }).at).toBe(NOON + 30 * MIN)
+  // already there at the first look of a session that began long ago: nobody knows when it was heard, until an answer
+  const unknown = heardUsage(null, week(48), { now: NOON, startedAt: NOON - 44 * 60 * MIN })
+  expect(unknown.at).toBeNull()
+  expect(heardUsage(unknown, week(48), { now: NOON + MIN, repliedAt: NOON + MIN }).at).toBe(NOON + MIN)
+  expect([null, NOON - 9 * MIN, NOON - 35 * MIN, NOON - 200 * MIN, NOON - 50 * 60 * MIN].map(at => usageAge(at, NOON))).toEqual(['이전 값', '', '35분 전 확인', '3시간 전 확인', '2일 전 확인'])
+})
+
+test('usage-age T2 순수함수 — 다른 세션의 더 새 값은 같은 계정의 같은 한도일 때만 쓴다', () => {
+  const heard = (at: number | null) => ({ key: '', at })
+  const shared = (percent: number, at = NOON - MIN, resetsAt = WEEK_RESET) => ({ at, limits: week(percent, resetsAt) })
+  expect(usageToShow(week(48), heard(NOON - 600 * MIN), shared(59), NOON)).toEqual({ limits: week(59), at: NOON - MIN })
+  expect(usageToShow(week(60), heard(NOON), shared(59), NOON).limits).toEqual(week(60))
+  // a limit that was reset by hand goes down: the newer reading still counts
+  expect(usageToShow(week(48), heard(NOON - 600 * MIN), shared(3), NOON).limits).toEqual(week(3))
+  // of unknown age: the fuller one is the newer
+  expect(usageToShow(week(48), heard(null), shared(59), NOON).limits).toEqual(week(59))
+  expect(usageToShow(week(48), heard(null), shared(40), NOON)).toEqual({ limits: week(48), at: null })
+  // another account's week, or a session with no limits at all
+  expect(usageToShow(week(48), heard(NOON - 600 * MIN), shared(59, NOON, '2026-12-31T09:00:00Z'), NOON).limits).toEqual(week(48))
+  expect(usageToShow([], heard(NOON - 600 * MIN), shared(59), NOON).limits).toEqual([])
+  expect([undefined, 'x', { at: 'x', limits: [] }].map(sharedUsageOf)).toEqual([null, null, null])
+})
+
+test('usage-age T3 창 — 48% 에서 쉬던 세션은 다른 세션이 들은 59% 를 보이고, 없으면 48% 가 언제 값인지 말한다', async ($, on) => {
+  const clock = { at: NOON }
+  const kit = engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: FIVE }) }, clock)
+  kit.store.set(FOLD_STORE, { limits: true })
+  on('session.usage', () => ({ value: { startedAt: NOON - MIN, rateLimits: week(48), context: { percent: 34 } } }) as never)
+  await start($)
+  expect(await statusLineOn($)).toContain('컨텍스트 34% · 사용 한도 7일 48%]')
+  expect(kit.store.get('usageShared')).toEqual({ at: NOON, limits: week(48) })
+
+  clock.at = NOON + 35 * MIN
+  await start($)
+  expect(await statusLineOn($)).toContain('사용 한도 7일 48% · 35분 전 확인]')
+
+  kit.store.set('usageShared', { at: NOON + 34 * MIN, limits: week(59) })
+  clock.at = NOON + 36 * MIN
+  await start($)
+  expect(await statusLineOn($)).toContain('컨텍스트 34% · 사용 한도 7일 59%]')
+  // the older reading of this session does not go over the newer one
+  expect(kit.store.get('usageShared')).toEqual({ at: NOON + 34 * MIN, limits: week(59) })
+})
+
+test('usage-age T4 창 — 답이 끝나면 이 세션의 값이 새 값이 되고 다른 세션에게 적힌다', async ($, on) => {
+  const clock = { at: NOON }
+  const kit = engine(on, { a: plan({ title: 'p', status: 'in_progress', steps: FIVE }) }, clock)
+  kit.store.set(FOLD_STORE, { limits: true })
+  let percent = 48
+  on('turn.complete', () => ({ text: '', reason: 'answer' as const }))
+  on('session.usage', () => ({ value: { startedAt: NOON - 44 * 60 * MIN, rateLimits: week(percent), context: { percent: 34 } } }) as never)
+  await start($)
+  expect(await statusLineOn($)).toContain('사용 한도 7일 48% · 이전 값]')
+  expect(kit.store.get('usageShared')).toBeUndefined()
+  await settle()
+
+  percent = 60
+  clock.at = NOON + MIN
+  await $.turn.complete({ turnId: 't', answer: '끝', reason: 'answer', durationMs: 1000 } as never)
+  expect(kit.store.get('usageShared')).toEqual({ at: NOON + MIN, limits: week(60) })
+  expect(await statusLineOn($)).toContain('사용 한도 7일 60%]')
+})
+
+test('usage-age T5 거울 창 · 영어 · 일본어도 낡은 값의 때를 말한다', async ($, on) => {
+  const line = foldSummary('limits', { contextPercent: 34, limits: week(48), limitsAge: '3시간 전 확인' })
+  expect(line).toBe('컨텍스트 34% · 사용 한도 7일 48% · 3시간 전 확인')
+  expect(toLang(PACKS.english ?? null)(line)).toBe('context 34% · usage limit 7d 48% · as of 3h ago')
+  expect(toLang(PACKS.japanese ?? null)(line)).toBe('コンテキスト 34% · 使用上限 7日 48% · 3時間前の値')
+  // the narrowest line keeps the age; with no limit there is no age to say
+  expect(foldSummary('limits', { version: '1', contextPercent: 34, limits: week(48), limitsAge: '이전 값', fits: () => false })).toBe('컨텍스트 34% · 7일 48% · 이전 값')
+  expect(foldSummary('limits', { contextPercent: 34, limits: [], limitsAge: '이전 값' })).toBe('컨텍스트 34%')
+
+  await startPresser($, on, { limits: week(48), limitsHeard: { at: null } })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'fold-limits' })
+  expect(await statusLineOn($)).toBe('[▸ 상태 컨텍스트 40% · 사용 한도 7일 48% · 이전 값]')
+  await ui.unmount()
 })
 
 // ── the wheel box: a long step flow and a tall review picture scroll inside a box of a fixed height ──

@@ -449,6 +449,12 @@ declare module 'claude-code' {
       agents: AgentState[]
       since: Since | null
       limits: UsageLimit[]
+      // when the limits on screen were heard (at null: not known; the whole null: nothing to say)
+      limitsHeard: { at: number | null } | null
+      // this session's own reading and when an answer last said it
+      usageHeard: { key: string; at: number | null } | null
+      // the newest reading the sessions of this computer wrote down, as last looked up
+      usageShared: { readAt: number | null; value: { at: number; limits: UsageLimit[] } | null }
       contextFill?: number | null
       // the tokens in the context window and the window's own size, read with the fill
       contextSize: { tokens: number; window: number } | null

@@ -2450,6 +2450,71 @@ const rankOf = (kind: string) => {
   return at < 0 ? LIMIT_ORDER.length : at
 }
 
+// ── how old the usage limits are ──
+//
+// The engine takes a session's usage windows from the answers that session itself gets, and nothing else: a session
+// that rests keeps the number of its last answer while the others go on using the account. So the pane keeps when its
+// own number was heard, takes a newer one another session on this computer wrote down, and says the age of an old one.
+
+// A number heard this long ago or less is drawn as it is; an older one says when it was heard.
+export const USAGE_FRESH_MS = 10 * 60_000
+// The time of a number that stays the same moves on in steps of this much, so a long turn does not write each call.
+const USAGE_STEP_MS = 5 * 60_000
+
+// key: the reading itself; at: when an answer last said it (null: from before this pane looked, nobody knows when).
+export type UsageHeard = { key: string; at: number | null }
+export type SharedUsage = { at: number; limits: UsageLimit[] }
+
+const usageKey = (limits: readonly UsageLimit[]) => limits.map(one => `${one.kind}:${one.percentUsed}:${one.resetsAt ?? ''}`).join('|')
+
+// When this session's reading was heard. A reading that changed came just now; the same one is as new as the
+// session's last answer (repliedAt). One already there at the first look of a session that began a while ago has no known time.
+export const heardUsage = (was: UsageHeard | null, limits: readonly UsageLimit[], facts: { now: number; startedAt?: number; repliedAt?: number | null }): UsageHeard => {
+  const key = usageKey(limits)
+  const replied = facts.repliedAt ?? null
+  if (was && was.key === key) return replied !== null && (was.at === null || replied - was.at >= USAGE_STEP_MS) ? { key, at: replied } : was
+  if (!was && replied === null && key !== '' && facts.startedAt !== undefined && facts.now - facts.startedAt > USAGE_FRESH_MS) return { key, at: null }
+
+  return { key, at: facts.now }
+}
+
+// What the store keeps of another session's reading; null for anything of another shape.
+export const sharedUsageOf = (value: unknown): SharedUsage | null => {
+  if (!isRecord(value) || typeof value.at !== 'number' || !Array.isArray(value.limits)) return null
+  const limits = value.limits.filter((one): one is UsageLimit => isRecord(one) && typeof one.kind === 'string' && typeof one.percentUsed === 'number' && (one.resetsAt === undefined || typeof one.resetsAt === 'string'))
+
+  return { at: value.at, limits }
+}
+
+// The same window of the same account: one kind, resetting at one moment.
+const isSameWindow = (a: UsageLimit, b: UsageLimit) => a.kind === b.kind && !!a.resetsAt && !!b.resetsAt && Math.abs(Date.parse(a.resetsAt) - Date.parse(b.resetsAt)) < 60_000
+
+// The reading to draw and when it was heard: the session's own, or a newer one another session wrote down — only
+// when a window of both is the same one, so another account's number (or an API key's none) is never drawn. A window
+// only fills up, so against an own reading of unknown age the fuller one is the newer.
+export const usageToShow = (own: readonly UsageLimit[], heard: UsageHeard, shared: SharedUsage | null, now: number): { limits: readonly UsageLimit[]; at: number | null } => {
+  const pairs = own.flatMap(one => (shared?.limits ?? []).filter(other => isSameWindow(one, other)).map(other => ({ one, other })))
+  const isNewer = shared !== null && pairs.length > 0 && (heard.at === null ? pairs.every(({ one, other }) => other.percentUsed >= one.percentUsed) : shared.at > heard.at)
+
+  return isNewer ? { limits: shared.limits.filter(one => !one.resetsAt || Date.parse(one.resetsAt) > now), at: shared.at } : { limits: own, at: heard.at }
+}
+
+// Whether this session's reading is worth writing down for the others: newer than the kept one, and another number
+// or the same one a while later.
+export const isUsageToShare = (own: readonly UsageLimit[], heard: UsageHeard, shared: SharedUsage | null): boolean =>
+  own.length > 0 && heard.at !== null && (shared === null || (heard.at > shared.at && (usageKey(own) !== usageKey(shared.limits) || heard.at - shared.at >= USAGE_STEP_MS)))
+
+// The words beside an old number ('' for a new one): '35분 전 확인', or '이전 값' when nobody knows when it was heard.
+export const usageAge = (at: number | null, now: number): string => {
+  if (at === null) return '이전 값'
+  const minutes = Math.floor((now - at) / 60_000)
+  if (minutes < USAGE_FRESH_MS / 60_000) return ''
+  if (minutes < 60) return `${minutes}분 전 확인`
+  const hours = Math.floor(minutes / 60)
+
+  return hours < 48 ? `${hours}시간 전 확인` : `${Math.floor(hours / 24)}일 전 확인`
+}
+
 // Each window over the line is announced once until it resets: its kind and reset time are its name.
 export const usageAlerts = (
   limits: readonly UsageLimit[],
@@ -6496,6 +6561,8 @@ export type FoldFacts = {
   version?: string | null
   contextPercent?: number | null
   limits?: readonly UsageLimit[]
+  // the words that say how old the limits are ('' or not given: they are new)
+  limitsAge?: string
   // whether the status card's title line fits the pane with these words; not given, the fullest line is taken
   fits?: (line: string) => boolean
   // SCV is turned off in this project: the settings card's title line says that alone
@@ -6520,17 +6587,18 @@ const joined = (parts: readonly (string | null | undefined | false)[]) => parts.
 // The status card's folded line, the fullest first: '버전 0.44.0 · 컨텍스트 38% · 사용 한도 5시간 12% · 7일 31%'. The two
 // windows say how much is used, as the open card does, in whole numbers; one without a reading is left out. The app
 // cuts a line that is too long at its end, where the 7-day window is, so a narrow pane (a phone's) gives up the words
-// '사용 한도' first and the version next: the open card has both.
+// '사용 한도' first and the version next: the open card has both. An old number's age stays in every one of them.
 export const statusLines = (facts: FoldFacts): string[] => {
   const version = facts.version && `버전 ${facts.version}`
   const context = typeof facts.contextPercent === 'number' && `컨텍스트 ${Math.round(facts.contextPercent)}%`
-  const used = joined(
+  const windows = joined(
     ['five_hour', 'seven_day'].map(kind => {
       const limit = facts.limits?.find(one => one.kind === kind)
 
       return limit && `${LIMIT_LABEL[kind]} ${Math.round(limit.percentUsed)}%`
     }),
   )
+  const used = windows && joined([windows, facts.limitsAge])
 
   return used ? [joined([version, context, `사용 한도 ${used}`]), joined([version, context, used]), joined([context, used])] : [joined([version, context])]
 }
