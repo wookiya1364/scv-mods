@@ -281,6 +281,24 @@ test('rest T8 바뀐 것이 없으면 시계 말고는 아무 값도 쓰지 않�
   expect(seen.writes.length).toBe(3)
 })
 
+test('rest T8c 사용 한도가 있어도 쉬는 동안은 시계만 쓴다 — 다른 세션이 새 값을 적었을 때만 한 번 바뀐다', async ($, on) => {
+  const clock = mock.clock(on, { now: START })
+  const { seen, store } = project(on, { '/work/scv/promote/a/PLAN.md': kept(planOf('첫 계획')) })
+  const week = (percentUsed: number) => [{ kind: 'seven_day', percentUsed, resetsAt: new Date(START + 4 * 86_400_000).toISOString() }]
+  on('session.usage', () => ({ value: { startedAt: START, context: { percent: 34 }, rateLimits: week(48) } }) as never)
+  await start($)
+  for (let i = 0; i < 2; i++) await clock.advance(BEAT)
+  // a minute at rest: the shared reading is looked up again and again, and says the same
+  seen.writes.length = 0
+  for (let i = 0; i < 20; i++) await clock.advance(BEAT)
+  expect([...new Set(seen.writes)]).toEqual(['now'])
+  // another session heard a newer number: the two values on screen change once, and then it is still again
+  store.set('usageShared', { at: START + 60_000, limits: week(59) })
+  seen.writes.length = 0
+  for (let i = 0; i < 20; i++) await clock.advance(BEAT)
+  expect(seen.writes.filter(key => key !== 'now').sort()).toEqual(['limits', 'limitsHeard'])
+})
+
 test('rest T8b 같은 값인지 — 없는 칸과 undefined 는 같고, 순서와 형이 다르면 다르다', () => {
   expect(sameValue({ a: [1, { b: null }] }, { a: [1, { b: null }], c: undefined })).toBe(true)
   expect(sameValue({ a: 1, c: undefined }, { a: 1 })).toBe(true)
