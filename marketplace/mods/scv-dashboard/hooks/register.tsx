@@ -352,6 +352,7 @@ import {
   shelfNamed,
   shelfPublished,
   shelfStored,
+  shelfTrimmed,
   shelfWith,
   toolAnswerText,
   GALLERY_SETTLE_MS,
@@ -799,13 +800,14 @@ const syncGallery = async ($: Api): Promise<GalleryShelf> => {
 }
 
 // One change of the stored galleries at a time: each reads the store as the one before it left it, so what a tool
-// call gathered and what a publish that ended meanwhile learned never write over each other.
+// call gathered and what a publish that ended meanwhile learned never write over each other. What the
+// store need not keep any more leaves with the same write (shelfTrimmed).
 const shelfWrite: { tail: Promise<unknown> } = { tail: Promise.resolve() }
 const changeShelf = ($: Api, change: (shelf: GalleryShelf) => GalleryShelf): Promise<GalleryShelf> => {
   const run = shelfWrite.tail.then(async () => {
     const key = await galleryStoreKey($)
     const was = await readShelf($, key)
-    const next = change(was)
+    const next = shelfTrimmed(change(was))
     if (next !== was) await $.store.set(key, shelfStored(next)).catch(() => undefined)
     await showShelf($, next)
 

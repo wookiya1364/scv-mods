@@ -5469,13 +5469,16 @@ export type GalleryItem =
 // upName: the title the page is up under (another one than `name` is sent with the next publish). asked: the mark
 // of what Claude was last asked to publish, where the mod cannot publish itself. closed: a gallery nothing is added
 // to any more — full, or (moved) an address from before the tool changed, kept so the link is not lost.
-export type Gallery = { items: GalleryItem[]; url?: string; up?: string; name?: string; slug?: string; version?: string; upName?: string; asked?: string; closed?: 'full' | 'moved' }
+// gone: how many things of a closed gallery left the store because the page that is up holds them (shelfTrimmed).
+export type Gallery = { items: GalleryItem[]; url?: string; up?: string; name?: string; slug?: string; version?: string; upName?: string; asked?: string; closed?: 'full' | 'moved'; gone?: number }
 export const NO_GALLERY: Gallery = { items: [] }
 // The project's galleries: the one things are added to now, and the closed ones, oldest first, kept as they are.
 export type GalleryShelf = { now: Gallery; closed: Gallery[] }
 export const NO_SHELF: GalleryShelf = { now: NO_GALLERY, closed: [] }
 export const GALLERY_ROOM = 60
 export const GALLERY_CODE_ROOM = 1_500_000
+// How many characters the closed galleries that are not up may take in the store together (shelfTrimmed).
+export const GALLERY_UNSENT_ROOM = 500_000
 export const GALLERY_FILE_LIMIT = 15 * 1024 * 1024
 export const GALLERY_TOTAL_LIMIT = 60 * 1024 * 1024
 export const GALLERY_COMMAND = 'scv-gallery'
@@ -5715,7 +5718,9 @@ export const parseGallery = (kept: unknown): Gallery => {
   const items = Array.isArray(one.items) ? one.items.filter(isGalleryItem) : []
   const texts = Object.fromEntries(GALLERY_TEXT_FIELDS.flatMap(field => (typeof one[field] === 'string' && one[field] !== '' ? [[field, one[field]]] : []))) as Partial<Record<(typeof GALLERY_TEXT_FIELDS)[number], string>>
 
-  return { items, ...texts, ...(one.closed === 'full' || one.closed === 'moved' ? { closed: one.closed } : {}) }
+  const gone = typeof one.gone === 'number' && Number.isInteger(one.gone) && one.gone > 0 ? { gone: one.gone } : {}
+
+  return { items, ...texts, ...(one.closed === 'full' || one.closed === 'moved' ? { closed: one.closed } : {}), ...gone }
 }
 
 // What the store holds, as the project's galleries. The value is the current gallery itself with the closed ones
@@ -5731,8 +5736,8 @@ export const parseShelf = (kept: unknown): GalleryShelf => {
 // The project's galleries as the store keeps them (what parseShelf reads back).
 export const shelfStored = (shelf: GalleryShelf): Omit<Gallery, 'closed'> & { closed: Gallery[] } => ({ ...shelf.now, closed: shelf.closed })
 
-// How many things the project's galleries hold together.
-export const shelfCount = (shelf: GalleryShelf): number => [shelf.now, ...shelf.closed].reduce((sum, one) => sum + one.items.length, 0)
+// How many things the project's galleries hold together, those only a gallery's page still holds included.
+export const shelfCount = (shelf: GalleryShelf): number => [shelf.now, ...shelf.closed].reduce((sum, one) => sum + one.items.length + (one.gone ?? 0), 0)
 
 // The mark of what a gallery holds: one text for its things and when each was made, so the same picture drawn again
 // later changes it too.
@@ -5745,6 +5750,30 @@ export const galleryStale = (gallery: Gallery): boolean => Boolean(gallery.url) 
 // Whether a gallery's page is to go up when a turn ends: it holds something the page that is up does not — or no
 // page is up yet (the first publish is the mod's own too; a page starts private to its owner).
 export const galleryDue = (gallery: Gallery): boolean => gallery.items.length > 0 && gallery.up !== galleryMark(gallery)
+
+// The shelf without what the store need not keep. The engine keeps one store for all projects and refuses every
+// write that would take it past 4,194,304 characters, so galleries must not pile up in it without end.
+// - A closed gallery whose page is up with everything it holds is never sent again: its things leave the store.
+//   Its name, its page's address and how many things it held stay.
+// - A closed one that is not up is the only place its things are gathered. The newest of those always stays, the
+//   older ones as long as they fit in `room` characters together; past that the oldest are emptied.
+// The current gallery is never touched, and no row leaves: a closed gallery's place names its page file.
+// Nothing to let go: the very same shelf, so that nothing is written.
+export const shelfTrimmed = (shelf: GalleryShelf, room = GALLERY_UNSENT_ROOM): GalleryShelf => {
+  const kept = shelf.closed.reduceRight<{ closed: Gallery[]; unsent: number; isTrimmed: boolean }>(
+    (acc, one) => {
+      const asIs = { ...acc, closed: [one, ...acc.closed] }
+      if (one.items.length === 0) return asIs
+      if (one.url && !galleryDue(one)) return { ...acc, closed: [{ ...one, items: [], gone: (one.gone ?? 0) + one.items.length }, ...acc.closed], isTrimmed: true }
+      const unsent = acc.unsent + JSON.stringify(one.items).length
+
+      return acc.unsent === 0 || unsent <= room ? { ...asIs, unsent } : { closed: [{ ...one, items: [] }, ...acc.closed], unsent, isTrimmed: true }
+    },
+    { closed: [], unsent: 0, isTrimmed: false },
+  )
+
+  return kept.isTrimmed ? { ...shelf, closed: kept.closed } : shelf
+}
 
 // The gallery marked as going up with everything it holds now.
 export const galleryMarked = (gallery: Gallery): Gallery => ({ ...gallery, up: galleryMark(gallery) })
