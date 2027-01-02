@@ -63,6 +63,21 @@ const section = (text: string, names: readonly string[]) => {
   return lines.slice(start + 1, end < 0 ? undefined : end)
 }
 
+const STEP_HEADS = ['Suggested path', 'Steps']
+const PIPELINE_HEADS = ['순수함수 · 파이프라인 (Pure functions & pipeline)', '순수함수 · 파이프라인', 'Pure functions & pipeline']
+const LOG_HEADS = ['변경 이력']
+
+// The part of a plan's text the pane reads: what stands before the first section, the steps, the pipeline and, of the
+// change log, each entry's first line and its reason. The engine refuses a state value over 4,194,304 characters, and
+// the pane holds every plan at once: whole logs of a long project went past it, and the pane then knew no plan at all.
+export const planForPane = (planText: string): string =>
+  [
+    planText.split(/^## /m, 1)[0] ?? '',
+    ...[STEP_HEADS, PIPELINE_HEADS].flatMap(heads => [`## ${heads[0]}`, ...section(planText, heads)]),
+    `## ${LOG_HEADS[0]}`,
+    ...section(planText, LOG_HEADS).filter(line => /^- |^\s+- 이유:/.test(line)),
+  ].join('\n')
+
 // A step line may name the pipeline steps it builds after a dash: "화면 그리기 — `render`",
 // or, when it builds none, say what it does in plain words: "녹음 — 고객 말을 녹음한다".
 const splitRefs = (text: string): { name: string; refs: string[]; role?: string } => {
@@ -90,7 +105,7 @@ const howToRun = (testsText: string) =>
 
 // The plan's pipeline table, read by its header: 단계 (name), 하는 일 (role), 받는 값 → 돌려주는 값, 순수/부수효과.
 const parsePipeline = (planText: string): PipelineStep[] => {
-  const rows = section(planText, ['순수함수 · 파이프라인 (Pure functions & pipeline)', '순수함수 · 파이프라인', 'Pure functions & pipeline'])
+  const rows = section(planText, PIPELINE_HEADS)
     .filter(line => line.trim().startsWith('|'))
     .map(line => line.split('|').slice(1, -1).map(cell))
   const header = rows[0] ?? []
@@ -156,7 +171,7 @@ export const parsePlan = (file: PlanFile): Plan => withRedo({
   title: frontmatter(file.planText, 'title') ?? file.slug,
   status: file.isArchived ? 'archived' : (frontmatter(file.planText, 'status') ?? 'planned'),
   steps: withProgress(
-    section(file.planText, ['Suggested path', 'Steps'])
+    section(file.planText, STEP_HEADS)
       .map(line => line.match(/^\s*\d+[a-z]?\.\s+(.+)$/)?.[1])
       .filter((step): step is string => Boolean(step))
       .map(parseStep),
