@@ -125,6 +125,8 @@ import {
   formatReset,
   formatDuration,
   headline,
+  LOOK_WORDS,
+  lookRows,
   isMainLoop,
   isTestCommand,
   logWork,
@@ -6156,6 +6158,8 @@ export const register: Register = on => {
     const othersNow = otherRows(othersAtWork(plans, reported, seenNow.own, seenNow.known, at), at, zone)
     // The plan on screen with the plans it came out of and the plans that came out of it, oldest first.
     const lineageNow = planLineage(plans, plan.slug)
+    // What a person has not looked at yet, of every finished plan, in one list.
+    const lookNow = lookRows(plans)
     const splitNow = addedSplitOf(shot.plans.find(file => file.slug === plan.slug)?.planText ?? '', stages.length)
     // What the blocked-work card lists: the question shown as the card of the person's turn is not repeated there.
     const shownBlocks = withoutAsked(blocks, turnCard !== null)
@@ -6442,14 +6446,17 @@ export const register: Register = on => {
         </Box>
       ))
     const count = countStages(stages)
+    // A finished plan that waits for a person's look is built to its last step: nothing is left to work on.
+    const built = plan.look ? count.total : count.done
+    const paneColor = plan.look ? STATE_COLOR.review : barColor(stages, blocks)
     // Step times from Claude's signals survive a new session; the times seen in this session are the fallback.
     const durations = stepDurationsFromSignals(reported, plan.slug)
     const eta =
       durations.length > 0
-        ? estimateFromDurations(durations, count.total - count.done)
-        : estimateEta(await read($, history), plan.slug, count.total - count.done)
+        ? estimateFromDurations(durations, count.total - built)
+        : estimateEta(await read($, history), plan.slug, count.total - built)
     const action = nextAction(plan.slug, plan.status, stages, blocks, turn)
-    const percent = count.total ? Math.round((count.done / count.total) * 100) : 0
+    const percent = count.total ? Math.round((built / count.total) * 100) : 0
     const current = here >= 0 ? stages[here] : undefined
     const doneTasks = todo.filter(task => task.status === 'completed').length
     const doingTask = todo.find(task => task.status === 'in_progress')
@@ -6716,7 +6723,7 @@ export const register: Register = on => {
           )
         : null
     foldFacts.planTitle = plan.title
-    foldFacts.stepsDone = count.done
+    foldFacts.stepsDone = built
     foldFacts.stepsTotal = count.total
 
     const drawing = (
@@ -6762,6 +6769,18 @@ export const register: Register = on => {
                 {row.isHere ? <Text bold>{lineageText(row)}</Text> : <Text dimColor>{lineageText(row)}</Text>}
               </Button>
             ))}
+          </Box>
+        ) : null}
+        {lookNow.total > 0 ? (
+          <Box key="look-list" flexDirection="column" paddingX={1}>
+            <Text bold color={STATE_COLOR.review}>{`직접 볼 것 — 계획 ${lookNow.total}개`}</Text>
+            {lookNow.rows.flatMap(row => [
+              <Button key={`look-${row.slug}`} plain onPress={goPlan({ plan: row.slug, step: row.step })}>
+                {row.text}
+              </Button>,
+              ...(row.look ? [<Text key={`look-${row.slug}-note`} dimColor>{row.look}</Text>] : []),
+            ])}
+            {lookNow.more > 0 ? <Text dimColor>{`그 밖에 계획 ${lookNow.more}개 — 위의 것을 확인하면 이어서 나옴`}</Text> : null}
           </Box>
         ) : null}
         {plans.length > 1 && Select ? (
@@ -7015,7 +7034,7 @@ export const register: Register = on => {
         ) : null}
         {card(
           <>
-            <Text bold>{headline(stages, blocks, eta, formatDuration, heldAt)}</Text>
+            <Text bold>{headline(stages, blocks, eta, formatDuration, heldAt, plan.look !== undefined)}</Text>
             <Box flexDirection="row" justifyContent="space-between" alignItems="center">
               <Text color={action.command ? STATE_COLOR.doing : '#8b949e'}>{`다음: ${action.text}`}</Text>
               {action.command ? (
@@ -7035,7 +7054,7 @@ export const register: Register = on => {
             </Box>
             {message && isActionNote(message) ? <Text dimColor>{message}</Text> : null}
           </>,
-          barColor(stages, blocks),
+          paneColor,
         )}
 
 
@@ -7054,14 +7073,14 @@ export const register: Register = on => {
           <>
             <Box flexDirection="row" justifyContent="space-between">
               <Text bold>진행률</Text>
-              <Text bold>{`${count.done}/${count.total}`}</Text>
+              <Text bold>{`${built}/${count.total}`}</Text>
             </Box>
             <Box width="100%" height={1} backgroundColor="#21262d">
-              <Box width={`${percent}%`} height={1} backgroundColor={barColor(stages, blocks)} />
+              <Box width={`${percent}%`} height={1} backgroundColor={paneColor} />
             </Box>
             <Text dimColor>
               {eta.kind === 'done'
-                ? '모든 단계 완료'
+                ? plan.look ? LOOK_WORDS : '모든 단계 완료'
                 : eta.kind === 'unknown'
                   ? '예상 완료 시간: 아직 추정 불가'
                   : `예상 완료 시간: 약 ${formatDuration(eta.ms)} 남음 (추정 · 단계 ${eta.basis}개 평균)`}
