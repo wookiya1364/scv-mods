@@ -1,6 +1,6 @@
 {
   "name": "scv-dashboard",
-  "version": "0.46.3",
+  "version": "0.47.0",
   "description": "SCV dashboard pane: plan progress, stage flow, blocks, tests, live work and ETA",
   "types": "./types/index.d.ts"
 }
