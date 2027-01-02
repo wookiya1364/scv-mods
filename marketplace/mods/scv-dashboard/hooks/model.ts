@@ -166,7 +166,17 @@ const withProgress = (steps: StepMark[], planText: string): StepMark[] => {
   return steps.map((step, i) => (step.mark || !marks.has(i + 1) ? step : { ...step, mark: marks.get(i + 1), isReported: true }))
 }
 
-export const parsePlan = (file: PlanFile): Plan => withRedo({
+// The steps a person has not looked at yet: the `look:` line of a plan whose status is done. Core writes it when only
+// the person's look is left, and takes it away once the person has answered. Any other plan has none.
+const withLook = (plan: Plan, planText: string): Plan => {
+  if (plan.status !== 'done') return plan
+  const named = [...(frontmatter(planText, 'look') ?? '').matchAll(/\d+/g)].map(([n]) => Number(n))
+  const look = plan.steps.flatMap((_, i) => (named.includes(i + 1) ? [i + 1] : []))
+
+  return look.length > 0 ? { ...plan, look } : plan
+}
+
+export const parsePlan = (file: PlanFile): Plan => withLook(withRedo({
   slug: file.slug,
   title: frontmatter(file.planText, 'title') ?? file.slug,
   status: file.isArchived ? 'archived' : (frontmatter(file.planText, 'status') ?? 'planned'),
@@ -199,7 +209,7 @@ export const parsePlan = (file: PlanFile): Plan => withRedo({
   joinedChanged: frontmatter(file.planText, 'joined_changed') ?? '',
   joinedRedo: frontmatter(file.planText, 'joined_redo') ?? '',
   history: historyOf(file.planText),
-})
+}), file.planText)
 
 // The plans parsed last, one per folder: parsing is most of what a refresh and a drawing cost, and a plan's text
 // seldom changes between two of them. A file that reads the same, to the letter, gives the very plan it gave before.
@@ -384,7 +394,7 @@ export const planLineage = (plans: readonly Plan[], slug: string): LineageRow[] 
     return above && !seen.includes(above.slug) && seen.length < LINEAGE_DEPTH_MAX ? up(above, [...seen, above.slug]) : plan
   }
   const down = (plan: Plan, depth: number, seen: readonly string[]): LineageRow[] => [
-    { slug: plan.slug, title: plan.title, depth, status: plan.status, link: depth === 0 ? 'root' : plan.cameFrom ? 'offshoot' : 'detour', isHere: plan.slug === slug },
+    { slug: plan.slug, title: plan.title, depth, status: plan.look ? 'look' : plan.status, link: depth === 0 ? 'root' : plan.cameFrom ? 'offshoot' : 'detour', isHere: plan.slug === slug },
     ...(depth < LINEAGE_DEPTH_MAX ? plans.filter(one => parentOf(one) === plan.slug && !seen.includes(one.slug)).flatMap(one => down(one, depth + 1, [...seen, one.slug])) : []),
   ]
   const top = up(here, [here.slug])
@@ -395,7 +405,7 @@ export const planLineage = (plans: readonly Plan[], slug: string): LineageRow[] 
 
 // A family row as the pane writes it: what the plan is doing, then its name — a long name is cut at its end, and the
 // state is what the row is read for; a plan that came out of a plan which goes on says so.
-export const LINEAGE_STATUS: Record<string, string> = { paused: '멈춰 둠', in_progress: '하는 중', testing: '하는 중', planned: '시작 전', archived: '끝남', done: '끝남' }
+export const LINEAGE_STATUS: Record<string, string> = { paused: '멈춰 둠', in_progress: '하는 중', testing: '하는 중', planned: '시작 전', archived: '끝남', done: '끝남', look: '사람 확인 전' }
 
 export const lineageText = (row: LineageRow) =>
   `${'  '.repeat(Math.max(0, row.depth - 1))}${row.depth > 0 ? '└ ' : ''}${LINEAGE_STATUS[row.status] ?? row.status}${row.link === 'offshoot' ? ' · 갈라져 나옴' : ''} · ${row.title}`
@@ -434,7 +444,8 @@ export const deriveStages = (plan: Plan, stale: readonly number[] = []): { stage
   const isFinished = plan.status === 'done' || plan.status === 'archived'
   const isStarted = plan.status === 'in_progress' || plan.status === 'testing'
 
-  if (isFinished) return { stages: plan.steps.map(step => ({ name: step.name, refs: step.refs, ...(step.role ? { role: step.role } : {}), state: 'done' })), isEstimated: !isMarked }
+  // (a finished plan's steps are all done, but for those a person has not looked at yet)
+  if (isFinished) return { stages: plan.steps.map((step, i) => ({ name: step.name, refs: step.refs, ...(step.role ? { role: step.role } : {}), state: plan.look?.includes(i + 1) ? 'review' : 'done' })), isEstimated: !isMarked }
 
   // A step reported as started or blocked (a step signal, a progress line) is so wherever it stands: steps worked on
   // at the same time are all in progress. With no such report, work stands at one place — the first step not done —
@@ -1565,7 +1576,7 @@ const isFinished = (plan: Plan) => plan.isArchived || plan.status === 'done' || 
 
 // The state a picker line starts with: the plan being worked on, one being made (testing included), one that waits
 // (only planned, or set aside), one finished.
-export const pickerState = (plan: Plan, current: string | null): string => (plan.slug === current ? '지금' : plan.isArchived ? '완료' : (PICK_STATE[plan.status] ?? '대기'))
+export const pickerState = (plan: Plan, current: string | null): string => (plan.slug === current ? '지금' : plan.isArchived ? '완료' : plan.look ? '확인 전' :(PICK_STATE[plan.status] ?? '대기'))
 
 // What the plan picker offers, in the order the plans were made: the plans not finished first, the finished ones
 // under them, each group the newest first (plans made at the same time keep the order of the list). The plan being
@@ -1625,6 +1636,33 @@ export const reviewNoticeText = (found: readonly ReviewFound[], tool = STEP_TOOL
   return isMidWork
     ? `[SCV] 확인 기다림: ${list} — 묻지 말고 계속. 이 메시지가 그 단계를 말할 때만 ${tool} 로 done 또는 doing 을 보낼 것`
     : `[SCV] 확인 기다림: ${list} — 남은 단계가 없음. 끝 질문에서 한 번에 확인받고 ${tool} 로 done (고칠 것을 말한 단계만 doing)`
+}
+
+// The one list of what a person has not looked at yet: the finished plans that say so, the newest first, each with its
+// steps and what to look at in the first of them (its newest 확인 기다림 line). Worked out when the pane is drawn and
+// kept nowhere; of many plans the first LOOK_MAX are named and the rest counted.
+export const LOOK_WORDS = '만들기 끝 · 사람 확인 전'
+export const LOOK_MAX = 5
+const LOOK_TITLE_MAX = 40
+const LOOK_NOTE_MAX = 60
+export type LookRow = { slug: string; step: number; text: string; look: string }
+
+const lookNoteOf = (plan: Plan, step: number): string =>
+  plan.history.map(line => line.match(/^\S+ 진행 — (\d+)단계 확인 기다림:\s*(.*)$/)).find(hit => Number(hit?.[1]) === step)?.[2] ?? ''
+
+export const lookRows = (plans: readonly Plan[]): { total: number; rows: LookRow[]; more: number } => {
+  const open = plans.filter(plan => plan.look).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.slug.localeCompare(a.slug))
+
+  return {
+    total: open.length,
+    rows: open.slice(0, LOOK_MAX).map(plan => {
+      const steps = plan.look ?? []
+      const first = steps[0] ?? 1
+
+      return { slug: plan.slug, step: first - 1, text: `${cutLine(plan.title, LOOK_TITLE_MAX)} — 확인할 단계 ${stepRanges(steps)}`, look: reviewLookLine(cutLine(lookNoteOf(plan, first), LOOK_NOTE_MAX)) }
+    }),
+    more: Math.max(0, open.length - LOOK_MAX),
+  }
 }
 
 // A step of a plan, with nothing else of it.
@@ -2704,7 +2742,7 @@ export const statusWords = (status: string, stages: readonly Stage[], waitsFor =
   const isAllDone = stages.length > 0 && stages.every(stage => stage.state === 'done')
   if (status === 'paused') return waitsFor ? `보류 · ${waitsFor} 끝나면 재개` : '보류'
   if (status === 'archived') return '보관됨'
-  if (status === 'done') return '끝남'
+  if (status === 'done') return stages.some(stage => stage.state === 'review') ? LOOK_WORDS : '끝남'
   if (status === 'planned') return '시작 전'
   if (status === 'testing') return isAllDone ? '단계 끝 · 시험 확인 중' : '시험 중'
   if (status === 'in_progress') return isAllDone ? '단계 끝 · 마무리 중' : '만드는 중'
@@ -2721,6 +2759,7 @@ export const nextAction = (slug: string, status: string, stages: readonly Stage[
   if (blocks.some(block => block.kind === 'permit')) return { text: 'Claude가 허락을 기다려요 — 대화창에서 허락하기', command: null }
   if (blocks.some(block => block.kind === 'waiting')) return { text: 'Claude가 묻고 있어요 — 대화창에서 답하기', command: null }
   if (blocks.some(block => block.kind === 'test')) return { text: '시험 실패 — 고쳐서 다시 시험하기', command: `/scv:work ${slug}` }
+  if (status === 'done' && stages.some(stage => stage.state === 'review')) return { text: '결과를 보고 대화창에서 맞는지, 고칠 것이 있는지 말하기', command: null }
   if (status === 'archived' || status === 'done') return { text: '끝난 계획 — 할 일 없음', command: null }
   if (status === 'paused') return { text: '보류 중 — 먼저 할 계획이 끝나면 이어서 함', command: null }
   if (status === 'planned') return { text: '시작하기', command: `/scv:work ${slug}` }
@@ -2754,7 +2793,8 @@ export const activeSteps = (stages: readonly Stage[]): { state: (typeof ACTIVE_S
 
 // The one line at the top: where the work stands, whether anything is stuck, and the time left.
 // held[i]: step i + 1 stands still because its plan waits for another — said as on hold, not as active.
-export const headline = (stages: readonly Stage[], blocks: readonly Block[], eta: ReturnType<typeof estimateEta>, format: (ms: number) => string, held: readonly boolean[] = []) => {
+export const headline = (stages: readonly Stage[], blocks: readonly Block[], eta: ReturnType<typeof estimateEta>, format: (ms: number) => string, held: readonly boolean[] = [], isLook = false) => {
+  if (isLook) return LOOK_WORDS
   const active = activeSteps(stages.map((stage, i) => (held[i] === true ? { ...stage, state: 'waiting' as const } : stage)))
   const still = stages.flatMap((_, i) => (held[i] === true ? [i + 1] : []))
   const done = stages.filter(stage => stage.state === 'done').length

@@ -287,6 +287,13 @@ export const WORDS: Readonly<Record<string, readonly [english: string, japanese:
   ],
   '확인 기다림': ['Awaiting review', 'レビュー待ち'],
   '볼 것: {0}': ['Look at: {0}', '見るもの: {0}'],
+  '만들기 끝 · 사람 확인 전': ['Built · not yet checked by a person', '作成完了 · 人の確認前'],
+  '사람 확인 전': ['Not yet checked by a person', '人の確認前'],
+  '[확인 전] {0}': ['[To check] {0}', '[確認前] {0}'],
+  '직접 볼 것 — 계획 {#0}개': ['For you to check — {0} plans', '確認してほしいもの — 計画 {0}件'],
+  '그 밖에 계획 {#0}개 — 위의 것을 확인하면 이어서 나옴': ['{0} more plans — shown once the ones above are checked', '他に計画 {0}件 — 上を確認すると続けて表示'],
+  '{0} — 확인할 단계 {#1}': ['{0} — steps to check {1}', '{0} — 確認するステップ {1}'],
+  '결과를 보고 대화창에서 맞는지, 고칠 것이 있는지 말하기': ['Look at the result, then say in the chat whether it is right or what to fix', '結果を見て、正しいか直すところがあるかをチャットで伝える'],
   // ── what the pane shows against what is really going on: the band of the plan being worked on, the picker's
   //    words, a step to confirm, a step in progress with its last signal, the steps added to a plan ──
   '지금 하는 계획': ['Plan being worked on', 'いま進めている計画'],

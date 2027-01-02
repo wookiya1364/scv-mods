@@ -52,6 +52,9 @@ export type Plan = {
   joinedChanged?: string
   // The step a join added to do the changed results again (its number in the plan); '' when it added none.
   joinedRedo?: string
+  // The steps of a finished plan a person has not looked at yet (`look: 2,3` in a plan whose status is done): built,
+  // not confirmed. Absent for every other plan.
+  look?: number[]
   // The plan's `## 변경 이력` entries — headline only, newest first (step progress, added steps, pauses, choice answers).
   history: string[]
 }
