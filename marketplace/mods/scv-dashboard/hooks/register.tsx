@@ -490,7 +490,7 @@ import {
 import type { StepBoxStep } from './model'
 import { APPLIED_LINE, LIVE_IMPORT_KEY, LIVE_ON_NOTE, applyOutcome, importPlan, isLiveRoot, liveArgv, liveRow, liveStoreDir, parseLive, storeFileOf } from './model'
 import type { LiveState } from './model'
-import { drawOutcome, failureLine, isPassDue, openAnswer, planStamp, sameValue } from './model'
+import { drawOutcome, failureLine, isPassDue, openAnswer, planForPane, planStamp, sameValue } from './model'
 import type { PaneDraws } from './model'
 import { LEAD_COLOR, leadAllLine, leadAllPressed, leadBoxPressed, leadFoldLabel, leadFoldRows, leadLedgerEnd, leadMoves, leadPieces, leadRows, leadSeenKept, leadSettle, leadView, leadWire, leadWorkers, linesOfPx, svgPx } from './model'
 import { lineWords, moveName, orderFoldLine, parseOrderCard } from './order'
@@ -1325,8 +1325,9 @@ const readPlans = async ($: Api, dir: string, isArchived: boolean, times: Readon
       plans.push(file)
       continue
     }
-    const planText = await readText($, `${dir}/${entry.name}/PLAN.md`)
-    if (!planText) continue
+    const wholeText = await readText($, `${dir}/${entry.name}/PLAN.md`)
+    if (!wholeText) continue
+    const planText = planForPane(wholeText)
     const testsText = (await readText($, `${dir}/${entry.name}/TESTS.md`)) ?? ''
     const archivedAt = isArchived ? archivedAtOf(await readText($, `${dir}/${entry.name}/ARCHIVED_AT.md`)) : ''
     const file = { slug: entry.name, planText, testsText, isArchived, ...(archivedAt ? { archivedAt } : {}), createdAt: createdAtOf(planText, entry.name, times) }
@@ -4282,12 +4283,13 @@ export const register: Register = on => {
     // A step just added to the plan may not be in the plans the pane read: before refusing for a step or a plan
     // it does not know, the plan folder is read again and the signal judged once more.
     const isReread = !first.isOk && needsReread(first.reason)
-    if (isReread) await refresh($).catch(() => undefined)
+    const failed = isReread ? await refresh($).then(() => '', String) : ''
     const shot = isReread ? await read($, snapshot) : seen
     const plans = parsePlans(shot.plans)
     const before = rematchAll(plans, kept0)
     const checked = isReread ? checkSignal(asked, plans, before) : first
-    if (!checked.isOk) return { deny: rangeHint(checked.reason) }
+    // a list that could not be read again is an old one: the refusal says so, not only that the plan is not there
+    if (!checked.isOk) return { deny: `${rangeHint(checked.reason)}${failed && ` — 창이 계획을 다시 읽지 못함: ${cutLine(failed, 200)}`}` }
     const plan = plans.find(one => one.slug === asked.plan)
     let proof: Evidence | undefined
     if (asked.state === 'done') {
