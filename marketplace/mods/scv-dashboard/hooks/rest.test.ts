@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, TestBody } from 'claude-code/testing'
 
-import { drawOutcome, failureLine, isPassDue, openAnswer, parsePlan, parsePlanOnce, planStamp, sameValue } from './model'
+import { STEP_TOOL, addedSplitOf, drawOutcome, failureLine, isPassDue, openAnswer, parsePlan, parsePlanOnce, planForPane, planStamp, progressNotes, sameValue } from './model'
 import type { PaneDraws } from './model'
 
 // The pane is drawn when it is asked for and says why when it cannot be; what did not change is not read, not parsed
@@ -205,6 +205,46 @@ test('rest T5 바뀌지 않은 계획은 다시 읽지 않는다 — 계획 12�
   for (let i = 0; i < 5; i++) await clock.advance(BEAT)
   expect(planReads(seen.reads)).toEqual([])
   expect(await drawn($)).toContain('계획 11')
+})
+
+// A plan with everything the pane reads, between sections and log lines it does not.
+const FULL_PLAN = [
+  '---', 'title: 긴 계획', 'status: paused', 'created_at: 2026-12-01', 'paused_by: 20261202-other', 'resume_at: 3', '---', '', '# 긴 계획', '',
+  '## Summary', '', '창이 읽지 않는 글', '',
+  '## 순수함수 · 파이프라인 (Pure functions & pipeline)', '', '| # | 단계 | 하는 일 | 받는 값 → 돌려주는 값 | 순수/부수효과 |', '|---|---|---|---|---|', '| 1 | `render` | 그린다 | 값 → 글 | 순수 |', '',
+  '## Suggested path', '', '1. [x] 하나 — `render`', '2. 둘 — 만든다', '3. 셋', '4. 넷', '',
+  '## Risks', '', '1. 단계가 아닌 줄', '',
+  '## 변경 이력', '',
+  '- **2026-12-01 진행** — 2단계 시작: 첫 글', '  - 요청: 아무 말', '  - 파일: a.ts, b.ts', '',
+  '- **2026-12-01 추가** — 3단계 뒤에 새 단계', '',
+  '- **2026-12-02 보류** — 다른 일 먼저', '  - 기록 시각: 1', '  - 이유: 급한 일', '',
+  '- 굵지 않은 줄', '',
+  '- **2026-12-03 진행** — 2단계 막힘: 답을 기다림', '  - 이유: 보류의 이유가 아님', '',
+].join('\n')
+
+test('rest T5b 계획 글의 합이 엔진의 한도를 넘어도 계획이 보이고 단계 보고를 받는다', async ($, on) => {
+  mock.clock(on, { now: START })
+  const log = `\n## 변경 이력\n\n- **2026-12-01 진행** — 2단계 시작: 글\n${`  - 파일: ${'x'.repeat(990)}\n`.repeat(500)}`
+  const files = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`/work/scv/promote/p${i}/PLAN.md`, kept(planOf(`계획 ${i}`) + log)]))
+  expect(Object.values(files).reduce((sum, file) => sum + file.text.length, 0)).toBeGreaterThan(4_194_304)
+  project(on, files)
+  await start($)
+  const said = (await $.tool.call({ tool: STEP_TOOL, plan: 'p3', step: 2, state: 'doing' } as never)) as { result?: unknown; deny?: unknown }
+  expect(String(said.result ?? said.deny)).toContain('기록함: p3 2단계 시작')
+})
+
+test('rest T5c 추린 계획 글은 창이 읽는 모든 것을 그대로 준다', () => {
+  const read = (planText: string) => {
+    const plan = parsePlan({ slug: 'p', planText, testsText: '' })
+
+    return [plan, [...progressNotes(planText)], addedSplitOf(planText, plan.steps.length)]
+  }
+  const short = planForPane(FULL_PLAN)
+  expect(read(short)).toEqual(read(FULL_PLAN))
+  // the plan above does hold each of them, and what the pane never reads is gone
+  expect(parsePlan({ slug: 'p', planText: short, testsText: '' })).toMatchObject({ status: 'paused', resumeAt: '3', pausedWhy: '급한 일', pipeline: [{ name: 'render' }] })
+  expect(addedSplitOf(short, 4)).toEqual({ original: 3, added: 1 })
+  for (const gone of ['창이 읽지 않는 글', '파일:', '요청:', '단계가 아닌 줄']) expect(short).not.toContain(gone)
 })
 
 test('rest T6 바뀐 계획은 다음 새로 고침에 보인다', async ($, on) => {
