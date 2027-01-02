@@ -143,6 +143,31 @@ test('look T5 창에 목록 한 곳이 서고, 누르면 그 계획의 그 단�
   await ui.unmount()
 })
 
+test('look T5b 줄마다 누르면 그 줄에 적힌 계획의 첫 확인 단계가 열린다', async ($, on) => {
+  mock.clock(on, { now: START })
+  const waits = (title: string, step: number) => planOf(title, 'done', `look: ${step}\n`, `\n## 변경 이력\n\n- **2027-01-02 진행** — ${step}단계 확인 기다림: ${title} 보기\n`)
+  const plans = { a: planOf('하는 일', 'in_progress', '', ''), b: waits('둘째 줄 계획', 2), c: waits('첫 줄 계획', 1), d: waits('맨 위 계획', 3) }
+  project(on, plans)
+  await start($)
+  const { rows } = lookRows(Object.entries(plans).map(([slug, text]) => read(slug, text)))
+  expect(rows.map(row => [row.slug, row.text])).toEqual([['d', '맨 위 계획 — 확인할 단계 3'], ['c', '첫 줄 계획 — 확인할 단계 1'], ['b', '둘째 줄 계획 — 확인할 단계 2']])
+  const ui = await $.ui.mount({ ...PANE, surface: 'vscode' } as never)
+  const steps = ['표 만들기', '단추 칠하기', '소리 넣기']
+  for (const row of rows) {
+    await ui.press({ key: `look-${row.slug}` })
+    // the press whose button carries this row's words opens this row's plan, at the step the row names
+    const button = (await ui.find({ key: `look-${row.slug}` })) as unknown
+    expect(JSON.stringify(button)).toContain(row.text)
+    const text = await drawn($, 'vscode')
+    const title = row.text.split(' — ')[0]
+    expect(text).toContain(`"value":"${row.slug}"`)
+    expect(text).toContain(`${row.step + 1}. ${steps[row.step]} — 확인 기다림`)
+    expect(text).toContain(`볼 것: ${title} 보기`)
+    for (const other of steps.filter((_, i) => i !== row.step)) expect(text).not.toContain(`${other} — 확인 기다림`)
+  }
+  await ui.unmount()
+})
+
 test('look T6 표시가 없는 프로젝트에는 목록이 없다', async ($, on) => {
   mock.clock(on, { now: START })
   project(on, { a: planOf('하는 일', 'in_progress', '', ''), c: planOf('끝난 계획', 'done') })
